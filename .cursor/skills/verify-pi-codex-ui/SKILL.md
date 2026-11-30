@@ -5,7 +5,7 @@ description: "Verify codex-ui on stock Pi in regular and fullscreen TUI, print a
 
 # Verify Pi codex-ui
 
-从[行为索引](features/README.md)选择受影响的入口。完整验收覆盖原版 Pi 的普通与全屏 TUI、print 和 RPC，各入口使用独立配置与会话。
+此验收以 Codex CLI v0.172.0 的终端样式为参照，在仓库锁定的 Pi 宿主上运行。可从[行为索引](features/README.md)选择受影响的入口。完整验收覆盖原版 Pi 的普通与全屏 TUI、print 和 RPC，各入口使用独立配置与会话。
 
 ## Launch
 
@@ -39,7 +39,7 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run tool-sta
 - [CLI 和 headless 旅程](scripts/README.md#run)验证真实编辑、配置拒绝与恢复、会话切换、模型上下文、缓存压力，以及 print/RPC 的文件与图片副作用。
 - [Pi compatibility 旅程](scripts/README.md#pi-compatibility)验证 Pi 1.6 起支持的非视觉模型图片提示、diff 文字色、全屏滚动条配色与 `/copy` 回退规则，并核对真实 Bash 截断、保存失败提示和恢复后的文件。
 - Pi 1.7.0 的两个安装包共用[宿主边界旅程](scripts/README.md#pi-170-host-boundary)，核对配置目录、恢复协议、上下文估算与 Alt+Enter。Codex 使用两个模式的 `--pi-compat` 入口。
-- [Working 旅程](features/working.md)通过普通和全屏 CLI 驱动真实工具、取消、输入等待、重试及自动压缩，核对 spinner 和 footer 速率。
+- [Working 旅程](features/working.md)通过普通和全屏 CLI 驱动真实工具、取消、输入等待、重试及自动压缩，核对 `• Working` 行的亮度变化及 12 列页脚速率槽。
 - [JSON recipe](RECIPES.md)提供 F3 展开、原生 codemode 工具、文件写入和 inspector 标签页的独立旅程。交互补验使用 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，退出输入 `/quit`。
 
 ## Evidence
@@ -57,8 +57,8 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run tool-sta
 运行 harness 自身回归：
 
 ```bash
-pnpm exec node --test .cursor/skills/verify-pi-codex-ui/scripts/runtime-support.test.mjs
-pnpm exec node --test .cursor/skills/verify-pi-codex-ui/scripts/thinking-cache.test.mjs
+pnpm exec node --test .cursor/skills/verify-pi-codex-ui/scripts/*.test.mjs
+conda run -n codex-py312 python -m unittest discover -s test-support/fixtures/working -p "test_*.py"
 conda run -n codex-py312 python -m unittest discover -s .cursor/skills/verify-pi-codex-ui/scripts -p 'test_*.py'
 conda run -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/interrupt-regression.py
 ```

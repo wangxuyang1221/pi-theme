@@ -183,6 +183,10 @@ def keys(data, label):
 def condition(spec):
     if isinstance(spec, str):
         spec = {"screenIncludes": spec}
+    if "screenIncludes" in spec or "screenExcludes" in spec:
+        # A PTY read may end between the inspector tab heading and its contents.
+        if raw.rfind(b"\x1b[?2026h") > raw.rfind(b"\x1b[?2026l"):
+            return False
     text = view()
     for key, value in spec.items():
         if key in ["screenIncludes", "screenExcludes"]:

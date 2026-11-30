@@ -19,23 +19,28 @@ function fixture(status: BashStatus = "completed", command = "git status --short
   return group;
 }
 
-test("Bash shows one bracketed command and an output-colored capture hanging from a dim elbow", () => {
+test("Bash shows Codex v0.172.0 bullet/verb header and dim output hanging from a dim elbow", () => {
   const theme = getThemeByName("dark");
   const lines = renderBashGroup(fixture(), false, theme, 180, "ctrl+shift+o/alt+o");
-  assert.deepEqual(lines.map(stripTerminalSequences), ["$ Bash(git status --short)", "  └ output", "    ", "    last"]);
-  assert.equal(lines[0], theme.fg("muted", "$") + " " + theme.bold("Bash") + "(git status --short)");
-  assert.equal(lines[1], theme.fg("dim", "  └ ") + theme.fg("toolOutput", "output"));
+  assert.deepEqual(lines.map(stripTerminalSequences), ["• Ran git status --short", "  └ output", "    ", "    last"]);
+  assert.ok(lines[0]!.startsWith(theme.bold(theme.fg("success", "•")) + " " + theme.bold(theme.fg("toolTitle", "Ran")) + " "));
+  assert.equal(lines[1], theme.fg("dim", "  └ ") + theme.fg("dim", "output"));
 });
 
-test("collapsed preview shows the first and last two visual lines around an exact remainder with the active binding", () => {
+test("collapsed preview shows the tail three lines with earlier-lines remainder and active binding", () => {
   const theme = getThemeByName("dark");
   const numbered = (count: number) => Array.from({ length: count }, (_, i) => `line-${i}`);
   for (const count of [0, 1, 3, 4, 5, 6, 25]) {
     const group = fixture();
     group.members[0]!.content = [{ type: "text", text: numbered(count).join("\n") }];
     const lines = renderBashGroup(group, false, theme, 80, "ctrl+x/alt+o").map(stripTerminalSequences);
-    const shown = count === 0 ? ["(no output)"] : count <= 5 ? numbered(count)
-      : ["line-0", "line-1", `… +${count - 4} lines (ctrl+x/alt+o to expand)`, `line-${count - 2}`, `line-${count - 1}`];
+    const shown = count === 0 ? ["(no output)"] : count <= 3 ? numbered(count)
+      : [
+        `line-${count - 3}`,
+        `line-${count - 2}`,
+        `line-${count - 1}`,
+        `… +${count - 3} earlier ${count - 3 === 1 ? "line" : "lines"} (ctrl+x/alt+o to expand)`,
+      ];
     assert.deepEqual(lines.slice(1), shown.map((line, i) => `${i ? "    " : "  └ "}${line}`));
     const expanded = renderBashGroup(group, true, theme, 80, "ctrl+x/alt+o").map(stripTerminalSequences);
     assert.deepEqual(expanded.slice(1), (count ? numbered(count) : ["(no output)"]).map((line, i) => `${i ? "    " : "  └ "}${line}`));
@@ -43,32 +48,32 @@ test("collapsed preview shows the first and last two visual lines around an exac
   const group = fixture();
   group.members[0]!.content = [{ type: "text", text: "x".repeat(70) }];
   assert.deepEqual(renderBashGroup(group, false, theme, 15, "").map(stripTerminalSequences).slice(1),
-    ["  └ " + "x".repeat(11), "    " + "x".repeat(11), "    … +3 lines", "    " + "x".repeat(11), "    xxxx"]);
+    ["  └ " + "x".repeat(10) + "…"]);
   group.members[0]!.content = [{ type: "text", text: "head\n\nmid-0\nmid-1\nmid-2\n\ntail" }];
   group.members[0]!.outputRevision++;
   assert.deepEqual(renderBashGroup(group, false, theme, 80, "").map(stripTerminalSequences).slice(1),
-    ["  └ head", "    … +5 lines", "    tail"]);
+    ["  └ mid-2", "    ", "    tail", "    … +4 earlier lines"]);
 });
 
 test("Bash output drops shared indentation and edge blanks and keeps one blank row per run in both views", () => {
   const theme = getThemeByName("dark");
   const group = fixture();
   group.members[0]!.content = [{ type: "text", text: "\n\n    ok 1\n      detail\n\n\n\n    ok 2\n\n" }];
-  for (const expanded of [false, true]) {
-    assert.deepEqual(renderBashGroup(group, expanded, theme, 80, "ctrl+o").map(line => stripTerminalSequences(line).trimEnd()).slice(1),
-      ["  └ ok 1", "      detail", "", "    ok 2"]);
-  }
+  assert.deepEqual(renderBashGroup(group, true, theme, 80, "ctrl+o").map(line => stripTerminalSequences(line).trimEnd()).slice(1),
+    ["  └ ok 1", "      detail", "", "    ok 2"]);
+  assert.deepEqual(renderBashGroup(group, false, theme, 80, "ctrl+o").map(line => stripTerminalSequences(line).trimEnd()).slice(1),
+    ["  └   detail", "", "    ok 2", "    … +1 earlier line (ctrl+o to expand)"]);
 });
 
 test("pending calls stay hidden and live or empty results have explicit content", () => {
   const theme = getThemeByName("dark");
   const pending = fixture("pending");
   assert.deepEqual(renderBashGroup(pending, false, theme, 80, "ctrl+o"), []);
-  for (const [status, title, expected] of [["running", "", "Running…"], ["completed", "", "(no output)"], ["failed", " · failed", "(no output)"]] as const) {
+  for (const [status, verb, expected] of [["running", "Running", "Running…"], ["completed", "Ran", "(no output)"], ["failed", "Failed", "(no output)"]] as const) {
     const group = fixture(status);
     group.members[0]!.content = [];
     const lines = renderBashGroup(group, false, theme, 80, "ctrl+o");
-    assert.deepEqual(lines.map(stripTerminalSequences), [`$ Bash(git status --short)${title}`, `  └ ${expected}`]);
+    assert.deepEqual(lines.map(stripTerminalSequences), [`• ${verb} git status --short`, `  └ ${expected}`]);
     assert.equal(lines[1], theme.fg("dim", "  └ ") + theme.fg("dim", expected));
   }
 });
@@ -76,7 +81,7 @@ test("pending calls stay hidden and live or empty results have explicit content"
 test("long commands use a single ellipsis and expand without losing text at narrow widths", () => {
   const theme = getThemeByName("dark");
   const group = fixture("completed", "x".repeat(200));
-  assert.equal(stripTerminalSequences(renderBashGroup(group, false, theme, 64, "ctrl+o")[0]!), "$ Bash(" + "x".repeat(55) + "…)");
+  assert.equal(stripTerminalSequences(renderBashGroup(group, false, theme, 64, "ctrl+o")[0]!), "• Ran " + "x".repeat(57) + "…");
   const huge = fixture("completed", "q".repeat(50 * 1024));
   assert.equal(stripTerminalSequences(renderBashGroup(huge, true, theme, 1, "").join("")).match(/q/gu)?.length, 50 * 1024);
   for (const status of ["pending", "running", "completed", "failed"] as const) {
@@ -93,38 +98,39 @@ test("long commands use a single ellipsis and expand without losing text at narr
   }
 });
 
-test("verified host diagnostics become the title status and leave the output in both views", () => {
+test("verified host diagnostics become the title verb and leave the output in both views", () => {
   const theme = getThemeByName("dark");
-  for (const [suffix, label, color] of [
-    ["Command exited with code 7", "exit 7", "error"],
-    ["Command aborted", "interrupted", "warning"],
-    ["Command timed out after 0.1 seconds", "timed out", "warning"],
+  for (const [suffix, verb, compactColor, expandedColor] of [
+    ["Command exited with code 7", "Exited (status 7)", "text", "error"],
+    ["Command aborted", "Interrupted", "warning", "warning"],
+    ["Command timed out after 0.1 seconds", "Timed out", "warning", "warning"],
   ] as const) {
     const group = fixture("failed");
-    group.members[0]!.content = [{ type: "text", text: `first\nsecond\nthird\nfourth\n\n${suffix}` }];
+    group.members[0]!.content = [{ type: "text", text: `first\nsecond\nthird\n\n${suffix}` }];
     for (const expanded of [false, true]) {
       const lines = renderBashGroup(group, expanded, theme, 100, "ctrl+o");
       assert.deepEqual(lines.map(stripTerminalSequences),
-        [`$ Bash(git status --short) · ${label}`, "  └ first", "    second", "    third", "    fourth"]);
-      assert.equal(lines[0], theme.fg(color, "$") + " " + theme.bold("Bash") + "(git status --short)" + theme.fg("dim", " · ") + theme.fg(color, label));
-      assert.equal(lines[1], theme.fg("dim", "  └ ") + theme.fg("toolOutput", "first"));
+        [`• ${verb} git status --short`, "  └ first", "    second", "    third"]);
+      const expectedColor = expanded ? expandedColor : compactColor;
+      assert.ok(lines[0]!.startsWith(theme.bold(theme.fg(expectedColor, "•")) + " " + theme.bold(theme.fg("toolTitle", verb)) + " "));
+      assert.equal(lines[1], theme.fg("dim", "  └ ") + theme.fg("dim", "first"));
     }
-    assert.equal(stripTerminalSequences(renderBashGroup(group, false, theme, 23, "")[0]!), "$ Bash(git status --s…)");
+    assert.ok(stripTerminalSequences(renderBashGroup(group, false, theme, 23, "")[0]!).endsWith("…"));
   }
   const long = fixture("failed", "x".repeat(65));
   long.members[0]!.content = [{ type: "text", text: "out\n\nCommand exited with code 2" }];
   assert.deepEqual(renderBashGroup(long, true, theme, 40, "").map(stripTerminalSequences).slice(0, 3),
-    ["$ Bash(" + "x".repeat(33), "  " + "x".repeat(32) + ")", "   · exit 2"]);
+    ["• Exited (status 2) " + "x".repeat(20), "  │ " + "x".repeat(36), "  │ " + "x".repeat(9)]);
   const success = fixture("completed");
   success.members[0]!.content = [{ type: "text", text: "Error: harmless\n\nCommand exited with code 7" }];
   const succeeded = renderBashGroup(success, false, theme, 100, "");
-  assert(succeeded[0]!.includes(theme.fg("muted", "$")));
+  assert(succeeded[0]!.includes(theme.fg("success", "•")));
   assert.deepEqual(succeeded.map(line => stripTerminalSequences(line).trimEnd()),
-    ["$ Bash(git status --short)", "  └ Error: harmless", "", "    Command exited with code 7"]);
+    ["• Ran git status --short", "  └ Error: harmless", "", "    Command exited with code 7"]);
   const unknown = fixture("failed");
   unknown.members[0]!.content = [{ type: "text", text: "Permission denied" }];
   assert.deepEqual(renderBashGroup(unknown, false, theme, 100, "").map(stripTerminalSequences),
-    ["$ Bash(git status --short) · failed", "  └ Permission denied"]);
+    ["• Failed git status --short", "  └ Permission denied"]);
 });
 
 test("truncation remains visible from structured details or the host error footer without reading files", () => {
@@ -148,9 +154,9 @@ test("collapsed truncated captures keep real output in the tail and show the foo
   const succeeded = fixture("completed", "make test");
   succeeded.members[0]!.content = [{ type: "text", text: `${output}\n\n${footer}` }];
   succeeded.members[0]!.details = { truncation: { truncated: true }, fullOutputPath: "/tmp/o.log" } as never;
-  for (const [group, title] of [[failed, "$ Bash(make test) · exit 1"], [succeeded, "$ Bash(make test)"]] as const) {
+  for (const [group, title] of [[failed, "• Exited (status 1) make test"], [succeeded, "• Ran make test"]] as const) {
     assert.deepEqual(renderBashGroup(group, false, theme, 120, "").map(stripTerminalSequences),
-      [title, "  └ l0", "    l1", "    … +6 lines", "    l8", "    l9", "    Truncated capture · /tmp/o.log"]);
+      [title, "  └ l7", "    l8", "    l9", "    … +7 earlier lines", "    Truncated capture · /tmp/o.log"]);
   }
 });
 
@@ -161,19 +167,19 @@ test("the host empty-success sentinel uses the selected no-output wording", () =
   assert.equal(renderBashGroup(group, false, theme, 80, "")[1], theme.fg("dim", "  └ ") + theme.fg("dim", "(no output)"));
 });
 
-test("warmed captures do not repeat styling and collapsed captures style only the four preview lines", () => {
+test("warmed captures do not repeat styling and collapsed captures style only the three preview lines", () => {
   const base = getThemeByName("dark");
   const fg = vi.fn(base.fg.bind(base));
   const theme = Object.assign(Object.create(base), { fg }) as Theme;
   const group = fixture();
   group.members[0]!.content = [{ type: "text", text: Array.from({ length: 1800 }, (_, i) => `output ${i}`).join("\n") }];
   renderBashGroup(group, false, theme, 120, "ctrl+o");
-  assert.equal(fg.mock.calls.filter(([color, text]) => color === "toolOutput" && text.startsWith("output")).length, 4);
+  assert.equal(fg.mock.calls.filter(([color, text]) => color === "dim" && text.startsWith("output")).length, 3);
   for (const expanded of [false, true]) {
     renderBashGroup(group, expanded, theme, 120, "ctrl+o");
     fg.mockClear();
     for (let i = 0; i < 10; i++) renderBashGroup(group, expanded, theme, 120, "ctrl+o");
-    assert.equal(fg.mock.calls.filter(([color, text]) => color === "toolOutput" && text.startsWith("output")).length, 0);
+    assert.equal(fg.mock.calls.filter(([color, text]) => color === "dim" && text.startsWith("output")).length, 0);
   }
 });
 
@@ -198,15 +204,15 @@ test("theme changes restyle the preview without rereading the capture", () => {
   for (const theme of themes) {
     const collapsed = renderBashGroup(group, false, theme, 180, "ctrl+x");
     assert.equal(reads, 1);
-    assert(collapsed[0]!.includes(theme.fg("muted", "$")));
-    assert.equal(collapsed[1], theme.fg("dim", "  └ ") + theme.fg("toolOutput", "output"));
+    assert(collapsed[0]!.includes(theme.fg("success", "•")));
+    assert.equal(collapsed[1], theme.fg("dim", "  └ ") + theme.fg("dim", "output"));
   }
   renderBashGroup(group, true, themes[0]!, 180, "ctrl+x");
   const warmedReads = reads;
   for (const theme of themes) {
     const expanded = renderBashGroup(group, true, theme, 180, "ctrl+x");
-    assert(expanded[0]!.includes(theme.fg("muted", "$")));
-    assert.equal(expanded[1], theme.fg("dim", "  └ ") + theme.fg("toolOutput", "output"));
+    assert(expanded[0]!.includes(theme.fg("success", "•")));
+    assert.equal(expanded[1], theme.fg("dim", "  └ ") + theme.fg("dim", "output"));
     assert.equal(reads, warmedReads);
   }
 });
@@ -230,15 +236,14 @@ test("fullOutputError and unsaved truncation footers cover lines, bytes, and las
     const failedNoDetails = fixture("failed", "make test");
     failedNoDetails.members[0]!.content = [{ type: "text", text: `${output}\n\n${errorFooter}\n\nCommand exited with code 7` }];
 
-    for (const [group, title] of [[completed, "$ Bash(make test)"], [failedNoDetails, "$ Bash(make test) · exit 7"]] as const) {
+    for (const [group, title] of [[completed, "• Ran make test"], [failedNoDetails, "• Exited (status 7) make test"]] as const) {
       const collapsed = renderBashGroup(group, false, theme, 140, "").map(stripTerminalSequences);
       assert.deepEqual(collapsed, [
         title,
-        "  └ l0",
-        "    l1",
-        "    … +6 lines",
+        "  └ l7",
         "    l8",
         "    l9",
+        "    … +7 earlier lines",
         `    Truncated capture · Could not save the full output: ${reason}`,
       ]);
       const expanded = renderBashGroup(group, true, theme, 140, "").map(stripTerminalSequences);
@@ -251,7 +256,7 @@ test("fullOutputError and unsaved truncation footers cover lines, bytes, and las
   const okWithError = fixture("completed", "make test");
   okWithError.members[0]!.details = { fullOutputError: "EACCES: permission denied" } as never;
   const okLines = renderBashGroup(okWithError, false, theme, 120, "");
-  assert.equal(okLines[0], theme.fg("muted", "$") + " " + theme.bold("Bash") + "(make test)");
+  assert.ok(okLines[0]!.startsWith(theme.bold(theme.fg("success", "•")) + " " + theme.bold(theme.fg("toolTitle", "Ran")) + " "));
   assert.equal(stripTerminalSequences(okLines.at(-1)!), "    Truncated capture · Could not save the full output: EACCES: permission denied");
 
   // Path wins over error when both exist; pure-control error falls back to unavailable.
@@ -273,7 +278,7 @@ test("footer stripping rejects spoofed, mismatched, running, or unseparated foot
   completedSpoof.members[0]!.content = [{ type: "text", text: `real\n\n${spoof}` }];
   assert.deepEqual(
     renderBashGroup(completedSpoof, true, theme, 120, "").map(line => stripTerminalSequences(line).trimEnd()),
-    ["$ Bash(git status --short)", "  └ real", "", `    ${spoof}`],
+    ["• Ran git status --short", "  └ real", "", `    ${spoof}`],
   );
 
   // Running with streaming details never strips live body text.
@@ -351,7 +356,7 @@ test("multi-line errors and terminal control sequences in warnings are stripped 
   oscGroup.members[0]!.details = { truncation: { truncated: true }, fullOutputError: oscReason } as never;
   const oscPlain = renderBashGroup(oscGroup, true, theme, 160, "").map(stripTerminalSequences);
   assert.deepEqual(oscPlain, [
-    "$ Bash(make test) · exit 7",
+    "• Exited (status 7) make test",
     "  └ beforeafter",
     `    Truncated capture · Could not save the full output: ${oscReason}`,
   ]);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 import {
   initTheme,
   ToolExecutionComponent,
@@ -72,15 +72,25 @@ function createTheme(codeOffset = 0): Theme {
     ? 196
     : name === "success"
       ? 82
-      : name === "toolDiffContext"
-        ? 189
-        : name === "toolOutput"
-          ? 250
-          : name === "muted"
-            ? 244
-            : name === "dim"
-              ? 240
-              : 81) + codeOffset;
+      : name === "thinkingHigh"
+        ? 176
+        : name === "toolDiffAdded"
+          ? 82
+          : name === "toolDiffRemoved"
+            ? 196
+            : name === "toolDiffContext"
+              ? 189
+              : name === "toolOutput"
+                ? 250
+                : name === "toolTitle"
+                  ? 255
+                  : name === "text"
+                    ? 252
+                    : name === "muted"
+                      ? 244
+                      : name === "dim"
+                        ? 240
+                        : 81) + codeOffset;
 
   return {
     fg: (name: string, text: string) => `\x1b[38;5;${getFgCode(name)}m${text}\x1b[39m`,
@@ -89,6 +99,7 @@ function createTheme(codeOffset = 0): Theme {
     getBgAnsi: (name: string) => `\x1b[48;5;${getBgCode(name)}m`,
     bold: (text: string) => `\x1b[1m${text}\x1b[22m`,
     underline: (text: string) => `\x1b[4m${text}\x1b[24m`,
+    getColorMode: () => "256color",
   } as unknown as Theme;
 }
 
@@ -111,8 +122,15 @@ function createMutableThemeProxy(initialBackend: Theme): {
 }
 
 const theme = createTheme();
+const originalNoColor = process.env.NO_COLOR;
+
+beforeEach(() => {
+  delete process.env.NO_COLOR;
+});
 
 afterEach(() => {
+  if (originalNoColor === undefined) delete process.env.NO_COLOR;
+  else process.env.NO_COLOR = originalNoColor;
   vi.useRealTimers();
   highlightCodeMock.mockClear();
   keyHintMock.mockClear();
@@ -190,9 +208,9 @@ test("write and edit keep partial output static and private even when expanded",
     });
     const result = tool.renderResult!({ content: [], details }, { expanded: true, isPartial: true }, theme, context as never);
     const verb = name === "write" ? "Writing" : "Editing";
-    assert.equal(stripTerminalSequences(call.render(92)[0]!), `~ ${verb} src/components/中文.ts`);
-    assert.ok(call.render(92)[0]!.includes(theme.fg("accent", "~")));
-    assert.ok(call.render(92)[0]!.includes(theme.fg("dim", "src/components/") + theme.fg("accent", "中文.ts")));
+    assert.equal(stripTerminalSequences(call.render(92)[0]!), `• ${verb} src/components/中文.ts`);
+    assert.ok(call.render(92)[0]!.includes(theme.fg("accent", "•")));
+    assert.ok(call.render(92)[0]!.includes(theme.fg("text", "src/components/中文.ts")));
     for (const width of [1, 8, 16, 24, 40, 60, 92, 160]) {
       assert.ok(call.render(width).every(line => visibleWidth(line) <= width));
       assert.deepEqual(result.render(width), []);
@@ -204,7 +222,7 @@ test("write and edit keep partial output static and private even when expanded",
   assert.equal(highlightCodeMock.mock.calls.length, 0);
 });
 
-test("write and edit show one red failure marker and never render a failed diff", () => {
+test("write and edit show Codex v0.172.0 bold magenta patch failure and never render a failed diff", () => {
   const registered: ToolDefinition[] = [];
   registerToolsForTest(registered);
   for (const name of ["write", "edit"]) {
@@ -217,9 +235,9 @@ test("write and edit show one red failure marker and never render a failed diff"
       details: { get patch() { throw new Error("Failed diff must not be read"); } },
     }, { expanded: true, isPartial: false }, theme, { ...context, isError: true } as never);
     const title = call.render(92)[0]!;
-    assert.equal(stripTerminalSequences(title), `~ ${name === "write" ? "Write" : "Edit"} failed src/app.ts`);
-    assert.ok(title.includes(theme.fg("error", "~")));
-    assert.deepEqual(result.render(92).map(stripTerminalSequences), ["  Permission denied"]);
+    assert.equal(stripTerminalSequences(title), "✘ Failed to apply patch");
+    assert.ok(title.includes(theme.bold(theme.fg("thinkingHigh", "✘ Failed to apply patch"))));
+    assert.deepEqual(result.render(92).map(stripTerminalSequences), ["  └ Permission denied"]);
   }
   assert.equal(highlightCodeMock.mock.calls.length, 0);
 });
@@ -240,9 +258,9 @@ test("write restores persisted changes with the same settled ANSI layout as edit
     const editContext = createRenderContext({ args: { path: args.path, edits: [] } });
     const editCall = edit.renderCall!(editContext.args, theme, editContext as never);
     const editBody = edit.renderResult!({ content: [], details: { diff: "", patch } }, { expanded: false, isPartial: false }, theme, editContext as never);
-    assert.equal(stripTerminalSequences(call.render(92)[0]!), `~ ${action} src/app.ts (+1 -1)`);
-    assert.equal(call.render(92)[0]!, `${theme.fg("muted", "~")} ${theme.bold(action)} ${theme.fg("dim", "src/")}${theme.fg("accent", "app.ts")} `
-      + `${theme.fg("dim", "(")}${theme.fg("success", "+1")} ${theme.fg("error", "-1")}${theme.fg("dim", ")")}`);
+    assert.equal(stripTerminalSequences(call.render(92)[0]!), `• ${action} src/app.ts (+1 -1)`);
+    assert.equal(call.render(92)[0]!, `${theme.fg("dim", "•")} ${theme.bold(theme.fg("toolTitle", action))} ${theme.fg("text", "src/app.ts")} `
+      + `${theme.fg("text", "(")}${theme.fg("success", "+1")} ${theme.fg("error", "-1")}${theme.fg("text", ")")}`);
     for (const width of [1, 8, 16, 24, 40, 60, 92, 160]) {
       assert.deepEqual(body.render(width), editBody.render(width));
     }
@@ -260,8 +278,8 @@ test("write reports unavailable diffs without inventing a change count or operat
     const call = write.renderCall!(args, theme, context as never);
     const body = write.renderResult!({ content: [], details: { codexWrite: { version: 1, action } } },
       { expanded: true, isPartial: false }, theme, context as never);
-    assert.equal(stripTerminalSequences(call.render(92)[0]!), `~ ${action ?? "Write"} file.ts`);
-    assert.deepEqual(body.render(92), [theme.fg("dim", "  Diff unavailable")]);
+    assert.equal(stripTerminalSequences(call.render(92)[0]!), `• ${action ?? "Write"} file.ts`);
+    assert.deepEqual(body.render(92).map(stripTerminalSequences), ["  └ Diff unavailable"]);
   }
 });
 
@@ -274,14 +292,14 @@ test("write streams without counts and restores final counts before argsComplete
     { showImages: false }, write, { requestRender() {} } as never, "/repo");
   for (const count of [0, 3, 10, 20]) {
     row.updateArgs({ path: "src/new.ts", content: Array.from({ length: count }, () => "text").join("\n") });
-    assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" ~ Writing src/new.ts"]);
+    assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" • Writing src/new.ts"]);
   }
   row.updateResult({ content: [{ type: "text" as const, text: "Successfully wrote file." }], isError: false });
-  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" ~ Write src/new.ts (20 lines)"]);
+  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" • Wrote src/new.ts (20 lines)"]);
   row.setExpanded(true);
-  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" ~ Write src/new.ts (20 lines)"]);
+  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), [" • Wrote src/new.ts (20 lines)"]);
   row.setOutputPad(0);
-  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), ["~ Write src/new.ts (20 lines)"]);
+  assert.deepEqual(row.render(80).map(stripTerminalSequences).filter(Boolean), ["• Wrote src/new.ts (20 lines)"]);
 });
 
 test("write keeps completed malformed arguments inside the host fallback boundary", () => {
@@ -319,7 +337,7 @@ test("write scans final content once and colors pending, success and failure mar
     const scanned = () => search.mock.contexts.filter(value => String(value) === args.content).length;
     for (const width of [0, 1, 2, 24, 60, 120]) call.render(width);
     assert.equal(scanned(), 0);
-    assert.ok(call.render(120)[0]!.includes(theme.fg("warning", "~")));
+    assert.ok(call.render(120)[0]!.includes(theme.fg("accent", "•")));
     for (let index = 0; index < 3; index++) {
       call = write.renderCall!(args, theme, { ...context, lastComponent: call, isPartial: false } as never);
       write.renderResult!({ content: [], details: undefined }, { expanded: index % 2 === 0, isPartial: false }, theme,
@@ -331,10 +349,10 @@ test("write scans final content once and colors pending, success and failure mar
     }
     assert.equal(scanned(), 4);
     assert.equal(bytes.mock.calls.filter(([value]) => value === args.content).length, 0);
-    assert.ok(call.render(120)[0]!.includes(theme.fg("muted", "~")));
+    assert.ok(call.render(120)[0]!.includes(theme.fg("dim", "•")));
     const failed = write.renderResult!({ content: [{ type: "text" as const, text: "Cancelled" }], details: undefined },
       { expanded: false, isPartial: false }, theme, { ...context, isError: true, isPartial: false } as never);
-    assert.ok(call.render(120)[0]!.includes(theme.fg("error", "~")));
+    assert.ok(call.render(120)[0]!.includes(theme.bold(theme.fg("thinkingHigh", "✘ Failed to apply patch"))));
     assert.doesNotMatch(stripTerminalSequences(call.render(120)[0]!), /lines/u);
     assert.match(stripTerminalSequences(failed.render(120)[0]!), /Cancelled/u);
     assert.equal(scanned(), 4);
@@ -374,7 +392,7 @@ test("unified patch parser uses old and new line numbers across hunks", () => {
   );
 });
 
-test("display diff renderer separates signs, highlights content, and fills changed rows", () => {
+test("display diff renderer uses Codex v0.172.0 flush signs, full-brightness deleted syntax, and filled rows", () => {
   const lines = renderDisplayDiff(
     parseDisplayDiff(" 1 a\n-2 old value\n+2 new value"),
     theme,
@@ -384,41 +402,47 @@ test("display diff renderer separates signs, highlights content, and fills chang
   const plainLines = lines.map((line) => stripTerminalSequences(line).trimEnd());
 
   assert.deepEqual(plainLines, [
-    "    1   a",
-    "    2 - old value",
-    "    2 + new value",
+    "    1  a",
+    "    2 -old value",
+    "    2 +new value",
   ]);
   assert.ok(lines.every((line) => visibleWidth(line) <= 24));
   assert.equal(visibleWidth(lines[1] ?? ""), 24);
   assert.equal(visibleWidth(lines[2] ?? ""), 24);
   assert.ok((lines[1] ?? "").startsWith("\x1b[48;5;52m"));
   assert.ok((lines[2] ?? "").startsWith("\x1b[48;5;22m"));
-  assert.ok((lines[1] ?? "").includes(theme.fg("error", "-") + " \x1b[2m"));
-  assert.ok((lines[2] ?? "").includes(theme.fg("success", "+") + " "));
+  assert.ok((lines[1] ?? "").includes(theme.fg("toolDiffRemoved", "-")));
+  assert.ok(!(lines[1] ?? "").includes(theme.fg("toolDiffRemoved", "-") + "\x1b[2m"));
+  assert.ok((lines[2] ?? "").includes(theme.fg("toolDiffAdded", "+")));
   assert.ok((lines[0] ?? "").includes("\x1b[38;5;189m"));
 });
 
-test("display diff renderer marks a pure addition with a green rule instead of a filled background", () => {
+test("display diff renderer uses + and add background fill for pure additions like Codex v0.172.0", () => {
   const lines = renderDisplayDiff(parseDisplayDiff("+1 first\n+2 second"), theme, 24, "fixture.unknown");
-  assert.deepEqual(lines.map(line => stripTerminalSequences(line).trimEnd()), ["    1 │ first", "    2 │ second"]);
+  assert.deepEqual(lines.map(line => stripTerminalSequences(line).trimEnd()), ["    1 +first", "    2 +second"]);
   for (const line of lines) {
-    assert.ok(line.includes(theme.fg("success", "│") + " "));
-    assert.ok(!line.includes(theme.getBgAnsi("toolSuccessBg")));
-    assert.ok(visibleWidth(line) <= 24);
+    assert.ok(line.includes(theme.fg("toolDiffAdded", "+")));
+    assert.ok(line.startsWith(theme.getBgAnsi("toolSuccessBg")));
+    assert.equal(visibleWidth(line), 24);
   }
   const mixed = renderDisplayDiff(parseDisplayDiff("-1 old\n+1 new"), theme, 24, "fixture.unknown");
   assert.ok(mixed[1]!.startsWith(theme.getBgAnsi("toolSuccessBg")));
-  assert.ok(mixed[1]!.includes(theme.fg("success", "+") + " "));
+  assert.ok(mixed[1]!.includes(theme.fg("toolDiffAdded", "+")));
 });
 
-test("display diff renderer ends clipped code with an ellipsis and leaves fitting rows intact", () => {
-  for (const diff of [" 1 " + "x".repeat(40), "-1 " + "x".repeat(40), "+1 " + "x".repeat(40) + "\n-2 y"]) {
-    const line = renderDisplayDiff(parseDisplayDiff(diff), theme, 24, "fixture.unknown")[0]!;
-    assert.equal(visibleWidth(line), 24);
-    assert.equal(stripTerminalSequences(line), `    1 ${diff[0] === " " ? " " : diff[0]} ${"x".repeat(15)}…`);
+test("display diff renderer hard-wraps long lines with aligned continuation gutter and full-width bg", () => {
+  for (const diff of [" 1 " + "x".repeat(40), "-1 " + "x".repeat(40), "+1 " + "x".repeat(40)]) {
+    const rendered = renderDisplayDiff(parseDisplayDiff(diff), theme, 24, "fixture.unknown");
+    assert.ok(rendered.length >= 3);
+    assert.ok(rendered.every(line => visibleWidth(line) <= 24));
+    const joinedCode = rendered.map(line => stripTerminalSequences(line).slice(7).trimEnd()).join("");
+    assert.equal(joinedCode, "x".repeat(40));
+    if (diff[0] !== " ") {
+      assert.ok(rendered.every(line => visibleWidth(line) === 24));
+    }
   }
   assert.equal(stripTerminalSequences(renderDisplayDiff(parseDisplayDiff(" 1 " + "x".repeat(16)), theme, 24, "fixture.unknown")[0]!),
-    `    1   ${"x".repeat(16)}`);
+    `    1  ${"x".repeat(16)}`);
 });
 
 test("mutation diff highlighting bounds long lines without discarding the remaining text", () => {
@@ -553,7 +577,7 @@ test("tool overrides retain metadata and delegate execution using context cwd", 
   assert.equal(delegated.at(-1)?.context, context);
 });
 
-test("read renderer shows the success marker, dim directory, accent filename and range on one collapsed row", () => {
+test("read renderer shows Exploring / Explored with accent Read verb and range details", () => {
   const registered: ToolDefinition[] = [];
   registerToolsForTest(registered);
   const read = registered.find((tool) => tool.name === "read");
@@ -569,7 +593,7 @@ test("read renderer shows the success marker, dim directory, accent filename and
   );
   assert.equal(
     stripTerminalSequences(call.render(80).join("\n")),
-    "@ Read src/app.ts · Reading…",
+    "• Exploring\n  └ Read src/app.ts (reading…)",
   );
 
   const result = read.renderResult(
@@ -580,14 +604,14 @@ test("read renderer shows the success marker, dim directory, accent filename and
   );
 
   const settledTitleAnsi = call.render(80).join("\n");
-  assert.equal(stripTerminalSequences(settledTitleAnsi), "@ Read src/app.ts · L4–5 · 2 lines");
-  assert.ok(settledTitleAnsi.includes(theme.fg("muted", "@")));
-  assert.ok(settledTitleAnsi.includes(theme.fg("dim", "src/") + theme.fg("accent", "app.ts")));
-  assert.ok(settledTitleAnsi.includes(theme.bold("Read")));
+  assert.equal(stripTerminalSequences(settledTitleAnsi), "• Explored\n  └ Read src/app.ts (L4–5)");
+  assert.ok(settledTitleAnsi.includes(theme.fg("dim", "•")));
+  assert.ok(settledTitleAnsi.includes(theme.fg("accent", "Read")));
+  assert.ok(settledTitleAnsi.includes(theme.fg("text", "src/app.ts")));
   assert.ok(!settledTitleAnsi.includes(theme.bold("app.ts")));
   assert.deepEqual(result.render(80), []);
   const expanded = read.renderCall(args, theme, createRenderContext({ args, state, expanded: true }) as never);
-  assert.equal(stripTerminalSequences(expanded.render(80).join("\n")), "@ Read src/app.ts · L4–5 · 2 lines\n  └ 4  alpha\n    5  beta");
+  assert.equal(stripTerminalSequences(expanded.render(80).join("\n")), "• Explored\n  └ Read src/app.ts (L4–5 · 2 lines)\n    4  alpha\n    5  beta");
 
   const write = registered.find((tool) => tool.name === "write");
   assert.ok(write?.renderCall);
@@ -599,7 +623,7 @@ test("read renderer shows the success marker, dim directory, accent filename and
   );
   assert.equal(
     stripTerminalSequences(writeCall.render(80).join("\n")),
-    "~ Writing src/new.ts",
+    "• Writing src/new.ts",
   );
 });
 
@@ -616,26 +640,26 @@ test("read renderer preserves summary variants", () => {
     const context = createRenderContext({ args: { path: "fixture.txt" }, state: {}, expanded: false });
     const call = read.renderCall!(context.args, theme, context as never);
     read.renderResult!({ content, details }, { expanded: false, isPartial: false }, theme, context as never);
-    return call.render(80).at(0) ?? "";
+    return call.render(80).join("\n");
   };
 
   assert.equal(stripTerminalSequences(renderSummary([
     { type: "text" as const, text: "only" },
-  ])), "@ Read fixture.txt · 1 line");
+  ])), "• Explored\n  └ Read fixture.txt");
 
   const truncated = renderSummary(
     [{ type: "text" as const, text: "one\ntwo" }],
     { truncation: { truncated: true } },
   );
-  assert.equal(stripTerminalSequences(truncated), "@ Read fixture.txt · 2 lines · truncated");
-  assert.ok(truncated.includes(theme.fg("dim", " · 2 lines · truncated")));
+  assert.equal(stripTerminalSequences(truncated), "• Explored\n  └ Read fixture.txt (truncated)");
+  assert.ok(truncated.includes(theme.fg("dim", "(truncated)")));
 
   const image = renderSummary([
     { type: "text" as const, text: "Read image file [image/png]" },
     { type: "image", data: "base64", mimeType: "image/png" },
   ]);
-  assert.equal(stripTerminalSequences(image), "@ Read fixture.txt · Image loaded");
-  assert.ok(image.includes(theme.fg("dim", " · Image loaded")));
+  assert.equal(stripTerminalSequences(image), "• Explored\n  └ Read fixture.txt (Image loaded)");
+  assert.ok(image.includes(theme.fg("dim", "(Image loaded)")));
 });
 
 test("read renderer shows pending and failed states without false success or previews", () => {
@@ -660,7 +684,7 @@ test("read renderer shows pending and failed states without false success or pre
     theme,
     createRenderContext({ args, state, isPartial: true }) as never,
   );
-  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "@ Read src/app.ts · Reading…");
+  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Exploring\n  └ Read src/app.ts (reading…)");
   assert.deepEqual(partial.render(80), []);
 
   const error = read.renderResult(
@@ -669,8 +693,8 @@ test("read renderer shows pending and failed states without false success or pre
     theme,
     createRenderContext({ args, state, isError: true }) as never,
   );
-  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "@ Read src/app.ts · Failed\n  └ Permission denied");
-  assert.ok(call.render(80)[1]!.includes(theme.fg("error", "Permission denied")));
+  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Explored\n  └ Read src/app.ts (failed)\n    Permission denied");
+  assert.ok(call.render(80)[2]!.includes(theme.fg("error", "Permission denied")));
   assert.deepEqual(error.render(80), []);
 });
 
@@ -697,12 +721,13 @@ test("read renderer preserves expanded output and fits narrow widths", () => {
   );
 
   const lines = call.render(80).map((line) => stripTerminalSequences(line));
-  assert.equal(lines.length, 42);
-  assert.equal(lines[0], "@ Read a/very/long/path/to/a/fixture.txt · 42 lines");
-  assert.equal(lines[1], "  └  1  line 1");
-  assert.equal(lines[9], "     9  line 9");
-  assert.equal(lines[40], "    40  line 40");
-  assert.equal(lines[41], "    … +2 lines");
+  assert.equal(lines.length, 43);
+  assert.equal(lines[0], "• Explored");
+  assert.equal(lines[1], "  └ Read a/very/long/path/to/a/fixture.txt (42 lines)");
+  assert.equal(lines[2], "     1  line 1");
+  assert.equal(lines[10], "     9  line 9");
+  assert.equal(lines[41], "    40  line 40");
+  assert.equal(lines[42], "    … +2 lines");
   assert.deepEqual(result.render(80), []);
 
   for (const width of [1, 2, 8, 20]) {
@@ -749,8 +774,8 @@ test("edit errors read the captured first line once without reading patch detail
   const lines = result.render(24);
   const output = stripTerminalSequences(lines.join("\n"));
 
-  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "~ Edit failed src/app.ts");
-  assert.match(output, /^  failed /u);
+  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "✘ Failed to apply patch");
+  assert.match(output, /^  └ failed /u);
   assert.ok(!output.includes("\u0000"));
   assert.ok(!output.includes("second line"));
   assert.equal(textReads, 1);
@@ -771,7 +796,7 @@ test("edit renderer refreshes its title and renders the patch with Codex styling
   const state = {};
   const callContext = createRenderContext({ args, state });
   const call = edit.renderCall(args, theme, callContext as never);
-  assert.equal(stripTerminalSequences(call.render(60).join("\n")), "~ Editing src/app.ts");
+  assert.equal(stripTerminalSequences(call.render(60).join("\n")), "• Editing src/app.ts");
 
   const resultContext = createRenderContext({ args, state });
   const result = edit.renderResult(
@@ -799,16 +824,16 @@ test("edit renderer refreshes its title and renders the patch with Codex styling
   const diffLines = result.render(40);
   const plainDiff = diffLines.map((line) => stripTerminalSequences(line).trimEnd());
 
-  assert.equal(title, "~ Edited src/app.ts (+2 -1)");
+  assert.equal(title, "• Edited src/app.ts (+2 -1)");
   assert.ok(!titleAnsi.includes("\x1b[4m"));
   assert.ok(diffLines.every(line => !line.includes("\x1b[4m")));
-  assert.ok(titleAnsi.includes(theme.fg("dim", "src/") + theme.fg("accent", "app.ts")));
-  assert.ok(titleAnsi.includes(`${theme.fg("dim", "(")}${theme.fg("success", "+2")} ${theme.fg("error", "-1")}${theme.fg("dim", ")")}`));
+  assert.ok(titleAnsi.includes(theme.fg("text", "src/app.ts")));
+  assert.ok(titleAnsi.includes(`${theme.fg("text", "(")}${theme.fg("success", "+2")} ${theme.fg("error", "-1")}${theme.fg("text", ")")}`));
   assert.deepEqual(plainDiff, [
-    "    1   before",
-    "    2 - old",
-    "    2 + new",
-    "    3 + extra",
+    "    1  before",
+    "    2 -old",
+    "    2 +new",
+    "    3 +extra",
   ]);
   assert.ok(diffLines.every((line) => visibleWidth(line) <= 40));
 });
@@ -833,8 +858,8 @@ test("edit titles are never underlined and fit narrow widths", () => {
       assert.ok(result.render(width).every(line => visibleWidth(line) <= width));
     }
     assert.ok(!call.render(120).join("\n").includes("\x1b[4m"));
-    assert.match(stripTerminalSequences(call.render(120)[0] ?? ""), /Edited src\/中文目录\/long-renderer-name\.ts \(\+1\)$/u);
-    assert.match(stripTerminalSequences(result.render(80)[0] ?? ""), /1 │ const value/u);
+    assert.match(stripTerminalSequences(call.render(120)[0] ?? ""), /Edited src\/中文目录\/long-renderer-name\.ts \(\+1 -0\)$/u);
+    assert.match(stripTerminalSequences(result.render(80)[0] ?? ""), /1 \+const value/u);
   }
 
   for (const [isPartial, isError, details] of [
@@ -849,11 +874,11 @@ test("edit titles are never underlined and fit narrow widths", () => {
   }
 });
 
-test("collapsed edit diff shows a compact footer with the active binding immediately after twelve rows", () => {
+test("collapsed edit diff shows a compact footer with the active binding immediately after three rows", () => {
   for (const [totalLines, keys, hiddenLabel] of [
-    [13, [], "+1 lines"],
-    [14, [], "+2 lines"],
-    [14, ["ctrl+o"], "+2 lines (ctrl+o to expand)"],
+    [4, [], "+1 line"],
+    [5, [], "+2 lines"],
+    [5, ["ctrl+o"], "+2 lines (ctrl+o to expand)"],
   ] as const) {
     const registered: ToolDefinition[] = [];
     registerToolsForTest(registered, undefined, { getKeybindings: () => ({ getKeys: () => [...keys] }) });
@@ -883,8 +908,8 @@ test("collapsed edit diff shows a compact footer with the active binding immedia
     const footer = lines.at(-1) ?? "";
     const plainFooter = stripTerminalSequences(footer);
 
-    assert.equal(lines.length, 13);
-    assert.match(stripTerminalSequences(lines.at(-2) ?? ""), /line 12/u);
+    assert.equal(lines.length, 4);
+    assert.match(stripTerminalSequences(lines.at(-2) ?? ""), /line 3/u);
     assert.equal(plainFooter, `    … ${hiddenLabel}`);
     assert.ok(visibleWidth(footer) < 48);
     assert.equal(footer, theme.fg("dim", `    … ${hiddenLabel}`));
@@ -892,6 +917,56 @@ test("collapsed edit diff shows a compact footer with the active binding immedia
     const narrowFooter = component.render(10).at(-1) ?? "";
     assert.equal(visibleWidth(narrowFooter), 10);
   }
+});
+
+test("collapsed single-line diff that hard-wraps past three visual rows caps to three rows plus footer", () => {
+  const registered: ToolDefinition[] = [];
+  registerToolsForTest(registered, undefined, { getKeybindings: () => ({ getKeys: () => ["ctrl+o"] }) });
+  const write = registered.find((tool) => tool.name === "write")!;
+  const longLine = "word ".repeat(55) + "END-MARKER";
+  const patch = `--- /dev/null\n+++ b/wrapped.txt\n@@ -0,0 +1 @@\n+${longLine}\n`;
+  const args = { path: "wrapped.txt", content: `${longLine}\n` };
+  const details = { codexWrite: { version: 1, action: "Added", patch } };
+
+  const collapsed = write.renderResult!(
+    { content: [], details },
+    { expanded: false, isPartial: false },
+    theme,
+    createRenderContext({ args, expanded: false }) as never,
+  ).render(48).map(stripTerminalSequences);
+  const expanded = write.renderResult!(
+    { content: [], details },
+    { expanded: true, isPartial: false },
+    theme,
+    createRenderContext({ args, expanded: true }) as never,
+  ).render(48).map(stripTerminalSequences);
+
+  assert.ok(expanded.length > 3, `expected wrapped single line to exceed 3 rows, got ${expanded.length}`);
+  assert.equal(collapsed.length, 4);
+  assert.equal(collapsed.at(-1), `    … +${expanded.length - 3} lines (ctrl+o to expand)`);
+  assert.ok(!collapsed.join("\n").includes("END-MARKER"));
+  assert.ok(expanded.join("\n").includes("END-MARKER"));
+
+  // Multi-line file where hidden source lines beyond index 2 also hard-wrap: footer must count exact hidden visual rows.
+  const wrappedLine = "begin-" + "abcdefghij".repeat(24) + "-end";
+  const multiContent = [wrappedLine, "second", "third", wrappedLine].join("\n") + "\n";
+  const multiPatch = `--- /dev/null\n+++ b/multi.txt\n@@ -0,0 +1,4 @@\n+${wrappedLine}\n+second\n+third\n+${wrappedLine}\n`;
+  const multiArgs = { path: "multi.txt", content: multiContent };
+  const multiDetails = { codexWrite: { version: 1, action: "Added", patch: multiPatch } };
+  const multiCollapsed = write.renderResult!(
+    { content: [], details: multiDetails },
+    { expanded: false, isPartial: false },
+    theme,
+    createRenderContext({ args: multiArgs, expanded: false }) as never,
+  ).render(48).map(stripTerminalSequences);
+  const multiExpanded = write.renderResult!(
+    { content: [], details: multiDetails },
+    { expanded: true, isPartial: false },
+    theme,
+    createRenderContext({ args: multiArgs, expanded: true }) as never,
+  ).render(48).map(stripTerminalSequences);
+  assert.equal(multiCollapsed.length, 4);
+  assert.equal(multiCollapsed.at(-1), `    … +${multiExpanded.length - 3} lines (ctrl+o to expand)`);
 });
 
 test("collapsed edit highlights only the visible diff rows", () => {
@@ -915,7 +990,7 @@ test("collapsed edit highlights only the visible diff rows", () => {
   );
   component.render(100);
 
-  assert.ok(highlightCodeMock.mock.calls.length <= 12);
+  assert.ok(highlightCodeMock.mock.calls.length <= 3);
 });
 
 test("settled edit history reuses prepared syntax highlighting", () => {
@@ -1224,7 +1299,7 @@ test("legacy write results skip pending metrics and count only final content", (
     createRenderContext({ args, state, argsComplete: false, isPartial: true }) as never,
   );
   assert.equal(contentReads, 0);
-  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "~ Writing src/new.ts");
+  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Writing src/new.ts");
   const completed = write.renderResult(
     { content: [{ type: "text" as const, get text(): string { throw new Error("success result must stay hidden"); } }], details: undefined },
     { expanded: true, isPartial: false },
@@ -1232,7 +1307,7 @@ test("legacy write results skip pending metrics and count only final content", (
     createRenderContext({ args, state, argsComplete: true }) as never,
   );
 
-  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "~ Write src/new.ts (2 lines)");
+  assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Wrote src/new.ts (2 lines)");
   assert.deepEqual(partial.render(80), []);
   assert.deepEqual(completed.render(80), []);
   assert.equal(contentReads, 1);
@@ -1303,7 +1378,7 @@ test("write errors read one captured first line without inspecting arguments", (
   );
   const output = stripTerminalSequences(component.render(24).join("\n"));
 
-  assert.match(output, /^  failure /u);
+  assert.match(output, /^  └ failure /u);
   assert.ok(!output.includes("\u0000"));
   assert.ok(!output.includes("\r"));
   assert.ok(!output.includes("second line"));
@@ -1372,7 +1447,7 @@ test("write pending paints do not scan any argument snapshot", () => {
       call = write.renderCall!(args, theme, createRenderContext({ args, state, argsComplete: false, lastComponent: call }) as never);
     }
     assert.equal(scanned().size, 0);
-    assert.equal(stripTerminalSequences(call!.render(80).join("\n")), "~ Writing fixture.ts");
+    assert.equal(stripTerminalSequences(call!.render(80).join("\n")), "• Writing fixture.ts");
     assert.deepEqual([...scanned()], []);
     assert.equal(characterSpy.mock.contexts.filter(value => String(value).startsWith("WRITE-BODY")).length, 0);
   } finally {
@@ -1402,7 +1477,7 @@ test("write streaming metrics avoid split arrays and final result recounting", (
         isPartial: true,
       }) as never,
     );
-    assert.equal(stripTerminalSequences(call.render(80).join("\n")), "~ Writing src/new.ts");
+    assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Writing src/new.ts");
 
     const finalArgs = { path: "src/new.ts", content: "one\ntwo\n" };
     call = write.renderCall(
@@ -1416,7 +1491,7 @@ test("write streaming metrics avoid split arrays and final result recounting", (
         isPartial: false,
       }) as never,
     );
-    assert.equal(stripTerminalSequences(call.render(80).join("\n")), "~ Writing src/new.ts");
+    assert.equal(stripTerminalSequences(call.render(80).join("\n")), "• Writing src/new.ts");
 
     assert.equal(byteLengthSpy.mock.calls.filter(([value]) => value === finalArgs.content).length, 0);
     const result = write.renderResult(
@@ -1466,7 +1541,7 @@ test("edit result appears once when composed by the host tool component", () => 
     const lines = component.render(80).map(stripTerminalSequences);
     const title = lines.findIndex(line => line.includes("Edited src/app.ts"));
     assert.ok(title >= 0);
-    assert.match(lines[title + 1] ?? "", /1 - old value/u);
+    assert.match(lines[title + 1] ?? "", /1 -old value/u);
     const output = lines.join("\n");
     assert.equal(output.split("old value").length - 1, 1);
     assert.equal(output.split("new value").length - 1, 1);

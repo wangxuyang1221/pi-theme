@@ -1,17 +1,22 @@
-import { Working, workingFrameKey } from "../src/working.js";
+import { CODEX_WORKING_FRAME_MS, Working, workingFrameKey } from "../src/working.js";
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import type { ExtensionAPI, ExtensionContext, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { stripTerminalSequences, type Component, type TUI } from "@earendil-works/pi-tui";
 import { createTestUi } from "../../../test-support/pi-ui.js";
-import { registerWorking } from "../../../shared/ui/working-session.js";
+import { registerWorking, type WorkingView } from "../../../shared/ui/working-session.js";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-function harness() {
+function harness(overrides: Partial<WorkingView> = {}) {
   const handlers = new Map<string, (event: any, ctx: ExtensionContext) => void>();
   const pi = { on(type: string, handler: (event: any, ctx: ExtensionContext) => void) { handlers.set(type, handler); } } as unknown as ExtensionAPI;
-  const install = registerWorking(pi, { widgetKey: "codex-ui-working", Working, frameKey: workingFrameKey });
+  const install = registerWorking(pi, {
+    widgetKey: "codex-ui-working",
+    Working,
+    frameKey: elapsed => `${Math.floor(elapsed / 80)}:${Math.floor(elapsed / 1000)}`,
+    ...overrides,
+  });
   let normal = 0;
   let widget: (Component & { dispose?(): void }) | undefined;
   const tui = { requestRender() { normal++; } } as unknown as TUI;
@@ -189,7 +194,21 @@ test("install forwards dynamic interrupt key getter to the mounted working widge
   h.install(h.ctx, () => key);
   h.emit("agent_start");
   assert.match(stripTerminalSequences(h.widget()!.render(100)[0]!), /f8 to interrupt/u);
-  key = "";
-  assert.doesNotMatch(stripTerminalSequences(h.widget()!.render(100)[0]!), /interrupt/u);
+  managerKey: {
+    key = "";
+    assert.doesNotMatch(stripTerminalSequences(h.widget()!.render(100)[0]!), /interrupt/u);
+  }
+  h.emit("session_shutdown");
+});
+
+test("codex 40ms frameMs opt-in deduplicates quiet frames while rendering shimmer sweep", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const h = harness({ frameKey: workingFrameKey, frameMs: CODEX_WORKING_FRAME_MS });
+  h.emit("agent_start");
+  assert.equal(timers.mock.calls.at(-1)![1], 40);
+  vi.advanceTimersByTime(1600);
+  assert.ok(h.count() > 20, "40ms shimmer renders smooth frames across active sweep");
+  assert.ok(h.count() < 41, "identical quiet frames are deduplicated");
   h.emit("session_shutdown");
 });

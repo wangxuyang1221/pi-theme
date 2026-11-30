@@ -2,9 +2,9 @@
 
 ## User behavior
 
-codex-ui 在输入框上方显示青色十帧转圈、静态粗体 `Working` 文本和计时。转圈每 80ms 一帧，并与 footer 速率轮询共用一个 80ms 相位对齐调度器。`codex-pi` 主题的 accent 为 `#7fd4e6`，`Working` 文本使用主题 `text` 前景色加粗。32、40、100 列保留计时与 footer 右侧 12 列固定槽位（10 列标签加左右各 1 列空格）；小于 40 列省略中断提示，更窄时按显示列截断。
+codex-ui 在输入框上方按 0 列左对齐显示闪烁圆点 `•`、带逐字扫光（`summary_shimmer`）的 `Working` 状态文本、计时与中断提示（`• Working (0s • esc to interrupt)`）。真彩终端下圆点按 2 秒 21 步余弦波呼吸闪烁，状态文本在启动 600ms 延迟后每 4 秒执行一次 1 秒亮度扫光；非真彩终端下圆点按 600ms 在 `•`/`◦` 间切换；设置 `CODEX_REDUCED_MOTION=1` 或 `REDUCED_MOTION=1` 时隐藏动画圆点并保持静态文本。调度器在 codex-ui 侧以 40ms 周期运行并与 footer 速率轮询共用相位对齐时钟。`codex-pi` 主题的 accent 为 `#63a8f8`。32、40、100 列均保留计时与 footer 右侧 12 列固定槽位（10 列标签加左右各 1 列空格），过窄时按显示列自然截断。
 
-任务从 `agent_start` 持续到 `agent_settled`。工具执行、自动重试、自动压缩以及工具和输入对话框等待期间继续动画。按下 Esc 后，宿主完成取消才隐藏；`agent_end` 不停止动画。idle 时打开对话框不会启动它。结束后速率也隐藏，footer 恢复可用宽度，中性状态后续行保持原有宽度。原生 Working 行继续隐藏，标题动画保持原有行为。
+任务从 `agent_start` 持续到 `agent_settled`。工具执行、自动重试、自动压缩以及工具和输入对话框等待期间继续动画。按下 Esc 后，宿主完成取消才隐藏；`agent_end` 不停止动画。idle 时打开对话框不会启动它。结束后速率也隐藏，footer 恢复可用宽度；当输入处于 `!` Shell 模式且活跃速率槽占据右侧时，`Shell mode` 自动退至独立次行以避免碰撞。原生 Working 行继续隐藏，标题动画保持原有行为。
 
 ## Rate meaning
 

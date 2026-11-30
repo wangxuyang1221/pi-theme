@@ -60,13 +60,13 @@ test("archives tool status and isolated home into each run", () => {
 test("archives explicitly reported proof nested in an existing fixture directory", () => {
   const context = fixture();
   try {
-    const directory = join(context.root, ".tmp/test-results/legacy-proof");
+    const directory = join(context.root, ".tmp/test-results/codex-ui-cli-regular-proof");
     mkdirSync(directory);
     writeFileSync(join(directory, "screen.json"), "old");
     const before = snapshotFixtures(context.root);
     writeFileSync(join(directory, "screen.json"), "new proof");
     archiveEvidence({ repo: context.root, ...context, before, reportedEvidence: [directory] });
-    assert.equal(readFileSync(join(context.evidence, "artifacts/reported/legacy-proof/screen.json"), "utf8"), "new proof");
+    assert.equal(readFileSync(join(context.evidence, "artifacts/reported/codex-ui-cli-regular-proof/screen.json"), "utf8"), "new proof");
   } finally { rmSync(context.root, { recursive: true, force: true }); }
 });
 

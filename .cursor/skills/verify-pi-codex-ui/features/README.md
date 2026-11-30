@@ -1,6 +1,6 @@
 # codex-ui verification map
 
-此目录维护 codex-ui 的用户行为。先执行 [skill](../SKILL.md) 的 Launch 与 Doctor。所有 case 使用隔离状态，恢复旅程需在同一次实例中保留其 session。
+此目录列出 codex-ui 在 Pi 中对齐 Codex CLI v0.172.0 的可见行为，以及 Pi 特有的宿主和工具入口。先执行 [skill](../SKILL.md) 的 Launch 与 Doctor。所有 case 使用隔离状态，恢复旅程需在同一次实例中保留其 session。
 
 [正式 CLI/headless 驱动](../scripts/README.md) 列出每个 ID 的自动断言与人工边界。共享 smoke、这些旅程和定向执行测试属于不同层级，验收记录需保留各自入口。
 

@@ -36,27 +36,32 @@ const fixture = [
 
 const plain = (row: AssistantMessageComponent, width = 60) => row.render(width).map(stripTerminalSequences);
 
-test("assistant transform leaves reply markdown unchanged without adding an outer list", () => {
+test("assistant transform prefixes prose with • while leaving block starts and whitespace safe", () => {
   const transform = transformers()[0]!;
   for (const isStreaming of [false, true]) {
     const context = { messageType: "assistant" as const, isStreaming, availableWidth: 60 };
     for (const empty of ["", " ", "\n\t\r\n"]) assert.equal(transform(empty, context), empty);
-    for (const source of [fixture, "## First heading\n\nBody", "- Existing list", "\n\nLeading blanks\n", "First\r\n\r\nNext"]) {
-      assert.equal(transform(source, context), source);
-      assert.equal(transform(source, context), source, "Repeated rendering preserves source markdown");
-    }
+    assert.equal(transform(fixture, context), `• ${fixture}`);
+    assert.equal(transform(`• ${fixture}`, context), `• ${fixture}`);
+    assert.equal(transform("## First heading\n\nBody", context), "## First heading\n\nBody");
+    assert.equal(transform("- Existing list", context), "- Existing list");
+    assert.equal(transform("\n\nLeading blanks\n", context), "• Leading blanks\n");
+    assert.equal(transform("First\r\n\r\nNext", context), "• First\r\n\r\nNext");
+    // Re-classifies cleanly if streaming prose turns into a setext heading or table.
+    assert.equal(transform("Title\n---", context), "Title\n---");
+    assert.equal(transform("A | B\n--- | ---\n1 | 2", context), "A | B\n--- | ---\n1 | 2");
   }
 });
 
-test("native assistant layout wraps blocks directly at output padding without outer list indentation", () => {
+test("assistant layout wraps prefixed prose cleanly at output padding without outer list indentation", () => {
   initTheme("dark", false);
   for (const outputPad of [0, 1]) {
-    const row = new AssistantMessageComponent(message(fixture), false, undefined, "Thinking...", outputPad, transformers());
+    const row = new AssistantMessageComponent(message(fixture), false, undefined, "", outputPad, transformers());
     for (const width of [24, 60, 100]) {
       const rendered = row.render(width);
       assert(rendered.every(line => visibleWidth(line) <= width));
       const lines = rendered.map(stripTerminalSequences).filter(line => line.trim());
-      assert(lines[0]!.startsWith(" ".repeat(outputPad) + "This long reply"));
+      assert(lines[0]!.startsWith(" ".repeat(outputPad) + "• This long reply"));
       assert(!lines[0]!.startsWith(" ".repeat(outputPad) + "- "));
       assert(lines.some(line => line.trim() === "Heading"));
       assert(lines.some(line => line.startsWith(" ".repeat(outputPad) + "- Existing item")));
@@ -68,10 +73,10 @@ test("native assistant layout wraps blocks directly at output padding without ou
   }
 });
 
-test("streamed partial Markdown and restored messages produce the same native layout", () => {
+test("streamed partial Markdown and restored messages produce the same layout", () => {
   initTheme("dark", false);
   const transforms = transformers();
-  const row = new AssistantMessageComponent(undefined, false, undefined, "Thinking...", 0, transforms);
+  const row = new AssistantMessageComponent(undefined, false, undefined, "", 0, transforms);
   for (const text of ["", " ", "First", "中文与 English 自动换行。 ".repeat(12), "## Heading", "- Item\n  - Nested", "```ts\nconst ready =", "```ts\nconst ready = true;\n```", fixture]) {
     const snapshot = message(text);
     const before = JSON.stringify(snapshot);
@@ -79,7 +84,7 @@ test("streamed partial Markdown and restored messages produce the same native la
     const streamed = plain(row);
     row.updateContent(snapshot, false);
     assert.deepEqual(plain(row), streamed);
-    const restored = new AssistantMessageComponent(snapshot, false, undefined, "Thinking...", 0, transformers());
+    const restored = new AssistantMessageComponent(snapshot, false, undefined, "", 0, transformers());
     assert.deepEqual(plain(restored), streamed);
     row.invalidate();
     assert.deepEqual(plain(row), streamed);
@@ -87,21 +92,20 @@ test("streamed partial Markdown and restored messages produce the same native la
   }
 });
 
-test("reply blocks, thinking header and native failure labels stay separate", () => {
+test("reply blocks, thinking bullets and native failure labels stay separate", () => {
   initTheme("dark", false);
   for (const stopReason of ["stop", "aborted", "error", "length"] as const) {
     const snapshot = { ...message("First block"), stopReason, errorMessage: "Fixture error" };
     snapshot.content.unshift({ type: "thinking", thinking: "**Reviewing layout**\n\nKeep the reasoning body." });
     snapshot.content.push({ type: "text", text: "Second block" });
     const before = structuredClone(snapshot);
-    const row = new AssistantMessageComponent(snapshot, false, undefined, "Thinking...", 0, transformers());
+    const row = new AssistantMessageComponent(snapshot, false, undefined, "", 0, transformers());
     const lines = plain(row).filter(line => line.trim());
-    assert.equal(lines[0]!.trimEnd(), "│ Thinking");
-    assert.ok(lines.some(line => line.trimEnd() === "│ Reviewing layout"));
-    assert.ok(lines.some(line => line.trimEnd() === "│ Keep the reasoning body."));
+    assert.equal(lines[0]!.trimEnd(), "• Reviewing layout");
+    assert.ok(lines.some(line => line.trimEnd() === "Keep the reasoning body."));
     assert.equal(lines.filter(line => line.startsWith("- ")).length, 0);
-    assert(lines.some(line => line.trimEnd() === "First block"));
-    assert(lines.some(line => line.trimEnd() === "Second block"));
+    assert(lines.some(line => line.trimEnd() === "• First block"));
+    assert(lines.some(line => line.trimEnd() === "• Second block"));
     if (stopReason === "aborted") assert(lines.some(line => line.startsWith("Fixture error")));
     if (stopReason === "error") assert(lines.some(line => line.startsWith("Error: Fixture error")));
     if (stopReason === "length") assert(lines.some(line => line.startsWith("Response was truncated")));
@@ -109,7 +113,7 @@ test("reply blocks, thinking header and native failure labels stay separate", ()
   }
   for (const stopReason of ["aborted", "error"] as const) {
     const empty = { ...message(""), stopReason };
-    assert(!plain(new AssistantMessageComponent(empty, false, undefined, "Thinking...", 0, transformers())).some(line => line.startsWith("- ")));
+    assert(!plain(new AssistantMessageComponent(empty, false, undefined, "", 0, transformers())).some(line => line.startsWith("- ")));
   }
 });
 
@@ -121,8 +125,8 @@ test("rendering leaves session and model text untouched", () => {
   manager.appendMessage(snapshot);
   const before = JSON.stringify(manager.getEntries());
   const contextBefore = convertToLlm(manager.buildSessionContext().messages);
-  const row = new AssistantMessageComponent(snapshot, false, undefined, "Thinking...", 0, transformers());
-  assert(plain(row).some(line => line.startsWith("This long reply")), "Rendered reply omits synthetic outer list markers");
+  const row = new AssistantMessageComponent(snapshot, false, undefined, "", 0, transformers());
+  assert(plain(row).some(line => line.startsWith("• This long reply")), "Rendered reply prefixes prose with Codex bullet");
   assert(!plain(row).some(line => line.startsWith("- This long reply")));
   assert.equal(JSON.stringify(manager.getEntries()), before);
   assert.deepEqual(convertToLlm(manager.buildSessionContext().messages), contextBefore);
@@ -136,10 +140,10 @@ test("unrelated history is not re-transformed when the active reply updates", ()
     inputs.push(source);
     return registered[0]!(source, context);
   };
-  const history = Array.from({ length: 20 }, (_, index) => new AssistantMessageComponent(message(`History ${index}`), false, undefined, "Thinking...", 0, [transform]));
+  const history = Array.from({ length: 20 }, (_, index) => new AssistantMessageComponent(message(`History ${index}`), false, undefined, "", 0, [transform]));
   for (const row of history) row.render(80);
   inputs.length = 0;
-  const active = new AssistantMessageComponent(undefined, false, undefined, "Thinking...", 0, [transform]);
+  const active = new AssistantMessageComponent(undefined, false, undefined, "", 0, [transform]);
   for (const text of ["New", "New reply", "New reply complete"]) {
     active.updateContent(message(text), true);
     for (const row of history) row.render(80);

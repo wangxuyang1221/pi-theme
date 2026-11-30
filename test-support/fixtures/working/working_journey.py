@@ -28,17 +28,20 @@ def run(driver):
     root, runtime, screen, checks = (driver[name] for name in ["root", "runtime", "screen", "checks"])
 
     mode = driver["args"].mode
+    extension = driver["args"].extension
+    claude = extension is not None and "claude-code-ui" in extension.parts
     active_color, idle_color = tone("muted"), tone("dim")
 
     def slots(*, dialog=False):
-        return working_slots(screen.display, screen.columns, fullscreen=mode == "fullscreen", input_dialog=dialog)
+        return working_slots(screen.display, screen.columns, fullscreen=mode == "fullscreen", input_dialog=dialog, claude=claude)
 
     def footer_metric():
         layout = slots()
         if layout is None or layout.metric is None:
             return ""
         label, column = layout.metric
-        assert screen.columns - 11 <= column and column + wcswidth(label) == screen.columns - 1, layout
+        right = screen.columns - (2 if claude else 1)
+        assert right - 10 <= column and column + wcswidth(label) == right, layout
         color = idle_color if label == "-- t/s" else active_color
         assert all(screen.buffer[layout.footer_row][x].fg == color
                    for x in range(column, column + wcswidth(label))), (layout, color)
@@ -92,35 +95,34 @@ def run(driver):
         )
         return event
 
-    def advances(label, expect_codex_theme=True, *, dialog=False):
+    def advances(label, *, dialog=False, sweep=False):
         boundary = len(driver["raw"])
         samples = []
-        for _ in range(12):
-            settle(0.08)
+        # A complete summary sweep recurs every four seconds. Short-lived
+        # lifecycle states need only demonstrate that the indicator advances.
+        deadline = time.monotonic() + (5 if sweep else 2)
+        while time.monotonic() < deadline:
+            settle(0.04)
             presented = presented_frame_after(driver["raw"], boundary)
             layout = slots(dialog=dialog)
-            if presented and layout and layout.spinner:
-                cells = screen.buffer[layout.working_row]
-                samples.append((
-                    layout.spinner, tuple(cells[x].fg for x in range(3, 10)), cells[1].fg,
-                    tuple(cells[x].bold for x in range(3, 10)), presented.end,
-                ))
-                boundary = presented.end
-        assert len({sample[0] for sample in samples}) >= 5, (samples, view())
-        label_colors = {sample[1] for sample in samples}
-        assert len(label_colors) == 1, samples
-        steady_label = next(iter(label_colors))
-        assert len(set(steady_label)) == 1 and steady_label[0] != "default", samples
-        assert all(sample[3] == (True,) * 7 for sample in samples), samples
-        spinner_colors = {sample[2] for sample in samples}
-        assert len(spinner_colors) == 1, samples
-        steady_spinner = next(iter(spinner_colors))
-        if expect_codex_theme:
-            assert steady_label[0] == tone("text"), samples
-            assert steady_spinner == tone("accent"), samples
+            if not (presented and layout and layout.spinner):
+                continue
+            cells = screen.buffer[layout.working_row]
+            start = 3 if claude else 2
+            colors = tuple(cells[x].fg for x in range(start, start + 7))
+            bullet = cells[1 if claude else 0]
+            samples.append((layout.spinner, bullet.fg, colors, presented.end))
+            boundary = presented.end
+            if claude:
+                assert bullet.fg == "de7f5d", samples
+                motion = len({s[0] for s in samples}) >= 3
+            else:
+                assert bullet.bold and layout.spinner == "•", samples
+                motion = len({s[1] for s in samples}) >= 3
+            if motion and (not sweep or len({s[2] for s in samples if len(set(s[2])) > 1}) >= 3):
+                break
         else:
-            assert steady_label[0] != tone("text"), samples
-            assert steady_spinner != tone("accent"), samples
+            raise AssertionError((label, samples, view()))
         checks.append(label)
         driver["screens"][label] = {"text": view(), "frames": samples}
 
@@ -155,8 +157,8 @@ def run(driver):
     wait_surface(working, "agent_start mounts production Working", action, kind="agent_start")
     wait_surface(lambda: re.fullmatch(RATE, footer_metric()), "real received fragments produce estimated rate",
                  action, kind="request", matches=lambda event: event["kind"] == "stream")
-    advances("ten-frame spinner and steady bold Working label during provider streaming")
-    assert "esc to interrupt)" in slots().working_text, view()
+    advances("indicator and label shimmer during provider streaming", sweep=True)
+    assert ("esc to interrupt ·" if claude else "• esc to interrupt)") in slots().working_text, view()
     capture("streaming")
     draft = "draft-中文-abc"
     send(draft)
@@ -206,18 +208,34 @@ def run(driver):
         fcntl.ioctl(driver["fd"], termios.TIOCSWINSZ, struct.pack("HHHH", 40, width, 0, 0))
         os.kill(driver["pid"], signal.SIGWINCH)
         settle(0.4)
-        wait_surface(lambda: working() and re.fullmatch(RATE, footer_metric()),
-                     f"resized {width}-column frame retains Working and rate", action, name=f"working-width-{width}")
+        def resized_footer():
+            if not working():
+                return False
+            if claude and width <= 40:
+                footer = slots().footer_text.strip()
+                if width == 12:
+                    return footer.startswith("⏵⏵ think") and footer.endswith("…")
+                return footer == "⏵⏵ thinking: medium"
+            return re.fullmatch(RATE, footer_metric())
+
+        wait_surface(resized_footer, f"resized {width}-column frame retains the profile layout",
+                     action, name=f"working-width-{width}")
         working_text = slots().working_text
-        if width >= 32:
-            assert re.search(r" Working \(\d+s\b", working_text), view()
-        if width < 40:
-            assert "esc to interrupt" not in working_text, view()
+        if claude:
+            if width >= 32:
+                assert re.search(r"\d+s\b", working_text), view()
+            assert ("esc to interrupt" in working_text) == (width >= 46), view()
+        elif width >= 32:
+            expected = re.fullmatch(r"• Working \(\d+s • esc to interrupt\)", working_text)
+            assert expected or (len(working_text) == width and working_text.endswith("…")
+                                and "esc to inter" in working_text), view()
+        else:
+            assert working_text.startswith("• Working (") and working_text.endswith("…"), view()
     checks.append("32/40/100 and extreme widths retain bounded Working and footer layout")
     action = send("\x1b[20~")
     wait_surface(working, "theme changes through public UI", action, kind="theme",
                  matches=lambda event: event["success"])
-    advances("animation continues after theme invalidation", expect_codex_theme=False)
+    advances("animation continues after theme invalidation", sweep=True)
     send("\x1b[20~")
     send("\x0f")
     checks.append("native tool expansion key remains usable during animation")
@@ -259,7 +277,7 @@ def run(driver):
     checks.append("host tool preserves real file side effect and neutral status row")
 
     plan("cancel")
-    transcript = "⠋ Working (99s) -- t/s"
+    transcript = "✻ Clauding… (99s) -- t/s" if claude else "• Working (99s) -- t/s"
     action = command(f"Cancel the running tool {transcript}")
     entered = wait_surface(lambda: working() and footer_metric() == "-- t/s" and transcript in view(),
                            "cancel hits executing shell while the user transcript imitates Working and rate",
@@ -328,7 +346,7 @@ def run(driver):
     wait_idle("reloaded settlement removes Working and rate", action, name="finished")
     plan("stream")
     action = command("Interrupt with the new binding")
-    wait_surface(lambda: working() and "f4 to interrupt)" in slots().working_text, "Working advertises F4", action, kind="agent_start")
+    wait_surface(lambda: working() and ("f4 to interrupt ·" if claude else "• f4 to interrupt)") in slots().working_text, "Working advertises F4", action, kind="agent_start")
     action = send("\x1bOS")
     wait_idle("F4 cancels this stream", action, aborted=True)
     bindings.write_text(json.dumps({"app.interrupt": []}))
@@ -337,7 +355,7 @@ def run(driver):
                  matches=lambda event: event["reason"] == "reload")
     plan("retry")
     action = command("Complete with interrupt unbound")
-    wait_surface(lambda: working() and re.search(r" Working \(\d+s\)$", slots().working_text),
+    wait_surface(lambda: working() and re.search(r"… \(\d+s · thinking\)$" if claude else r"^• Working \(\d+s\)$", slots().working_text),
                  "unbound Working shows only elapsed time", action, kind="agent_start")
     wait_idle("unbound task finishes normally", action)
     action = command("/quit")

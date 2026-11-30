@@ -59,9 +59,9 @@ test("real limited Read excludes continuation notices from source counts and pre
     assert.match(actual.content[0]!.type === "text" ? actual.content[0]!.text : "", /Use offset=4/u);
     const row = h.row("limited", args); row.setArgsComplete();
     row.updateResult({ ...actual, isError: false });
-    assert.equal(plain(row), "\n @ Read sample.txt · L2–3 · 2 lines");
+    assert.equal(plain(row), ["", " • Explored", "   └ Read sample.txt (L2–3)"].join("\n"));
     row.setExpanded(true);
-    assert.equal(plain(row), ["", " @ Read sample.txt · L2–3 · 2 lines", "   └ 2  two", "     3  three",
+    assert.equal(plain(row), ["", " • Explored", "   └ Read sample.txt (L2–3 · 2 lines)", "     2  two", "     3  three",
       "     [3 more lines in file. Use offset=4 to continue.]"].join("\n"));
   } finally { h.dispose(); rmSync(dir, { recursive: true, force: true }); }
 });
@@ -76,17 +76,18 @@ test("real truncation reports only returned source lines and preserves oversized
       const args = { path: name! };
       const actual = await h.tools.get("read")!.execute(name!, args, undefined, undefined, { cwd: dir } as never);
       const row = h.row(name!, args); row.updateResult({ ...actual, isError: false });
-      assert.equal(plain(row), `\n @ Read ${name} · ${name === "many.txt" ? 2000 : 0} lines · truncated`);
+      assert.equal(plain(row), ["", " • Explored", `   └ Read ${name} (truncated)`].join("\n"));
       row.setExpanded(true);
       const text = plain(row);
       if (name === "many.txt") {
+        assert.match(text, /2000 lines · truncated/u);
         assert.match(text, /^ {5}40  line$/mu);
         assert.match(text, /^ {5}… \+1960 lines$/mu);
         assert.match(text, /offset=2001/u);
       } else {
         assert.match(text, /0 lines · truncated/u);
         assert.match(text, /exceeds 50\.0KB limit/u);
-        assert.doesNotMatch(text, /└ +1 /u);
+        assert.doesNotMatch(text, /^ {5}1  /mu);
       }
     }
   } finally { h.dispose(); rmSync(dir, { recursive: true, force: true }); }
@@ -119,14 +120,16 @@ test("image reads show non-vision model warnings when collapsed and expanded", (
     });
     assert.equal(plain(row), [
       "",
-      " @ Read photo.png · Image loaded",
-      "   └ [gpt-text-only does not support images; it saw a placeholder instead]",
+      " • Explored",
+      "   └ Read photo.png (Image loaded)",
+      "     [gpt-text-only does not support images; it saw a placeholder instead]",
     ].join("\n"));
     row.setExpanded(true);
     assert.equal(plain(row), [
       "",
-      " @ Read photo.png · Image loaded",
-      "   └ 1  Read image file [image/png]",
+      " • Explored",
+      "   └ Read photo.png (Image loaded)",
+      "     1  Read image file [image/png]",
       "     [gpt-text-only does not support images; it saw a placeholder instead]",
     ].join("\n"));
     for (const width of [16, 30, 40, 80]) {
@@ -139,11 +142,11 @@ test("image reads show non-vision model warnings when collapsed and expanded", (
       assert.ok(wrapped.every(line => visibleWidth(line) <= 40));
       const normalized = wrapped.map(line => stripTerminalSequences(line).trim()).join(" ").replace(/\s+/gu, " ");
       assert.match(normalized, /\[gpt-text-only does not support images; it saw a placeholder instead\]/u);
-      const warningRows = wrapped.slice(expanded ? 3 : 2);
+      const warningRows = wrapped.slice(expanded ? 4 : 3);
       const darkTheme = themeModule.getThemeByName("dark");
       assert.ok(warningRows.length >= 2);
       for (const line of warningRows) {
-        const text = stripTerminalSequences(line).replace(/^ (?: {2}└ | {4})/u, "").trimEnd();
+        const text = stripTerminalSequences(line).replace(/^ {5}/u, "").trimEnd();
         assert.ok(text.length > 0 && line.includes(darkTheme.fg("warning", text)));
       }
     }
@@ -178,14 +181,14 @@ test("streaming membership and repeated file ranges retain separate members with
     b.updateResult(h.publish("b", result("twenty"), { path: "src/same.ts", offset: 20, limit: 3 }));
     const text = plain(a);
     assert.equal(text.split("same.ts").length - 1, 2);
-    assert.match(text, /L1–2 · 2 lines/u); assert.match(text, /L20–20 · 1 line/u);
+    assert.match(text, /L1–2/u); assert.match(text, /L20–20/u);
     h.emit("message_update", { message: message([call("a"), { type: "text", text: "barrier" }, call("b")]) });
     a.setExpanded(true); b.setExpanded(true);
-    assert.doesNotMatch(plain(a), /files|twenty/u); assert.match(plain(b), /twenty/u);
+    assert.doesNotMatch(plain(a), /twenty/u); assert.match(plain(b), /twenty/u);
     const orphan = h.row("orphan"); assert.match(plain(orphan), /orphan.ts/u);
     // Another view of one source occurrence is not a duplicated source call.
     const replacement = h.row("a"); assert.match(plain(replacement), /Read src\/same\.ts/u);
-    replacement.setExpanded(true); assert.match(plain(replacement), /└ 1  first/u);
+    replacement.setExpanded(true); assert.match(plain(replacement), /1  first/u);
   } finally { h.dispose(); }
 });
 
@@ -196,18 +199,18 @@ test("reload preserves fresh rows and tree or compaction rebuild only the active
     const a = h.row("a"); const b = h.row("b");
     a.updateResult(h.publish("a", result("alpha"))); b.updateResult(h.publish("b", result("beta")));
     h.emit("session_start");
-    assert.match(plain(a), /Read 2 files/u); assert.equal(b.render(120).length, 0);
+    assert.match(plain(a), /Read a\.ts, b\.ts/u); assert.equal(b.render(120).length, 0);
     for (const event of ["session_tree", "session_compact"]) {
       if (event === "session_compact") h.sessionManager.appendCompaction("summary", entry, 100);
       h.emit(event);
       const restoredA = h.row("a"); const restoredB = h.row("b");
       restoredA.updateResult(result("fresh-alpha")); restoredB.updateResult(result("fresh-beta"));
-      assert.match(plain(restoredA), /Read 2 files/u); assert.equal(restoredB.render(120).length, 0);
+      assert.match(plain(restoredA), /Read a\.ts, b\.ts/u); assert.equal(restoredB.render(120).length, 0);
       a.updateArgs({ path: "stale.ts" }); a.updateResult(result("stale"));
       assert.doesNotMatch(plain(restoredA), /stale/u);
     }
     h.sessionManager.resetLeaf(); h.emit("session_tree");
-    assert.doesNotMatch(plain(h.row("a")), /files/u);
+    assert.doesNotMatch(plain(h.row("a")), /b\.ts/u);
     h.dispose();
     assert.equal(h.cache.stats().layouts.chargedBytes, 0);
     assert.equal(h.cache.stats().counts.chargedBytes, 0);
@@ -228,16 +231,19 @@ test("unchanged content reuses extraction and counts across redraw, resize, them
   try {
     h.declare([call("a"), call("b"), call("c")]); const a = h.row("a"); const b = h.row("b"); const c = h.row("c");
     a.updateResult(h.publish("a", result("alpha\n".repeat(2000)))); b.updateResult(h.publish("b", result("beta\n".repeat(1000))));
+    // Compact completed reads render filenames without reading body content until expanded.
+    plain(a);
+    assert.equal(computes.filter(key => key.startsWith("read-source")).length, 0);
+    a.setExpanded(true); b.setExpanded(true);
     plain(a);
     const first = computes.filter(key => key.startsWith("read-source"));
-    assert.equal(first.length, 4);
-    assert(!first.some(key => key.includes("\0prefix\0")));
+    assert.equal(first.length, 6);
     for (const width of [120, 120, 30, 80, 120]) { a.invalidate(); plain(a, width); }
     initTheme("light", false); a.invalidate(); plain(a);
     assert.deepEqual(computes.filter(key => key.startsWith("read-source")), first);
     c.updateResult(h.publish("c", result("changed"))); plain(a);
-    assert.equal(computes.filter(key => key.startsWith("read-source")).length, first.length + 2);
-    a.setExpanded(true); b.setExpanded(true); assert.match(plain(a), /40  alpha/u);
+    assert.equal(computes.filter(key => key.startsWith("read-source")).length, first.length + 3);
+    assert.match(plain(a), /40  alpha/u);
     a.setExpanded(false); b.setExpanded(false); assert.doesNotMatch(plain(a), /40  alpha/u);
     const stats = cache.stats();
     assert(stats.layouts.chargedBytes <= stats.layouts.limitBytes);
@@ -245,7 +251,7 @@ test("unchanged content reuses extraction and counts across redraw, resize, them
   } finally { h.dispose(); initTheme("dark", false); }
 });
 
-test("long Reads stay on one heading row, keep the filename at narrow widths and expand within the width", () => {
+test("long Reads stay compact, keep the filename at narrow widths and expand within the width", () => {
   const h = harness();
   try {
     const path = "directory/".repeat(10) + "中文.ts";
@@ -253,21 +259,21 @@ test("long Reads stay on one heading row, keep the filename at narrow widths and
     row.updateResult(result(("中文👩‍💻é\t\x1b[31m".repeat(200) + "\n").repeat(5)));
     for (const width of [1, 2, 3, 4, 8, 16, 30, 80, 120, 160]) {
       const lines = row.render(width);
-      assert.equal(lines.length, 2);
+      assert.equal(lines.length, 3);
       assert(lines.every(line => visibleWidth(line) <= width));
     }
     assert.deepEqual(row.render(0), []);
-    assert.equal(plain(row, 30), "\n @ Read di…/中文.ts · 5 lines");
-    assert.equal(plain(row, 80), `\n @ Read ${"directory/".repeat(5)}di…/中文.ts · 5 lines`);
-    assert.equal(plain(row, 160), `\n @ Read ${path} · 5 lines`);
+    assert.match(plain(row, 30), /• Explored\n {3}└ Read directory\/…\/中文\.ts/u);
+    assert.match(plain(row, 80), /中文\.ts$/u);
+    assert.equal(plain(row, 160), ["", " • Explored", `   └ Read ${path}`].join("\n"));
     row.setExpanded(true);
     for (const width of [16, 30, 80]) {
       const lines = row.render(width);
-      assert.equal(lines.length, 7);
+      assert.equal(lines.length, 8);
       assert(lines.every(line => visibleWidth(line) <= width));
-      assert.deepEqual(lines.slice(2).map(line => stripTerminalSequences(line).slice(0, 8)), ["   └ 1  ", "     2  ", "     3  ", "     4  ", "     5  "]);
+      assert.deepEqual(lines.slice(3).map(line => stripTerminalSequences(line).slice(0, 8)), ["     1  ", "     2  ", "     3  ", "     4  ", "     5  "]);
     }
-    row.setExpanded(false); assert.equal(row.render(30).length, 2);
+    row.setExpanded(false); assert.equal(row.render(30).length, 3);
   } finally { h.dispose(); }
 });
 
@@ -276,13 +282,15 @@ test("limited Read preserves selected blank lines and empty files do not invent 
   try {
     const row = h.row("blank", { path: "blank.txt", limit: 2 });
     row.updateResult(result("one\n\n\n[3 more lines in file. Use offset=3 to continue.]"));
-    assert.equal(plain(row), "\n @ Read blank.txt · L1–2 · 2 lines");
+    assert.equal(plain(row), ["", " • Explored", "   └ Read blank.txt (L1–2)"].join("\n"));
     row.setExpanded(true);
-    assert.equal(plain(row), ["", " @ Read blank.txt · L1–2 · 2 lines", "   └ 1  one", "     2", "     [3 more lines in file. Use offset=3 to continue.]"].join("\n"));
+    assert.equal(plain(row), ["", " • Explored", "   └ Read blank.txt (L1–2 · 2 lines)", "     1  one", "     2", "     [3 more lines in file. Use offset=3 to continue.]"].join("\n"));
     const empty = h.row("empty"); empty.updateResult(result(""));
-    assert.match(plain(empty), /0 lines/u); assert.equal(empty.render(120).length, 2);
+    assert.equal(empty.render(120).length, 3);
+    empty.setExpanded(true);
+    assert.match(plain(empty), /0 lines/u);
     empty.updateResult(result("Operation aborted", true));
-    assert.match(plain(empty), /Interrupted\n.*Operation aborted/u);
+    assert.match(plain(empty), /\(interrupted\)\n.*Operation aborted/u);
     assert.doesNotMatch(plain(empty), /✓|0 lines/u);
   } finally { h.dispose(); }
 });
@@ -296,11 +304,28 @@ test("consecutive Read calls share one row and keep source order under out-of-or
     rows[2]!.updateResult(h.publish("c", result("c-first\nc-second\nc-third\nc-fourth")));
     rows[0]!.updateResult(h.publish("a", result("a-first")));
     rows[1]!.updateResult(h.publish("b", result("Permission denied\nstack", true)));
-    assert.equal(plain(rows[0]!), ["", " ▸ Read 3 files", "   @ src/a.ts · 1 line", "   @ src/b.ts · Failed", "     └ Permission denied",
-      "   @ src/c.ts · 4 lines"].join("\n"));
+    assert.equal(plain(rows[0]!), [
+      "",
+      " • Explored",
+      "   └ Read src/a.ts",
+      "     Read src/b.ts (failed)",
+      "     Permission denied",
+      "     Read src/c.ts",
+    ].join("\n"));
     rows[0]!.setExpanded(true);
-    assert.equal(plain(rows[0]!), ["", " ▾ Read 3 files", "   @ src/a.ts · 1 line", "     └ 1  a-first", "   @ src/b.ts · Failed",
-      "     └ Permission denied", "   @ src/c.ts · 4 lines", "     └ 1  c-first", "       2  c-second", "       3  c-third", "       4  c-fourth"].join("\n"));
+    assert.equal(plain(rows[0]!), [
+      "",
+      " • Explored",
+      "   └ Read src/a.ts (1 line)",
+      "     1  a-first",
+      "     Read src/b.ts (failed)",
+      "     Permission denied",
+      "     Read src/c.ts (4 lines)",
+      "     1  c-first",
+      "     2  c-second",
+      "     3  c-third",
+      "     4  c-fourth",
+    ].join("\n"));
     assert.equal(rows[1]!.render(120).length, 0);
     assert.equal(rows[2]!.render(120).length, 0);
   } finally { h.dispose(); }

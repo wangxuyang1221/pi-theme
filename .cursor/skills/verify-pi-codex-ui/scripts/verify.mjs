@@ -24,7 +24,7 @@ const python = (...args) => [inspectPython().executable, ...args];
 const cases = {
   "codex-ui": () => python("extensions/codex-ui/__tests__/codemode-pty.py"),
   "codex-ui-fullscreen": () => python("extensions/codex-ui/__tests__/codemode-pty.py", "--fullscreen"),
-  thinking: () => python("extensions/codex-ui/__tests__/thinking-pty.py"),
+  thinking: () => python(join(here, "cli.py"), "regular", "--thinking"),
   "tool-status": () => ["pnpm", "run", "tool-status:check"],
 };
 

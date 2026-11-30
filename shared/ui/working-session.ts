@@ -13,6 +13,7 @@ export interface WorkingView {
   widgetKey: string;
   Working: new (activity: WorkingActivity, getTheme: () => Theme, getInterruptKey?: () => string) => Component;
   frameKey(elapsed: number, tokens: number): string;
+  frameMs?: number;
 }
 
 type DisposableComponent = Component & { dispose?(): void };
@@ -129,7 +130,8 @@ export class WorkingSession {
   }
 
   private schedule(generation: number, observedElapsed = this.activity.elapsed()): void {
-    const nextBoundary = (Math.floor(observedElapsed / WORKING_FRAME_MS) + 1) * WORKING_FRAME_MS;
+    const frameMs = this.view.frameMs ?? WORKING_FRAME_MS;
+    const nextBoundary = (Math.floor(observedElapsed / frameMs) + 1) * frameMs;
     const delay = Math.max(1, Math.ceil(nextBoundary - this.activity.elapsed()));
     this.timer = setTimeout(() => {
       if (generation !== this.generation) return;

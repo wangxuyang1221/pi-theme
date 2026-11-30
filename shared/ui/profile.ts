@@ -116,6 +116,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
 
   pi.on("thinking_level_select", () => {
     activeHeader?.invalidate();
+    activeEditor?.invalidate();
     activeFooter?.invalidate();
     activeTui?.requestRender();
   });
@@ -265,6 +266,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
           activeFooter?.invalidate();
           tui.requestRender();
         },
+        { getThinkingLevel },
       );
       return activeEditor;
     });

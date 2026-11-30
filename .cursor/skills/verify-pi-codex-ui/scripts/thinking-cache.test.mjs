@@ -26,13 +26,13 @@ test("Pi reuses completed Thinking blocks and their code highlighting while late
     return assistant.render(width).map(stripTerminalSequences).join("\n");
   };
 
-  assert.match(render("Streaming tail", 100), /│ {3}const before = 1;[^\n]*\n\s*│[^\S\n]*\n\s*│ {3}const after = 2;/u);
+  assert.match(render("Streaming tail", 100), /• First paragraph[^]*\n +const before = 1; *\n *\n +const after = 2;/u);
   assert.equal(highlights.mock.callCount(), 1, "The completed fence is highlighted on its first render");
   renders.mock.resetCalls();
 
-  assert.match(render("Streaming tail grows", 100), /│ Streaming tail grows/u);
-  assert.deepEqual(renders.mock.calls.map(call => call.arguments[1].raw), ["> Streaming tail grows"],
-    "Only the growing top-level block should be rendered again");
-  assert.match(render("Streaming tail grows", 70), /│ {3}const after = 2;/u);
+  assert.match(render("Streaming tail grows", 100), /\n +Streaming tail grows/u);
+  assert.deepEqual(renders.mock.calls.map(call => call.arguments[1].raw).filter(raw => raw.trim()), ["Streaming tail grows"],
+    "Only the growing nonblank top-level block should be rendered again");
+  assert.match(render("Streaming tail grows", 70), /\n +const after = 2;/u);
   assert.equal(highlights.mock.callCount(), 1, "Appending text and resizing reuse the fence's highlights");
 });

@@ -1,16 +1,18 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import { sanitizeDiffSource } from "../../../shared/ui/diff-source.js";
-import { fitToWidth, normalizeWidth } from "../../../shared/ui/layout.js";
-import { toolStatusMarker } from "../../../shared/ui/tool-status.js";
+import { fitToWidth, normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
+import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
+import { codexToolMarker, colorModeOf } from "./codex-palette.js";
 
-const HEAD = 2, TAIL = 2;
+const COMPACT_TAIL_LINES = 3;
+const MAX_HIGHLIGHT_LINE_CHARS = 4096;
 const MAX_WARNING_ERROR_CODEPOINTS = 256;
 
 interface ParsedDiagnostic {
   kind: "short" | "extended";
-  title?: { text: string; warning: boolean };
+  title?: { text: string; warning: boolean; exitCode?: string };
   bodyEnd: number;
 }
 
@@ -29,7 +31,7 @@ interface RawTail {
 }
 
 interface MemberAnalysis {
-  diagnostic?: { text: string; warning: boolean };
+  diagnostic?: { text: string; warning: boolean; exitCode?: string };
   bodyEnd: number;
   stripFooter?: { start: number; end: number };
   emptySentinel: boolean;
@@ -66,7 +68,7 @@ function parseDiagnostic(lines: readonly string[]): ParsedDiagnostic | undefined
   if (last === "Command aborted") return { kind: "short", title: { text: "Interrupted", warning: true }, bodyEnd };
   if (TIMEOUT_RE.test(last)) return { kind: "short", title: { text: `Error: ${last}`, warning: true }, bodyEnd };
   const exit = EXIT_CODE_RE.exec(last);
-  if (exit) return { kind: "short", title: { text: `Error: Exit code ${exit[1]}`, warning: false }, bodyEnd };
+  if (exit) return { kind: "short", title: { text: `Error: Exit code ${exit[1]}`, warning: false, exitCode: exit[1] }, bodyEnd };
   if (last === "Command terminated without an exit code" || EXTENDED_TIMEOUT_RE.test(last)) {
     return { kind: "extended", bodyEnd };
   }
@@ -237,49 +239,143 @@ function capture(member: BashMember, analysis: MemberAnalysis): string[] {
   return dedent(collapseBlankRuns(trimBlankEdges(sliced)));
 }
 
-type BodyRow = { text: string; color: "toolOutput" | "dim" };
-function bodyRows(visual: readonly string[], expanded: boolean, status: BashMember["status"], toggleKeys: string): BodyRow[] {
-  if (!visual.length) return [{ text: status === "running" ? "Running…" : "(no output)", color: "dim" }];
-  if (expanded || visual.length <= HEAD + TAIL + 1) return visual.map(text => ({ text, color: "toolOutput" }));
-  const head = visual.slice(0, HEAD), tail = visual.slice(-TAIL);
-  while (head.length > 1 && !head.at(-1)!.trim()) head.pop();
-  while (tail.length > 1 && !tail[0]!.trim()) tail.shift();
-  const hidden = visual.length - head.length - tail.length;
-  return [
-    ...head.map(text => ({ text, color: "toolOutput" as const })),
-    { text: `… +${hidden} lines${toggleKeys ? ` (${toggleKeys} to expand)` : ""}`, color: "dim" },
-    ...tail.map(text => ({ text, color: "toolOutput" as const })),
-  ];
+function highlightShellLines(command: string, theme: Theme): string[] {
+  const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
+  const rawLines = command.split("\n");
+  if (rawLines.some(line => line.length > MAX_HIGHLIGHT_LINE_CHARS)) {
+    return textFg ? rawLines.map(line => paintForeground(line, textFg)) : rawLines;
+  }
+  try {
+    const highlighted = highlightCode(command, "bash");
+    return textFg ? highlighted.map(line => paintForeground(line, textFg)) : highlighted;
+  } catch {
+    return textFg ? rawLines.map(line => paintForeground(line, textFg)) : rawLines;
+  }
 }
 
-function statusLabel(member: BashMember, status: MemberAnalysis["diagnostic"]): { text: string; color: "error" | "warning" } | undefined {
-  if (!status) return member.status === "failed" ? { text: "failed", color: "error" } : undefined;
-  if (status.text === "Interrupted") return { text: "interrupted", color: "warning" };
-  if (status.text.startsWith("Error: Command timed out")) return { text: "timed out", color: "warning" };
-  const exit = /Exit code (-?\d+)/u.exec(status.text);
-  return { text: exit ? `exit ${exit[1]}` : "failed", color: "error" };
+function commandSyntaxFingerprint(theme: Theme): string {
+  return [
+    colorModeOf(theme),
+    typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "",
+    getEditSyntaxFingerprint(theme),
+  ].join("\0");
 }
 
 function commandLines(member: BashMember, analysis: MemberAnalysis, expanded: boolean, theme: Theme, width: number): string[] {
-  const label = statusLabel(member, analysis.diagnostic);
-  const status = label?.color === "warning" ? "interrupted" : member.status;
-  const prefix = width >= 8 ? `${toolStatusMarker(theme, status, "$")} ${theme.bold("Bash")}(` : "";
-  const suffix = label && width >= 24 ? theme.fg("dim", " · ") + theme.fg(label.color, label.text) : "";
-  const continuation = width >= 8 ? "  " : "";
+  const diag = analysis.diagnostic;
+  const isWarning = diag?.warning === true;
+  const exitCode = diag?.exitCode;
+  const isNonZero = !isWarning && member.status === "failed";
+
+  // Match Codex CLI v0.172.0: compact non-zero uses bold default bullet + `Exited (status N)`,
+  // running uses accent bullet + `Running`, success uses bold green bullet + `Ran`,
+  // expanded failure uses bold red bullet + `Exited (status N)` / `Ran`.
+  let marker: string;
+  let verb: string;
+  if (member.status === "running" || member.status === "pending") {
+    marker = codexToolMarker(theme, "running", "bash");
+    verb = "Running";
+  } else if (isWarning) {
+    marker = codexToolMarker(theme, "interrupted", "bash");
+    verb = diag?.text === "Interrupted" ? "Interrupted" : "Timed out";
+  } else if (isNonZero && !expanded) {
+    marker = theme.bold(theme.fg("text", "•"));
+    verb = exitCode ? `Exited (status ${exitCode})` : "Failed";
+  } else if (isNonZero) {
+    marker = codexToolMarker(theme, "failed", "bash");
+    verb = exitCode ? `Exited (status ${exitCode})` : "Failed";
+  } else {
+    marker = codexToolMarker(theme, "completed", "bash");
+    verb = "Ran";
+  }
+
+  const prefix = `${marker} ${theme.bold(theme.fg("toolTitle", verb))} `;
+  const continuation = width >= 8 ? theme.fg("dim", "  │ ") : "";
   const cache = member.cache;
-  const key = ["group-command", cache.identity(member), member.commandRevision, expanded, width, suffix].join("\0");
-  const commands = cachedLines(member, "command", member.commandRevision, key, () => {
-    const command = clean(member.command) || "…";
-    if (!expanded) return [fitToWidth(command.replace(/\n/gu, " "), Math.max(0, width - visibleWidth(prefix) - visibleWidth(suffix) - 1), { ellipsis: "…" }) + ")" + suffix];
-    const [head = "", ...tail] = (command + ")").split("\n");
-    const [first = "", ...overflow] = wrapTextWithAnsi(head, Math.max(1, width - visibleWidth(prefix)));
-    const lines = [first, ...overflow, ...tail.flatMap(line => wrapTextWithAnsi(line, Math.max(1, width - continuation.length)))];
-    const last = lines.length - 1;
-    if (visibleWidth((last ? continuation : prefix) + lines[last] + suffix) <= width) lines[last] += suffix;
-    else if (suffix) lines.push(suffix);
-    return lines;
+  const syntaxKey = [
+    "codex-bash-syntax",
+    cache.identity(member),
+    member.commandRevision,
+    commandSyntaxFingerprint(theme),
+  ].join("\0");
+  const highlighted = cachedLines(member, "command", member.commandRevision, syntaxKey, () => {
+    const cleaned = clean(member.command) || "…";
+    return highlightShellLines(cleaned, theme);
   });
-  return commands.map((line, index) => fitToWidth((index ? continuation : prefix) + line, width));
+
+  const firstRaw = highlighted[0] ?? "";
+  const hasMoreLines = highlighted.length > 1;
+
+  if (!expanded) {
+    const single = hasMoreLines ? `${firstRaw}${theme.fg("dim", " …")}` : firstRaw;
+    return [fitToWidth(`${prefix}${single}`, width, { ellipsis: "…" })];
+  }
+
+  const prefixWidth = visibleWidth(prefix);
+  if (!hasMoreLines && prefixWidth < width && visibleWidth(firstRaw) <= width - prefixWidth) {
+    return [`${prefix}${firstRaw}`];
+  }
+
+  const contRoom = Math.max(1, width - visibleWidth(continuation));
+  const wrapKey = [
+    "codex-bash-cmd-wrap",
+    cache.identity(member),
+    member.commandRevision,
+    width,
+    prefixWidth,
+    commandSyntaxFingerprint(theme),
+  ].join("\0");
+  const wrappedSegments = cachedLines(member, "command", member.commandRevision, wrapKey, () => {
+    const segments: string[] = [];
+    if (prefixWidth < width) {
+      const firstRoom = width - prefixWidth;
+      const [firstHead = "", ...firstRest] = wrapTextWithAnsi(firstRaw, firstRoom);
+      segments.push(firstHead);
+      if (firstRest.length > 0) {
+        const overflow = contRoom > firstRoom
+          ? wrapTextWithAnsi(firstRest.join(""), contRoom)
+          : firstRest;
+        segments.push(...overflow);
+      }
+    } else {
+      segments.push("");
+      segments.push(...wrapTextWithAnsi(firstRaw, contRoom));
+    }
+    for (let i = 1; i < highlighted.length; i++) {
+      segments.push(...wrapTextWithAnsi(highlighted[i]!, contRoom));
+    }
+    return segments;
+  });
+
+  return wrappedSegments.map((segment, index) => {
+    if (index === 0) {
+      return fitToWidth(prefixWidth < width ? `${prefix}${segment}` : prefix.trimEnd(), width, { ellipsis: "…" });
+    }
+    return fitToWidth(`${continuation}${segment}`, width, { ellipsis: "…" });
+  });
+}
+
+type BodyRow = { text: string; color: "toolOutput" | "dim" };
+
+/**
+ * Codex CLI v0.172.0 compact output (exec_cell/compact.rs:116-127):
+ * shows the last 3 dim lines (`DETAIL_PREVIEW_LINES = 3`), or `(no output)` when settled & empty.
+ * Expanded shows all captured lines.
+ */
+function bodyRows(visual: readonly string[], expanded: boolean, status: BashMember["status"], toggleKeys: string): BodyRow[] {
+  if (!visual.length) {
+    if (status === "running" || status === "pending") return [{ text: "Running…", color: "dim" }];
+    return [{ text: "(no output)", color: "dim" }];
+  }
+  if (expanded || visual.length <= COMPACT_TAIL_LINES) {
+    return visual.map(text => ({ text, color: "dim" }));
+  }
+  const tail = visual.slice(-COMPACT_TAIL_LINES);
+  const hidden = visual.length - tail.length;
+  return [
+    ...tail.map(text => ({ text, color: "dim" as const })),
+    { text: `… +${hidden} earlier ${hidden === 1 ? "line" : "lines"}${toggleKeys ? ` (${toggleKeys} to expand)` : ""}`, color: "dim" },
+  ];
 }
 
 export function renderBashGroup(group: BashGroup, expanded: boolean, theme: Theme, availableWidth: number, toggleKeys: string): string[] {
@@ -291,22 +387,28 @@ export function renderBashGroup(group: BashGroup, expanded: boolean, theme: Them
     if (lines.length) lines.push("");
     const analysis = analyze(member);
     for (const line of commandLines(member, analysis, expanded, theme, width)) lines.push(line);
+
     const cache = member.cache;
     const indent = width >= 6 ? "    " : "";
     const contentWidth = Math.max(1, width - indent.length);
     const captureKey = analysis.emptySentinel
       ? "empty"
       : `${analysis.bodyEnd}:${analysis.stripFooter ? `${analysis.stripFooter.start}-${analysis.stripFooter.end}` : "none"}`;
-    const key = ["group-output", cache.identity(member), member.outputRevision, captureKey, contentWidth].join("\0");
-    const visual = cachedLines(member, "output", member.outputRevision, key, () =>
-      capture(member, analysis).flatMap(line => wrapTextWithAnsi(line, contentWidth)));
+    const key = ["codex-bash-out", cache.identity(member), member.outputRevision, captureKey, contentWidth, expanded].join("\0");
+    const visual = cachedLines(member, "output", member.outputRevision, key, () => {
+      const captured = capture(member, analysis);
+      if (!expanded) {
+        return captured;
+      }
+      return captured.flatMap(line => wrapTextWithAnsi(line, contentWidth));
+    });
     const fingerprint = theme.fg("dim", "x") + theme.fg("toolOutput", "x");
     const styledKey = [key, "styled", expanded, width, toggleKeys, fingerprint, visual.length ? "" : member.status].join("\0");
     const styled = cachedLines(member, "output", member.outputRevision, styledKey, () => bodyRows(visual, expanded, member.status, toggleKeys).map(({ text, color }, index) =>
       theme.fg("dim", indent ? (index ? indent : "  └ ") : "") + theme.fg(color, fitToWidth(text, contentWidth, { ellipsis: "…" }))));
     for (const line of styled) lines.push(line);
     if (analysis.warning) {
-      for (const line of wrapTextWithAnsi(analysis.warning, contentWidth)) lines.push(fitToWidth(indent + theme.fg("warning", line), width));
+      for (const line of wrapTextWithAnsi(analysis.warning, contentWidth)) lines.push(fitToWidth(indent + theme.fg("warning", line), width, { ellipsis: "…" }));
     }
   }
   return lines;

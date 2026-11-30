@@ -4,8 +4,8 @@
 
 ## Sub-features
 
-- `ui-thinking-stream`：流式思考以独立的 `│ Thinking` 引用标题开头，下一行留空。正文按空行分隔为独立的顶层引用块，每块有自己的 `│ ` 左竖线和原生斜体。代码围栏内的空行保留在同一块内，且仍显示左竖线。
-- `ui-thinking-collapse`：Ctrl+T 保留隐藏选择。启用鼠标的 fullscreen 中，点击引用正文折叠，点击 `Thinking...` 展开。
+- `ui-thinking-stream` 思考正文以 `•` 开头，以灰色斜体呈现原生 Markdown 段落。代码围栏保留语法高亮及内部空行。
+- `ui-thinking-collapse` 流式输出时按 Ctrl+T 隐藏思考，回复完成后保留选择。全屏点击可见思考正文只收起当前块，全局设置保持可见。此时按 Ctrl+T 先切换为全局隐藏，再按一次恢复正文。收起后回复正文仍可见。
 - `ui-thinking-resume`：恢复仍采用相同思考规则。
 - `ui-title`：窗口标题展示运行动画。
 - `ui-title-stop`：settled 或取消后标题静止。
@@ -18,14 +18,14 @@ Ctrl+T；思考流式消息；取消/重试/压缩；终端标题。
 
 ## Driving it with Pi PTY and host fixtures
 
-Preconditions:
+运行前确认以下条件。
 
 - 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。
 - 普通 TUI 与 fullscreen 是不同入口。renderer 固定帧不能替代真实工具执行的文件副作用核验。
 
 1. 运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run thinking`。保存返回的 evidence 路径并核对退出码。
 2. 需要交互补充时，在工具 PTY 中运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，按上面的真实入口输入命令或按键。该会话使用离线 faux provider；仅支持配置和明示的 WRITE_PROOF 工具场景。需要特定模型响应、历史或网络的步骤按下方 Gotchas 报告前置条件，不把 faux 回复当该功能成功。
-3. 运行 [正式旅程](../scripts/README.md#run) 的 `cli.py regular/fullscreen`。对照 `streaming Thinking rails`、`settled Thinking rails`、`reopened Thinking rails`，检查标题后空行、每块自己的竖线、围栏内带竖线的空行、原生斜体和 [思考配色](layout.md#sub-features)。fullscreen 另核对折叠和重新展开的鼠标事件及画面。持久恢复、Ctrl+T 和 OSC 的断言范围见 [CLI coverage](../scripts/README.md#cli-coverage)。
+3. 运行[正式旅程](../scripts/README.md#run)中的两个 CLI 模式。对照 `streaming reasoning`、`settled reasoning` 与 `reopened reasoning`，检查首段项目符号、段间距、围栏内的空行与关键字颜色。全屏另检查鼠标折叠及键盘恢复。
 4. 对照以下已有定向测试定位边界。它们是补充证据，不替代步骤 3 的动作、画面和副作用。
 
 ```bash

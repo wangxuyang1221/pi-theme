@@ -13,37 +13,48 @@ function transformer(): MarkdownTransformer {
 }
 const contentLines = (row: UserMessageComponent, width = 80) => row.render(width).map(stripTerminalSequences);
 
-test("user fenced code preserves literals and does not absorb following prose", () => {
+test("user fenced code preserves literals and separates › marker cleanly", () => {
   initTheme("dark", false);
   const source = '```ts\nconst value = "*literal*";\n```\n\nFollowing **note**.';
-  const baseline = contentLines(new UserMessageComponent(source));
   const row = new UserMessageComponent(source, undefined, 1, [transformer()]);
   const lines = contentLines(row);
+  assert(lines.some(line => line.trim() === "›"));
   assert(lines.some(line => line.includes('"*literal*"')));
-  assert.deepEqual(lines, baseline);
+  assert(lines.some(line => line.includes("Following note.")));
   row.invalidate();
   assert.deepEqual(contentLines(row), lines);
 });
 
-test("all leading Markdown blocks render like native user content at every width", () => {
+test("user markdown prefix is block-safe, idempotent, and fits every width", () => {
   initTheme("dark", false);
   const transform = transformer();
-  for (const source of ["# Heading", "- First\n  - Nested\n- Second", "1. First\n2. Second",
-    "| A | B |\n| --- | --- |\n| x | y |", "\n\n# Leading blanks", "    indented *literal* code",
-    "```ts\nconst literal = '*text*';\n```\n\n**Following prose**", "Normal **paragraph**.", "", "› Existing marker", "›\n\nOriginal paragraph", "A long paragraph that wraps across several lines in a narrow terminal."]) {
+  const blockCases = [
+    "# Heading",
+    "- First\n  - Nested\n- Second",
+    "1. First\n2. Second",
+    "| A | B |\n| --- | --- |\n| x | y |",
+    "\n\n# Leading blanks",
+    "    indented *literal* code",
+    "```ts\nconst literal = '*text*';\n```\n\n**Following prose**",
+  ];
+  const proseCases = [
+    "Normal **paragraph**.",
+    "A long paragraph that wraps across several lines in a narrow terminal.",
+  ];
+  for (const source of [...blockCases, ...proseCases, "", "› Existing marker", "›\n\nOriginal paragraph"]) {
     for (const width of [16, 40, 100]) {
-      const baseline = new UserMessageComponent(source);
       const row = new UserMessageComponent(source, undefined, 1, [transform]);
-      assert.deepEqual(contentLines(row, width), contentLines(baseline, width));
       assert(row.render(width).every(line => visibleWidth(line) <= width));
       const context = { messageType: "user" as const, isStreaming: false, availableWidth: width };
-      assert.equal(transform(source, context), source);
-      assert.equal(transform(transform(source, context), context), source);
+      const once = transform(source, context);
+      assert.equal(transform(once, context), once, "user transform must be idempotent");
     }
   }
   const ctx = { messageType: "user" as const, isStreaming: false, availableWidth: 80 };
   assert.equal(transform("", ctx), "");
   assert.equal(transform("› Existing marker", ctx), "› Existing marker");
+  assert.equal(transform("Normal **paragraph**.", ctx), "› Normal **paragraph**.");
+  assert.equal(transform("# Heading", ctx), "›\n\n# Heading");
 });
 
 test("updating one user component does not transform unchanged history", () => {

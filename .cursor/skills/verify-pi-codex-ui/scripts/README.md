@@ -20,6 +20,8 @@ CLI、Working 与中断回归共用 [实时事件读取器](../../../../test-sup
 
 `headless.py` 分别启动原生 `--print --mode json` 和 `--mode rpc`。RPC 通过客户端消息发起 prompt；它不是给 SDK 设置一个 mode 字段。工具返回的 PNG 字节需解析为 4000×40 或 2000×20，实际 shell 输出必须写入并读回文件。
 
+只补验折行 diff 时，用 `cli.py regular --wrapped-diff` 和 `cli.py fullscreen --wrapped-diff`。在 48 列下分别写入一行和四行源文件，核对落盘字节、折叠的前三个显示行、展开后的末尾，以及省略提示与实际新增显示行数。单独验证流式思考、隐藏与恢复可使用相同的两个模式和 `--thinking`。
+
 只补验控制字符 diff 时，可运行 `cli.py regular --controls` 和 `cli.py fullscreen --controls`。该聚焦路径实际覆盖已有 CRLF 文件、展开 diff，并检查源文件中的清屏和 OSC 标题指令没有执行；它不能代替完整 CLI 旅程。
 
 ## Pi compatibility
@@ -47,23 +49,23 @@ Codex 的两个 `--pi-compat` 入口和 Claude 的两个 CLI 入口使用[同一
 
 两个 `--pi-compat` 入口在宿主就绪后暂时移走各自 scratch 中的 `tmp` 目录，在原位置放入普通文件。Bash 通过 `cat` 输出超过 50 KiB 的首行和六行可辨识的尾部。退出码 0 和 7 的结束事件均须带 `fullOutputError`；分别对照当前工具卡片在 Ctrl+O 前后的标题、真实尾行、中间行的显隐，以及正文下方唯一的保存失败原因。展开原生 codemode 时，通过子调用 ID 关联 Bash 事件，只检查子工具区域中的尾行和警告。多字节夹具使子结果保持在 32 Ki 字符预算内。
 
-驱动在 `finally` 中恢复该进程的临时目录。随后实际输出超长单行和尾随空行，核对宿主保留的长行末尾、显示的保存路径及该路径的完整文件字节。`journey.json` 保存每个状态的终端帧，`events.json` 保存工具结束事件。这里的 `ENOTDIR` 证明创建文件时的 open 失败；写入后期或 close 时发生的错误仍需单独的故障条件。真实 Wayland 选区、系统剪贴板及终端像素按 [Manual boundaries](#manual-boundaries) 单列。
+驱动在 `finally` 中恢复该进程的临时目录。随后实际输出超长单行和尾随空行，核对折叠长行在右端省略，展开后包含完整行尾，正文下方的保存路径与实际文件字节对应。`journey.json` 保存每个状态的终端帧，`events.json` 保存工具结束事件。这里的 `ENOTDIR` 证明创建文件时的 open 失败；写入后期或 close 时发生的错误仍需单独的故障条件。真实 Wayland 选区、系统剪贴板及终端像素按 [Manual boundaries](#manual-boundaries) 单列。
 
 ## CLI coverage
 
 | Feature IDs | Required observations |
 | --- | --- |
-| `ui-header` | PTY 断言 Codex header，并保存启动快照供核对版本、模型和目录。组件断言见 [components.test.ts](../../../../extensions/codex-ui/__tests__/components.test.ts)。 |
+| `ui-header` | 在启动快照中核对首行缩进两列的版本标题与下一行缩进五列的目录，同时检查两行前景色。组件断言见 [components.test.ts](../../../../extensions/codex-ui/__tests__/components.test.ts)。 |
 | `ui-composer`, `ui-resize` | 输入时逐列检查整行背景；40/80/140 列；真实设置菜单选择 light 与 codex-pi；fork/resume 后再检查背景。保存 pyte 文本与颜色区间、原始 ANSI。 |
 | `ui-status` | 在真实启动画面核对当前模型、工作目录和 context。不同宽度保存 TUI 画面。 |
-| `ui-theme` | 原生 `/settings` 落盘主题。`/reload`、`/new` 后检查保存值，原生 `/fork` 与 `/resume` 后另检查 composer 颜色。fork 的多行预填须 Ctrl+C 清除。普通回复段落须保留终端 `default` 前景。用草稿、独立 Read 标题、未标注语言的回复代码围栏正文、展开的 Read/Bash 输出、回复引用、展开的思考和折叠后的 `Thinking...` 核对[主题配色](../features/layout.md#sub-features)。证据保留前景色、斜体和竖线的单元格样式。 |
+| `ui-theme` | 原生 `/settings` 落盘主题。`/reload`、`/new` 后检查保存值，原生 `/fork` 与 `/resume` 后另检查 composer 颜色。fork 的多行预填须 Ctrl+C 清除。普通回复段落须保留终端 `default` 前景。用草稿、Read 动词、无语言标注的代码围栏、Read/Bash 输出、回复引用及可见的思考正文核对[主题配色](../features/layout.md#sub-features)。证据保留前景色、斜体和竖线的单元格样式。 |
 | `ui-output-padding` | 隔离设置使用宿主默认 `1`。执行真实 Read、Bash、Edit、Write 和 codemode，按 Ctrl+O 展开。通过原生 `/settings` 切换 `1 → 0 → 1`，检查落盘值、同一批工具标题与用户和回复消息对齐、工具正文保持内部缩进、占满可用宽度的 codemode 输出遵循右边距。两个设置下均缩到两列检验工具贴边及进程存活，再恢复宽度检查边距。 |
 | `ui-user-markdown`, `ui-reply-markdown` | bracketed paste 输入标题、嵌套列表、表格、代码围栏、引用、链接；核对真正模型请求和持久 session 原文，另检查 TUI 内容。`/copy` 的系统剪贴板部分须按下节人工补验。 |
 | `ui-tool-rendering` | 普通/fullscreen 的真实命令清单保留 `/inspect` 且排除 `/lowpower`；Tab 补全 `/inspec` 成功、`/lowp` 保持原输入。reload/new/fork/resume 后重复检查。始终执行真实 write/edit/bash/codemode，保存完整折叠预览与 Ctrl+O 展开结果，核对文件字节及工具成功结果。 |
 | `ui-write-added`, `ui-write-edited`, `ui-diff`, `ui-bash-preview`, `ui-expand`, `ui-error`, `ui-interrupted` | 真实新建、覆盖、Edit、大结果 Diff unavailable、控制字符原始字节、长/多行/截断 Bash；真实 Esc 取消独立 Bash，确认延后文件未生成。Write/Edit 使用短时异步文件操作，无可观察的分阶段进度，取消证据见下方文件修改边界。 |
 | `ui-shell-prefix`, `ui-shell-path`, `ui-project-trust`, `ui-settings-error`, `ui-settings-reload` | shell wrapper 真实输出；未信任项目前缀不生效；可信项目语法错误和不可读文件均阻止 read/bash；修复而未 reload 仍拒绝；reload 后恢复；重启为不信任后再次排除项目前缀。 |
 | `ui-codemode-cache`, `ui-inspect-tabs`, `ui-inspect-scroll`, `ui-codemode-resume` | 真实读取累计超过 4MiB；首项缺失、末项可读；方向键/PgDn/PgUp/Shift+Tab；原生 `/resume`、`/tree` 后发后续模型请求核对已保存结果，并确认 raw cache 不从历史恢复。调用顺序、预览外失败和本地 MCP 仍运行 skill 的 codemode case。 |
-| `ui-thinking-stream`, `ui-thinking-collapse`, `ui-thinking-resume`, `ui-title`, `ui-title-stop` | 实际流中、结束和持久重开时核对独立 Thinking 标题、分块竖线、围栏内带竖线的空行和斜体。流中 Ctrl+T，结束后保持隐藏。fullscreen 用终端发送鼠标点击折叠与展开。后续模型请求含恢复的思考，原生 `/resume` 恢复取消及错误思考，`/compact` 后保留及开关。流中 OSC 动画，settled/Esc 后静止。取消前等待本轮独有的 `CANCEL-THINKING-FIRST`。 |
+| `ui-thinking-stream`, `ui-thinking-collapse`, `ui-thinking-resume`, `ui-title`, `ui-title-stop` | 在流式输出、结束与重开时核对思考首段项目符号、灰色斜体、围栏内空行和语法高亮。流中 Ctrl+T 隐藏，回复结束后仍隐藏。全屏先点击正文折叠单个思考块，再用 Ctrl+T 切换全局隐藏与可见，检查原文恢复。后续模型请求含恢复的思考，原生 `/resume` 恢复取消及错误思考，`/compact` 后保留及开关。流中 OSC 动画，settled/Esc 后静止。取消前等待本轮独有的 `CANCEL-THINKING-FIRST`。 |
 | `ui-working`, `ui-receive-rate` | 运行 [Working 旅程](../features/working.md) 的 regular/fullscreen 入口，核对公开事件、工具文件、取消、input/retry/compaction、宽度、状态行、new/reload/quit。 |
 
 ## Manual boundaries
@@ -83,11 +85,11 @@ Write/Edit 包含异步文件操作。宿主 Write 使用 `fs/promises` 执行 m
 
 - 在开始某个步骤前观察到 signal 已取消时，工具拒绝继续该步骤；宿主会停止尚未开始或在检查点观察到取消的后续调用。已经并行启动的调用各自处理同一个 signal，不保证它们都没有文件副作用。
 - 已经提交的文件系统调用没有接收 signal，工具会等待它结束，再返回 `Operation aborted`。同文件修改队列在操作结束前保持占用。取消不回滚已经写入的内容，也不把之前成功完成的 Write/Edit 改成未执行。
-- codex-ui 将确切的原生 `Operation aborted` 结果显示为警告色中断标记，标题为 `Write failed`/`Edit failed`，正文为 `Operation aborted`，不把普通错误文本误判为取消。Write 观察器只有在宿主 execute 成功返回后才生成成功 diff；取消后可能保留已写字节而没有成功 diff。
+- codex-ui 将确切的原生 `Operation aborted` 结果显示为警告色中断标记，标题包含 `Write failed (Interrupted)` 或 `Edit failed (Interrupted)`，正文为 `Operation aborted`，不把普通错误文本误判为取消。Write 观察器只有在宿主 execute 成功返回后才生成成功 diff；取消后可能保留已写字节而没有成功 diff。
 
 Write 观察器的 writeFile 回调先取得旧文件 stat/有界快照，再调用实际 writeFile；这个回调内部没有额外的 signal 检查，宿主在整个回调返回后才再次检查。因而快照阶段触发取消也可能仍写入新字节。这正是现有受控晚取消测试实际覆盖的情况。
 
-证据分开记录：真实 CLI 的独立 Bash 已证明 Esc 传播、标题后缀 `· interrupted`、实际 abort 结果及延后文件未生成。`write-execution.test.ts` 的预先取消用例证明拒绝且不生成成功 patch；其受控晚取消用例实际写入 `new` 后拒绝、保留字节且不生成成功 patch，下一次写入以这些现存字节为基线。`tool-status.test.ts` 包含 Read/Edit/Write/Bash 的真实预先取消及序列化后黄色中断渲染。测试源码位置为执行边界证据，只有本次确实运行过的测试才能写入通过记录。
+证据分开记录：真实 CLI 的独立 Bash 已证明 Esc 传播、标题前缀 `• Interrupted`、实际 abort 结果及延后文件未生成。`write-execution.test.ts` 的预先取消用例证明拒绝且不生成成功 patch；其受控晚取消用例实际写入 `new` 后拒绝、保留字节且不生成成功 patch，下一次写入以这些现存字节为基线。`tool-status.test.ts` 包含 Read/Edit/Write/Bash 的真实预先取消及序列化后黄色中断渲染。测试源码位置为执行边界证据，只有本次确实运行过的测试才能写入通过记录。
 
 本次没有证明“真实 Esc 恰在 Write/Edit 的某次 await 期间到达”。需要这一端到端断言时，`ui-interrupted` 保留该分支 unverified，写明缺少可观察、可控制的取消阶段。源码依据是宿主 `core/tools/write.js`、`edit.js`、`file-mutation-queue.js`，以及插件 [write-changes.ts](../../../../shared/ui/write-changes.ts)、[tool-status.ts](../../../../shared/ui/tool-status.ts)；调度器的串行中止和并行 signal 检查属于宿主职责。
 

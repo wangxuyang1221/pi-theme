@@ -20,7 +20,7 @@ class RecordsTest(unittest.TestCase):
 
 class WorkingSlotsTest(unittest.TestCase):
     def rows(self, *, working="", footer="faux-1", fullscreen=True):
-        body = [" ⠏ Working (99s) -- t/s", "-- t/s".rjust(59) + " ", STATUS_TEXT]
+        body = ["• Working (99s) -- t/s", "-- t/s".rjust(59) + " ", STATUS_TEXT]
         composer = [working, "", "› Ask Pi to do anything", "/ for commands".rjust(60)]
         rows = body + composer + [footer, STATUS_TEXT]
         if not fullscreen:
@@ -40,11 +40,11 @@ class WorkingSlotsTest(unittest.TestCase):
     def test_detects_only_working_and_right_aligned_footer_slots(self):
         metric = "≈218 t/s"
         footer = " faux-1".ljust(59 - len(metric)) + metric + " "
-        rows = self.rows(working=" ⠙ Working (1s)", footer=footer)
+        rows = self.rows(working="• Working (1s)", footer=footer)
         layout = working_slots(rows, 60, fullscreen=True)
-        self.assertEqual(layout.spinner, "⠙")
+        self.assertEqual(layout.spinner, "•")
         self.assertEqual(layout.metric, (metric, 59 - len(metric)))
-        rows[3] = "Transcript: ⠙ Working (1s)".ljust(60)
+        rows[3] = "Transcript:• Working (1s)".ljust(60)
         rows[7] = " faux-1 -- t/s".ljust(60)
         layout = working_slots(rows, 60, fullscreen=True)
         self.assertIsNone(layout.spinner)

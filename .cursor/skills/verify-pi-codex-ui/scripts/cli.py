@@ -13,8 +13,8 @@ from package_health import doctor
 def tone(name):
     theme = json.loads((REPO / 'extensions/codex-ui/themes/codex-pi.json').read_text()); value = theme['colors'][name]
     return theme['vars'].get(value, value).lstrip('#').lower()
-CODEX_BG = tone('selectedBg')
-CODEX_FG, TOOL_FG, THINKING_FG, QUOTE_BORDER_FG = 'd4d4d8', '9a9aa2', '787882', '44444c'
+CODEX_BG = '333336'
+CODEX_FG, TOOL_FG, THINKING_FG, QUOTE_BORDER_FG = 'e4e4e7', '96969b', '7a7a84', '4d7052'
 MODE = sys.argv[1] if len(sys.argv) > 1 else 'regular'
 PI_COMPAT = '--pi-compat' in sys.argv
 package = REPO/'extensions/codex-ui'
@@ -111,6 +111,59 @@ def locate(text, *, starts=False):
             return row, line.index(text)
     raise AssertionError(f'Missing terminal text {text!r}\n{view()}')
 
+def check_startup_layout():
+    title = '  >_ pi (v1.7.0)'
+    row, _ = locate(title)
+    # The always-on fullscreen scrollbar occupies the last transcript column.
+    transcript_width = journey.screen.columns - int(PI_COMPAT and MODE == 'fullscreen')
+    lines = [line[:transcript_width] for line in journey.screen.display]
+    check(lines[row].rstrip() == title, 'Header shows the two-column indented Pi version')
+    check(re.fullmatch(r' {5}\S.*workspace', lines[row + 1].rstrip()) is not None,
+          'Working directory follows the title with five spaces of indentation')
+    check(journey.screen.buffer[row][2].fg == '63a8f8', 'Header uses the Codex accent')
+    check(journey.screen.buffer[row + 1][5].fg == '6e6e76', 'Working directory uses dim text')
+    row, _ = locate('Ask Pi to do anything')
+    check(lines[row].rstrip() == '› Ask Pi to do anything', 'Placeholder begins at column two')
+    check(not lines[row + 1].strip(), 'Bottom composer band is blank')
+    check(all(journey.screen.buffer[row][x].bg == CODEX_BG for x in range(journey.screen.columns)),
+          'Editor paints the complete composer row with its own surface')
+
+def wrapped_diff_case(*, multiline=False):
+    resize(48)
+    line = 'begin-' + 'abcdefghij' * 24 + '-end'
+    source = [line, 'second', 'third', line] if multiline else [line]
+    path = 'wrapped-multi.txt' if multiline else 'wrapped.txt'
+    content = '\n'.join(source) + '\n'
+    result = request(f'Write {path}', {'calls': [tool('write', path=path, content=content)]})[-1]
+    check(not result.get('isError') and (ROOT/'workspace'/path).read_text() == content,
+          f'Write saves the complete {path} before preview inspection')
+    heading = f'• Added {path} (+{len(source)} -0)'
+
+    def displayed_rows(label):
+        snap(f'{path} {label}')
+        title, _ = locate(heading, starts=True)
+        rows = []
+        for y in range(title + 1, journey.screen.lines):
+            if journey.screen.buffer[y][8].bg != '213a2b':
+                break
+            rows.append(journey.screen.display[y].rstrip())
+        return rows, journey.screen.display[title + len(rows) + 1].strip()
+
+    collapsed, footer = displayed_rows('wrapped diff collapsed')
+    keys(b'\x0f', 'expand wrapped diff'); settle()
+    expanded, _ = displayed_rows('wrapped diff expanded')
+    check(len(expanded) > 3 and expanded[-1].endswith('-end'),
+          f'Expanded diff retains the end of the wrapped line: {expanded!r}')
+    check(re.match(r'^\s*1 \+begin-', expanded[0]) is not None,
+          'Pure addition displays a flush plus sign after the line number')
+    check(collapsed == expanded[:3],
+          f'Collapsed diff must show three display rows; saw {len(collapsed)} of {len(expanded)}: {collapsed!r}')
+    hidden = len(expanded) - len(collapsed)
+    check(footer == f'… +{hidden} lines (ctrl+o to expand)',
+          f'{path}: expanding reveals {hidden} additional display rows; collapsed footer was {footer!r}')
+    keys(b'\x0f', 'collapse wrapped diff'); settle()
+    resize(140)
+
 def check_style(text, foreground, *, italic=False):
     row, column = locate(text)
     cells = [journey.screen.buffer[row][x] for x in range(column, column + len(text))]
@@ -150,8 +203,8 @@ def output_padding_case():
 
     def check_titles(pad, label, disclosure):
         snap(label)
-        titles = ('Padding user message', 'Padding reply body', '@ Read pad-read.txt', '$ Bash(',
-                  '~ Edited pad-edit.txt', '~ Added pad-write.txt', disclosure + ' Codemode · Script completed')
+        titles = ('› Padding user message', '• Padding reply body', '• Explored', '• Ran printf',
+                  '• Edited pad-edit.txt', '• Added pad-write.txt', disclosure + ' Codemode · Script completed')
         for title in titles:
             _, column = locate(title, starts=True)
             check(column == pad, f'{label}: {title} starts at column {pad + 1}, got {column + 1}')
@@ -159,15 +212,15 @@ def output_padding_case():
     def columns(pad, label):
         check_titles(pad, label, '▾')
         check_style('Padding reply body', 'default')
-        row, column = locate('@ Read pad-read.txt', starts=True)
-        title_foregrounds = {journey.screen.buffer[row][x].fg for x in range(column + len('@ '), column + len('@ Read'))}
-        check(title_foregrounds == {CODEX_FG}, f'Read title uses the codex-pi toolTitle color, got {title_foregrounds}')
-        check_style('Padding reply quote', THINKING_FG, italic=True)
+        row, column = locate('└ Read pad-read.txt', starts=True)
+        check(all(journey.screen.buffer[row][x].fg == '63a8f8' for x in range(column + 2, column + 6)),
+              'Read action uses the Codex accent')
+        check_style('Padding reply quote', '8fd694', italic=True)
         row, column = locate('│ Padding reply quote', starts=True)
         check(journey.screen.buffer[row][column].fg == QUOTE_BORDER_FG, 'Reply blockquote uses the quote border color')
         check_style('PAD-READ-BODY', TOOL_FG)
         row, column = locate('└ BX', starts=True)
-        check({journey.screen.buffer[row][column + x].fg for x in (2, 3)} == {TOOL_FG}, 'Bash output uses the muted tool color')
+        check({journey.screen.buffer[row][column + x].fg for x in (2, 3)} == {'6e6e76'}, 'Bash output uses the dim color')
         row, _ = locate('PPPPPPPP')
         check(len(journey.screen.display[row].rstrip()) == journey.screen.columns - pad,
               f'{label}: width-filling Codemode output leaves {pad} right padding cells')
@@ -176,12 +229,11 @@ def output_padding_case():
 
     def narrow(label):
         # Keep the cards visible while native message text wraps into many rows.
-        resize(2, 140); snap(label)
+        resize(2, 260); snap(label)
         check(journey.status is None, f'{label}: the CLI stays alive at two columns')
         lines = view().splitlines()
-        check(any(line.startswith('@') for line in lines), f'{label}: narrow Read starts at column one')
+        check(sum(line.startswith('•') for line in lines) >= 4, f'{label}: narrow tool headers start at column one')
         check(lines.count('BX') == 1, f'{label}: narrow Bash output uses both columns')
-        check(sum(line.startswith('~') for line in lines) >= 2, f'{label}: narrow Edit and Write start at column one')
         check(any(line.startswith('▾') for line in lines), f'{label}: narrow Codemode starts at column one')
         resize(140)
 
@@ -201,32 +253,24 @@ def output_padding_case():
     keys(b'\x0f', 'restore collapsed tool view'); settle()
     command('/new'); settle()
 
-def check_thinking_rails(label, *, complete=False):
+def check_reasoning(label, *, complete=False):
     snap(label)
     lines = [line.rstrip() for line in journey.screen.display]
-    header, border = locate('│ Thinking', starts=True)
-    first, _ = locate('│ Audit reasoning', starts=True)
-    code_start, code_column = locate('const fenceStart = 1;')
-    code_end, _ = locate('const fenceEnd = 2;')
-    next_block, _ = locate('│ Reasoning remains', starts=True)
-    check(lines[header] == ' ' * border + '│ Thinking' and first == header + 2 and lines[header + 1] == '',
-          f'{label}: the standalone Thinking header is followed by one blank line')
-    check(lines[first + 1] == '' and lines[next_block - 1] == '' and first + 1 < code_start < code_end < next_block,
-          f'{label}: the fence and neighboring paragraphs are separate quoted blocks')
-    rail = ' ' * border + '│'
-    check(code_end == code_start + 2 and lines[code_start + 1] == rail
-          and all(lines[row].startswith(rail) for row in (code_start, code_end)),
-          f'{label}: the fenced code retains its internal blank line within one quote rail')
-    check(journey.screen.buffer[code_start][code_column].fg == tone('syntaxKeyword'),
-          f'{label}: quoted TypeScript retains native keyword highlighting')
-    if complete:
-        last, _ = locate('│ LAST-THINKING-LINE', starts=True)
-        check(lines[last - 1] == '' and all(line.startswith(rail + ' ') for line in lines[next_block:last - 1]),
-              f'{label}: wrapped lines keep the quote rail and the final paragraph starts its own quote')
+    first, _ = locate('• Audit reasoning', starts=True)
+    start, column = locate('const fenceStart = 1;')
+    end, _ = locate('const fenceEnd = 2;')
+    following, _ = locate('Reasoning remains', starts=True)
+    check(first < start < end < following and end == start + 2 and not lines[start + 1].strip(),
+          f'{label}: the Markdown fence retains its own blank line')
+    check(all(not line.lstrip().startswith('│') for line in lines[first:following + 1])
+          and '│ Thinking' not in view(), f'{label}: reasoning uses native Markdown without quote rails')
+    check(journey.screen.buffer[start][column].fg == tone('syntaxKeyword'),
+          f'{label}: fenced TypeScript retains native keyword highlighting')
     check_style('Audit reasoning', THINKING_FG, italic=True)
     check_style('Reasoning remains', THINKING_FG, italic=True)
-    check({journey.screen.buffer[row][border].fg for row in (header, first, code_start, code_start + 1, code_end, next_block)}
-          == {QUOTE_BORDER_FG}, f'{label}: Thinking rails use the quote border color')
+    if complete:
+        last, _ = locate('LAST-THINKING-LINE', starts=True)
+        check(last > following and not lines[last - 1].strip(), f'{label}: the final paragraph is distinct')
 
 def click_thinking(marker, label):
     row, column = locate(marker, starts=True)
@@ -292,13 +336,14 @@ def bash_capture_case():
                   and 'ENOTDIR' in reason and 'fullOutputPath' not in result['details']
                   and '[Showing' in result['content'][0]['text'],
                   label + ' receives the stock truncated result and expected shell status')
-            title = f'$ Bash({command_text})'
+            verb = f'Exited (status {code})' if code else 'Ran'
+            title = f'• {verb} {command_text}'
             for expanded in (False, True):
                 if expanded:
                     keys(b'\x0f', 'expand ' + label); settle()
                 state = label + (' expanded' if expanded else ' collapsed')
                 body = card(state, title, reply)
-                check(body.splitlines()[0].rstrip() == title + (f' · exit {code}' if code else ''),
+                check(body.splitlines()[0].rstrip() == title,
                       state + ' keeps the command exit status on the title')
                 failed_preview(state, body, expanded, reason)
             keys(b'\x0f', 'collapse ' + label); settle()
@@ -314,7 +359,7 @@ def bash_capture_case():
         reason = child_event['result']['details']['fullOutputError']
         check('ENOTDIR' in reason, 'Nested Bash reports the failed save')
         keys(b'\x0f', 'expand nested capture'); settle()
-        body = card(label, '$ Bash(cat capture.txt)', reply)
+        body = card(label, '• Ran cat capture.txt', reply)
         child, _ = body.split('Output to model', 1)
         failed_preview(label, child, True, reason)
         keys(b'\x0f', 'collapse nested capture'); settle()
@@ -333,18 +378,23 @@ def bash_capture_case():
           'Stock Bash retains the oversized line tail followed by blank lines')
     check('fullOutputError' not in details and saved.parent == temp and saved.read_bytes() == original,
           'The restored temp directory contains the exact untruncated output')
-    def check_recovery(body, label):
+    def check_recovery(body, label, *, expanded):
         compact = ''.join(body.split())
-        check(compact.count('SINGLE-LINE-END') == 1 and compact.count('Truncatedcapture·') == 1
-              and compact.index('SINGLE-LINE-END') < compact.index('Truncatedcapture·')
+        output, _, _ = body.partition('Truncated capture')
+        if expanded:
+            check(''.join(output.split()).count('SINGLE-LINE-END') == 1, label + ' retains the complete long line ending')
+        else:
+            check('long-part-' in output and output.rstrip().endswith('…') and 'SINGLE-LINE-END' not in output,
+                  label + ' clips the long captured line at the viewport edge')
+        check(compact.count('Truncatedcapture·') == 1
               and ''.join(str(saved).split()) in compact and '[Showing' not in compact and 'Couldnotsave' not in compact,
-              label + ' shows the long line ending followed by its single saved path')
+              label + ' shows the saved path once below the captured output')
 
-    check_recovery(card('Recovered capture collapsed', '$ Bash(cat long.txt)', 'AUDIT-DONE'), 'Collapsed')
+    check_recovery(card('Recovered capture collapsed', '• Ran cat long.txt', 'AUDIT-DONE'), 'Collapsed', expanded=False)
     keys(b'\x0f', 'expand the recovered long line'); settle()
     snap('Recovered capture expanded')
     # The expanded line fills multiple screens; the visible last page contains its tail.
-    check_recovery(transcript().rsplit('AUDIT-DONE', 1)[0], 'Expanded')
+    check_recovery(transcript().rsplit('AUDIT-DONE', 1)[0], 'Expanded', expanded=True)
     keys(b'\x0f', 'restore collapsed tool view'); settle()
 
 def pi_compat_case():
@@ -382,29 +432,38 @@ def pi_compat_case():
         edge = [journey.screen.buffer[y][journey.screen.columns - 1] for y in range(journey.screen.lines)]
         track_colors = {cell.fg for cell in edge if cell.data == '│'}
         thumb_colors = {cell.fg for cell in edge if cell.data in ('┃', '█')}
-        check(track_colors == {'2c2c31'}, 'Fullscreen scrollbar track uses the codex-pi user background color')
-        check(thumb_colors == {'6c6c74'}, 'Fullscreen scrollbar thumb uses the brighter codex-pi dim color')
+        check(track_colors == {'242427'}, 'Fullscreen scrollbar track uses the codex-pi surface track color')
+        check(thumb_colors == {'6e6e76'}, 'Fullscreen scrollbar thumb uses the codex-pi dim color')
 
 def run():
     installed_package = journey.install(host, package)
     start()
     check((b'\x1b[?1049h' in journey.raw) == (MODE == 'fullscreen'), 'Terminal uses the requested screen mode')
-    check('Codex profile' in view() and 'Claude Code v' not in view(), 'Installed Codex package renders the Codex header')
+    check_startup_layout()
     themes = [event['data'] for event in records() if event['type'] == 'themes'][-1]
     external_themes = [theme for theme in themes if theme['name'] not in ('dark', 'light')]
     check(external_themes == [{'name': 'codex-pi', 'path': str(installed_package/'themes/codex-pi.json')}],
           'The installed package supplies the only external theme')
+    if '--thinking' in sys.argv:
+        return thinking_case()
+    if '--wrapped-diff' in sys.argv:
+        wrapped_diff_case()
+        wrapped_diff_case(multiline=True)
+        stop()
+        return True
     if '--controls' in sys.argv:
         control_case(); stop()
         return True
     if PI_COMPAT:
         pi_compat_case(); stop()
-        verify_pi_170(journey, 'Codex profile')
+        verify_pi_170(journey, '>_ pi (v1.7.0)')
         return True
     command_availability('startup')
     footer = next((line for line in journey.screen.display if 'Context' in line and 'workspace' in line), '')
     check('faux-1' in footer, 'Footer displays the active model, directory and context')
     composer('startup')
+    wrapped_diff_case()
+    wrapped_diff_case(multiline=True)
     for width in [40,80,140]:
         resize(width);composer('width-'+str(width))
     select_theme('light');composer('light theme',None)
@@ -422,7 +481,7 @@ def run():
     check(json.dumps(markdown)[1:-1] in sessions_text and json.dumps(reply)[1:-1] in sessions_text,'Session preserves exact user and assistant Markdown')
     check('REPLY-HEADING' in view() and 'const answer = 42;' in view(),'Complex reply Markdown renders in the real TUI')
     snap('Markdown transcript')
-    check_style('REPLY-PLAIN-CODE', CODEX_FG)
+    check_style('REPLY-PLAIN-CODE', 'cdd6f4')
     # Native fork and resume selectors replace the active session.
     n=sum(e['type']=='session_start' for e in records());command('/fork');settle();snap('fork selector')
     keys(b'\r','choose native fork message');wait(lambda:sum(e['type']=='session_start' for e in records())>n,'fork session');settle()
@@ -437,18 +496,18 @@ def run():
     reload();command_availability('reload')
     result=request('Overwrite after reload',{'calls':[tool('write',path='proof.txt',content='replacement\n')]})
     check((ROOT/'workspace/proof.txt').read_text()=='replacement\n','Overwrite changes actual file')
-    check('Edited' in view() and 'replacement' in view(),'Overwrite displays Edited and diff preview')
+    check('• Edited proof.txt (+1 -5)' in view() and '1 -alpha' in view(),'Overwrite displays Edited and diff preview')
     label='full'
     (ROOT/'workspace/pair.txt').write_text('before\n')
     result=request(label+' tools',{'calls':[tool('write',path='pair.txt',content='WRITE-PAIR-'+label+'\n'),tool('edit',path='pair.txt',edits=[{'oldText':'WRITE-PAIR','newText':'EDIT-PAIR'}]),tool('bash',command='printf "BASH-PAIR-'+label+'\\n"'),tool('codemode',code='text(await tools.read({path:"pair.txt"}));')],'reply':'PAIR-DONE-'+label})
     check((ROOT/'workspace/pair.txt').read_text()=='EDIT-PAIR-'+label+'\n','Actual write and edit preserve expected bytes')
     check(all(not r.get('isError') for r in result[-4:]),'All four real tools succeed')
     snap('full collapsed tools')
-    write_card=view().split('~ Edited pair.txt')[-2]
+    write_card=view().split('• Edited pair.txt')[-2]
     check('WRITE-PAIR-full' in write_card,'Write keeps full body preview')
     keys(b'\x0f','Full tools Ctrl+O');settle();snap('full expanded tools')
     section=view().split(label+' tools')[-1]
-    check('(+1 -1)' in section and 'Bash(' in section and '@ Read pair.txt' in section,'Full edit line stats, Bash and native codemode child renderer are visible')
+    check('(+1 -1)' in section and '• Ran printf' in section and 'Read pair.txt' in section,'Full edit line stats, Bash and native codemode child renderer are visible')
     keys(b'\x0f','Full tools Ctrl+O collapse');settle()
     request('Full thinking',{'thinking':'FULL-THINKING-FIRST\n'+'all reasoning is preserved. '*20+'\nFULL-THINKING-LAST','reply':'THINKING-PAIR-DONE'})
     check('FULL-THINKING-LAST' in view(),'Full Thinking remains visible')
@@ -473,7 +532,7 @@ def run():
     check(not (ROOT/'workspace/cancelled.txt').exists(),'Cancelled Bash has no delayed file side effect')
     aborted=[e['data'] for e in records() if e['type']=='tool_execution_end' and e['data']['toolName']=='bash'][-1]
     check(aborted.get('isError') and 'Command aborted' in json.dumps(aborted['result']['content']),'Independent Bash reports actual abort result')
-    check('cancelled.txt) · interrupted' in view(),'Cancellation shows the interrupted Bash title');snap('independent interruption')
+    check('• Interrupted printf BEGIN-CANCEL' in view(),'Cancellation shows the interrupted Bash title');snap('independent interruption')
     command('/new'); settle(1);command_availability('new session')
     check(json.loads((ROOT/'agent/settings.json').read_text())['theme']=='codex-pi','Saved theme remains after reload/new')
     # Keep the extension entry available while deliberately corrupting Pi settings.
@@ -546,6 +605,9 @@ def run():
     check('Navigated to selected point' in view(),'Native tree selector navigates the session history')
     keys(b'\x03','clear tree prefill');settle();request('Tree followup',{'reply':'TREE-CONTEXT-DONE'})
     check('CACHE-BUDGET-DONE' in json.dumps([e for e in records() if e['type']=='request'][-1]),'Native tree followup carries codemode context')
+    return thinking_case()
+
+def thinking_case():
     # Thinking, title and actual keyboard cancellation. No timer internals are called.
     command('/new'); settle(1)
     thinking = ('Audit reasoning\n\n```ts\nconst fenceStart = 1;\n\nconst fenceEnd = 2;\n```\n\n'
@@ -553,29 +615,35 @@ def run():
     (ROOT/'plan.json').write_text(json.dumps({'thinking':thinking,'reply':'THINKING-DONE'}))
     n=sum(e['type']=='agent_settled' for e in records()); start_offset=len(journey.raw); command('Stream reasoning')
     wait(lambda:'Reasoning remains' in view(),'streaming-thinking')
-    check(sum(e['type']=='agent_settled' for e in records()) == n, 'Thinking quote rails are observed during the live stream')
-    check_thinking_rails('streaming Thinking rails')
+    check(sum(e['type']=='agent_settled' for e in records()) == n, 'Native reasoning is observed during the live stream')
+    check_reasoning('streaming reasoning')
     keys(b'\x14','Ctrl+T hide during stream')
     wait(lambda:sum(e['type']=='agent_settled' for e in records())>n,'thinking-settled'); settle()
-    check('Thinking...' in view() and 'LAST-THINKING-LINE' not in view(),'Completion retains hidden thinking choice')
-    check_style('Thinking...', THINKING_FG, italic=True)
+    check('Thinking...' not in view() and 'LAST-THINKING-LINE' not in view(),'Completion retains hidden thinking choice')
+    check('• THINKING-DONE' in view(), 'Collapsing reasoning keeps the assistant reply visible')
     keys(b'\x14','Ctrl+T expand completed thinking'); wait(lambda:'LAST-THINKING-LINE' in view(),'thinking-expanded')
-    check_thinking_rails('settled Thinking rails', complete=True)
+    check_reasoning('settled reasoning', complete=True)
     if MODE == 'fullscreen':
         check(b'\x1b[?1006h' in journey.raw, 'Fullscreen enables SGR mouse reporting')
-        click_thinking('│ Audit reasoning', 'click quoted Thinking body')
-        wait(lambda: 'Thinking...' in view() and 'LAST-THINKING-LINE' not in view(), 'mouse collapses Thinking')
-        click_thinking('Thinking...', 'click hidden Thinking label')
-        wait(lambda: 'LAST-THINKING-LINE' in view(), 'mouse expands Thinking')
-        check_thinking_rails('mouse-restored Thinking rails', complete=True)
+        click_thinking('• Audit reasoning', 'click visible reasoning body')
+        wait(lambda: 'Thinking...' not in view() and 'LAST-THINKING-LINE' not in view(), 'mouse collapses Thinking')
+        check(not json.loads((ROOT/'agent/settings.json').read_text())['hideThinkingBlock'],
+              'Clicking one reasoning block leaves global visibility enabled')
+        keys(b'\x14', 'Ctrl+T hides all reasoning')
+        wait(lambda: 'Thinking blocks: hidden' in view()
+             and json.loads((ROOT/'agent/settings.json').read_text())['hideThinkingBlock'],
+             'Global hide is confirmed before restoring reasoning')
+        keys(b'\x14', 'Ctrl+T restores hidden reasoning')
+        wait(lambda: 'LAST-THINKING-LINE' in view(), 'keyboard restores Thinking')
+        check_reasoning('restored reasoning', complete=True)
     all_titles=titles(journey.raw[start_offset:]); animated=[t for t in all_titles if t.decode('utf8').startswith(tuple('⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'))]
     check(len(set(animated))>=2,'OSC title changes during actual streaming')
     check(all_titles and all_titles[-1].decode('utf8').startswith('π'),'Settled title returns to static')
     at=len(journey.raw); settle(.5); check(not titles(journey.raw[at:]),'Settled title remains static')
     session_files=list((ROOT/'sessions').rglob('*.jsonl')); session_file=max(session_files,key=lambda p:p.stat().st_mtime)
     stop(); start(['--session',str(session_file)])
-    check('LAST-THINKING-LINE' in view() and 'Thinking' in view(),'Fresh CLI restores thinking text')
-    check_thinking_rails('reopened Thinking rails', complete=True)
+    check('LAST-THINKING-LINE' in view() and '• Audit reasoning' in view(),'Fresh CLI restores thinking text')
+    check_reasoning('reopened reasoning', complete=True)
     request('Followup after resume',{'reply':'RESUME-FOLLOWUP'})
     check('LAST-THINKING-LINE' in json.dumps([e for e in records() if e['type']=='request'][-1]),'Resumed subsequent request carries thinking history')
     (ROOT/'plan.json').write_text(json.dumps({'thinking':'CANCEL-THINKING-FIRST\n'+thinking*10,'reply':'SHOULD-NOT-FINISH'}))
