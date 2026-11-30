@@ -30,10 +30,10 @@ class TerminalRelayTests(unittest.TestCase):
         # Load the I/O functions without executing the CLI's startup side effects.
         functions = [node for node in ast.parse(DRIVER.read_text()).body
                      if isinstance(node, ast.FunctionDef) and node.name in
-                     {'forward_input', 'relay_output', 'view', 'pump'}]
+                     {'forward_input', 'relay_output', 'view', 'pump', 'condition'}]
         self.state = dict(os=os, sys=sys, select=select, errno=errno, time=time,
                           raw=bytearray(), actions=[], snapshots={}, status=None,
-                          forward_terminal_input=False, pid=123)
+                          forward_terminal_input=False, pid=123, expand=lambda value: value)
         self.state['screen'] = pyte.Screen(60, 30)
         self.state['stream'] = pyte.Stream(self.state['screen'])
         self.state['decoder'] = codecs.getincrementaldecoder('utf-8')('replace')
@@ -88,6 +88,15 @@ class TerminalRelayTests(unittest.TestCase):
                     self.assertEqual(self.read_available(self.output_read), output)
                 else:
                     self.assertFalse(select.select([self.output_read], [], [], 0)[0])
+
+    def test_screen_condition_waits_for_the_complete_inspector_frame(self):
+        self.state['interactive'] = False
+        os.write(self.slave, b'\x1b[?2026h[Output]')
+        self.state['relay_output']()
+        self.assertFalse(self.state['condition']('[Output]'))
+        os.write(self.slave, b'\r\nScript completed\x1b[?2026l')
+        self.state['relay_output']()
+        self.assertTrue(self.state['condition']({'screenIncludes': ['[Output]', 'Script completed']}))
 
     def test_pty_eio_is_eof_but_other_io_errors_propagate(self):
         self.state['interactive'] = False

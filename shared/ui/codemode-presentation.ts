@@ -65,7 +65,7 @@ export class CodemodePresentation {
   child(call: CodemodeCall, width: number, theme: Theme, cwd: string, hints: HostKeybindingHints = defaultHints): string[] {
     const captured = this.store.results.get(call.id);
     const expandKey = hints.keyText("app.tools.expand");
-    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write"), expandKey, this.scope.identity(hints)].join("\0");
+    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write" || call.name === "bash"), expandKey, this.scope.identity(hints)].join("\0");
     return this.scope.lines(key, () => {
       const heading = theme.fg(statusColor(call.status), `${callLabel(call)} · ${call.status}${call.durationMs === undefined ? "" : ` · ${duration(call.durationMs)}`}`);
       const fallback = () => {
@@ -113,7 +113,7 @@ export class CodemodePresentation {
   detail(row: CodemodeRow, state: InspectorState, theme: Theme, width: number, cwd: string, hints: HostKeybindingHints = defaultHints): string[] {
     const call = row.calls[state.selected];
     const captured = call && this.store.results.get(call.id);
-    const includesDiff = state.tab === "Calls" && (call?.name === "edit" || call?.name === "write");
+    const includesDiff = state.tab === "Calls" && (call?.name === "edit" || call?.name === "write" || call?.name === "bash");
     const expandKey = hints.keyText("app.tools.expand");
     const key = ["inspect", this.scope.identity(row), state.tab, state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision, width, themeKey(theme, includesDiff), expandKey, this.scope.identity(hints)].join("\0");
     return this.scope.lines(key, () => {

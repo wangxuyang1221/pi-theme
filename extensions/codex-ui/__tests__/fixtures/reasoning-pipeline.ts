@@ -63,6 +63,7 @@ export async function reasoningPipeline(register: (pi: ExtensionAPI) => void, ro
   let editor: any;
   let widgetInstalls = 0;
   const titles: string[] = [];
+  let hiddenThinkingLabel = "Thinking...";
   const context = {
     mode: "tui", cwd: root, model: { id: "fixture" }, isIdle: () => true,
     sessionManager: { buildContextEntries: () => [] },
@@ -71,6 +72,7 @@ export async function reasoningPipeline(register: (pi: ExtensionAPI) => void, ro
       get theme() { return theme; },
       getTheme: () => theme, setTheme: () => ({ success: true }),
       setStatus() {}, notify() {}, setWorkingVisible() {}, setWorkingIndicator() {},
+      setHiddenThinkingLabel: (label?: string) => { hiddenThinkingLabel = label ?? "Thinking..."; },
       setTitle: (value: string) => titles.push(value),
       setHeader: (factory: any) => header.addChild(factory(screen, theme)),
       setEditorComponent(factory: any) {
@@ -108,7 +110,7 @@ export async function reasoningPipeline(register: (pi: ExtensionAPI) => void, ro
     row.updateResult({ content: [{ type: "text", text: "offscreen-reasoning-marker\n".repeat(1800) }], isError: false });
     row.setArgsComplete(); chat.addChild(row);
   }
-  const assistant = new AssistantMessageComponent(undefined, false, undefined, "Thinking...", outputPad, transformers);
+  const assistant = new AssistantMessageComponent(undefined, false, undefined, hiddenThinkingLabel, outputPad, transformers);
   chat.addChild(assistant);
   screen.addChild(header); screen.addChild(chat); screen.addChild(widgetContainer);
   screen.addChild(editorContainer); screen.addChild(footer);

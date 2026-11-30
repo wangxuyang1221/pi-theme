@@ -146,7 +146,7 @@ test("expanded running state settles after an empty final result without resetti
     vi.advanceTimersByTime(1000);
     pipeline.row.updateResult({ content: [], isError: false });
     const final = plain();
-    assert.match(final, /Bash\(printf sample\)/u);
+    assert.match(final, /• Ran printf sample/u);
     assert.match(final, /\(no output\)/u);
     pipeline.row.updateResult({ content: [{ type: "text", text: "one\ntwo\nthree\nfour" }], isError: false });
     assert.match(plain(), /four/u);
@@ -156,7 +156,7 @@ test("expanded running state settles after an empty final result without resetti
     pipeline.row.setExpanded(false);
     assert.match(plain(), /\(no output\)/u);
     assert.equal(pipeline.row.render(120).length, 3);
-    assert.match(plain(), /\$ Bash\(/u);
+    assert.match(plain(), /• Ran printf sample/u);
   } finally { pipeline.dispose(); }
 });
 
@@ -170,7 +170,8 @@ test("completion recolors the real offscreen command instead of freezing its run
     pipeline.row.updateResult({ content: [{ type: "text", text: output }], isError: false });
     pipeline.screen.renderNow();
     const after = pipeline.row.render(120);
-    assert.equal(stripTerminalSequences(before.join("\n")), stripTerminalSequences(after.join("\n")));
+    assert.match(stripTerminalSequences(before[1]!), /• Running printf sample/u);
+    assert.match(stripTerminalSequences(after[1]!), /• Ran printf sample/u);
     assert.notEqual(before[1], after[1]);
     assert.equal(pipeline.screen.fullRedraws - previous, 1);
     assert.match(pipeline.terminal.take(), /offscreen-history-marker/u);

@@ -39,7 +39,7 @@ test("source events update same-width views before persistence and old callbacks
     const oldA = h.row("a"), oldB = h.row("b");
     h.emit("tool_execution_start", { toolName: "read", toolCallId: "a", args: call("a").arguments });
     h.emit("tool_execution_update", { toolName: "read", toolCallId: "b", args: call("b").arguments, partialResult: result("partial b") });
-    assert.match(plain(oldA), /Read 2 files.*\n/su); assert.match(plain(oldA), /Reading/u);
+    assert.match(plain(oldA), /• Exploring/u); assert.match(plain(oldA), /reading…/u);
     oldB.updateResult(h.end("b")); oldA.updateResult(h.end("a"));
     assert.match(plain(oldA), /content b/u);
     // No message has been persisted; reconstructed views must still use the event-owned facts.
@@ -51,8 +51,8 @@ test("source events update same-width views before persistence and old callbacks
       h.emit("message_update", { message: message([call("a"), call("b")]) });
       h.emit("message_end", { message: { role: "toolResult", toolName: "read", toolCallId: "b", ...result("content b") } });
       const text = plain(a);
-      assert.match(text, /Read 2 files/u); assert.match(text, /content b/u);
-      assert.doesNotMatch(text, /stale|partial|Reading/u); assert.deepEqual(b.render(100), []);
+      assert.match(text, /• Explored/u); assert.match(text, /Read a\.ts/u); assert.match(text, /Read b\.ts/u); assert.match(text, /content b/u);
+      assert.doesNotMatch(text, /stale|partial|reading…/u); assert.deepEqual(b.render(100), []);
     }
     assert.equal(scans.mock.calls.length, 0);
   } finally { scans.mockRestore(); h.close(); }
@@ -100,18 +100,18 @@ test.each([[false, false], [true, false], [false, true], [true, true]])("final m
     const initial = initialImage ? image : result("original middle");
     h.emit("tool_execution_end", { toolName: "read", toolCallId: "b", result: initial, isError: false });
     b.updateResult(initial);
-    if (initialImage) assert.doesNotMatch(plain(a), /Read 3 files/u);
-    else assert.match(plain(a), /Read 3 files/u);
+    if (initialImage) assert.doesNotMatch(plain(a), /Read c\.ts/u);
+    else assert.match(plain(a), /Read c\.ts/u);
     const revised = initialImage ? result("revised middle") : image;
     if (sharedContent) (initial.content as Array<{ type: string }>).splice(0, initial.content.length, ...revised.content);
     const final = sharedContent ? { ...initial } : revised;
     h.emit("message_end", { message: { role: "toolResult", toolName: "read", toolCallId: "b", ...final } });
     // Native message_end requests a paint without replaying the tool's renderer slots.
     if (initialImage) {
-      assert.match(plain(a), /Read 3 files/u); assert.match(plain(a), /revised middle/u);
+      assert.match(plain(a), /Read a\.ts/u); assert.match(plain(a), /Read c\.ts/u); assert.match(plain(a), /revised middle/u);
       assert.deepEqual(b.render(100), []); assert.deepEqual(c.render(100), []);
     } else {
-      assert.doesNotMatch(plain(a), /Read 3 files|original middle|b.ts|c.ts/u);
+      assert.doesNotMatch(plain(a), /original middle|b\.ts|c\.ts/u);
       assert.match(plain(b), /b.ts.*Image loaded/u); assert.match(plain(c), /content c/u);
     }
     const painted = [a, b, c].map(plain);
@@ -159,7 +159,7 @@ test("hydrated results have final-message priority and reject late execution eve
     h.emit("session_tree");
     const a = h.row("a"), b = h.row("b");
     h.end("b", result("late execution"));
-    assert.match(plain(a), /Read 2 files/u); assert.match(plain(a), /persisted b/u);
+    assert.match(plain(a), /• Explored/u); assert.match(plain(a), /Read b\.ts/u); assert.match(plain(a), /persisted b/u);
     assert.doesNotMatch(plain(a), /late execution/u); assert.deepEqual(b.render(100), []);
   } finally { h.close(); }
 });
@@ -172,7 +172,7 @@ test("source duplicates stay local across messages while repeated snapshots and 
       const oldA = h.row("a"), oldB = h.row("b");
       oldA.updateResult(h.end("a", result("old a"))); oldB.updateResult(h.end("b", result("old b")));
       for (let i = 0; i < 3; i++) h.emit("message_update", { message: message([call("a"), call("b")]) });
-      assert.match(plain(h.row("a")), /Read 2 files/u);
+      assert.match(plain(h.row("a")), /Read b\.ts/u);
       if (later) h.declare(["a", "c"]);
       else h.emit("message_update", { message: message([call("a"), call("b"), { type: "text", text: "barrier" }, call("a"), call("c")]) });
       const newA = h.row("a"), c = h.row("c");
@@ -209,7 +209,7 @@ test("an image discovered at completion splits the logical group without moving 
     h.declare(["a", "image", "c"]);
     const a = h.row("a"), image = h.row("image"), c = h.row("c");
     for (const id of ["a", "image", "c"]) h.emit("tool_execution_start", { toolName: "read", toolCallId: id, args: call(id).arguments });
-    assert.match(plain(a), /Read 3 files/u);
+    assert.match(plain(a), /• Exploring/u); assert.match(plain(a), /Read c\.ts/u);
     a.updateResult(h.end("a")); c.updateResult(h.end("c"));
     const data = { content: [{ type: "image", mimeType: "image/png", data: "" }], isError: false };
     h.emit("tool_execution_end", { toolName: "read", toolCallId: "image", result: data, isError: false });
@@ -231,7 +231,7 @@ test("projection changes isolate reused IDs and stale views cannot refill cleare
       persist("old"); h.emit("session_tree");
       const oldA = h.row("a"), oldB = h.row("b");
       oldA.updateResult(result("old a")); oldB.updateResult(result("old b"));
-      assert.match(plain(oldA), /Read 2 files/u);
+      assert.match(plain(oldA), /Read b\.ts/u);
       if (event !== "session_compact") h.sessionManager.resetLeaf();
       const kept = persist("current");
       if (event === "session_compact") h.sessionManager.appendCompaction("summary", kept, 100);
@@ -242,7 +242,7 @@ test("projection changes isolate reused IDs and stale views cannot refill cleare
       assert.equal(h.cache.stats().layouts.entries, 0);
       assert.equal(h.cache.stats().counts.entries, 0);
       const a = h.row("a"), b = h.row("b");
-      assert.match(plain(a), /Read 2 files/u); assert.match(plain(a), /current b/u);
+      assert.match(plain(a), /Read b\.ts/u); assert.match(plain(a), /current b/u);
       assert.doesNotMatch(plain(a), /old|stale/u); assert.deepEqual(b.render(100), []);
       h.close(); a.invalidate(); plain(a);
       assert.equal(h.cache.stats().layouts.entries, 0);

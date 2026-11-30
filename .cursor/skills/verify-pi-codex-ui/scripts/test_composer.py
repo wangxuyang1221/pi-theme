@@ -1,16 +1,13 @@
 """Test the real composer assertions without executing the CLI driver's top-level journey."""
 import ast
-import json
 import unittest
 from pathlib import Path
 import pyte
 
 path = Path.cwd() / '.cursor/skills/verify-pi-codex-ui/scripts/cli.py'
 tree = ast.parse(path.read_text())
-functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in ('tone', 'composer')]
-helpers = dict(json=json, REPO=Path.cwd())
-exec(compile(ast.Module(body=functions[:1], type_ignores=[]), str(path), 'exec'), helpers)
-BG, FG = helpers['tone']('selectedBg'), helpers['tone']('text')
+functions = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'composer']
+BG, FG = '333336', 'e4e4e7'
 
 
 class ComposerAssertions(unittest.TestCase):
@@ -26,7 +23,7 @@ class ComposerAssertions(unittest.TestCase):
         def check(condition, label):
             self.assertTrue(condition, label)
         scope = dict(journey=type("Journey", (), {"screen": screen})(), keys=lambda *args: None, settle=lambda: None, snap=lambda *args: None, check=check, CODEX_BG=BG, CODEX_FG=FG)
-        exec(compile(ast.Module(body=functions[1:], type_ignores=[]), str(path), 'exec'), scope)
+        exec(compile(ast.Module(body=functions, type_ignores=[]), str(path), 'exec'), scope)
         scope['composer']('fixture', expected)
 
     def test_readable_codex_and_light(self):

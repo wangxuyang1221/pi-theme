@@ -24,7 +24,7 @@ function createTheme(name = CODEX_THEME_NAME): Theme {
   } as unknown as Theme;
 }
 
-test("markdown transformer quotes thinking blocks separately without wrapping assistant replies", () => {
+test("markdown transformer prefixes user, assistant, and thinking blocks without corrupting markdown syntax", () => {
   const transformers: Array<(markdown: string, context: Record<string, unknown>) => string> = [];
   const pi = {
     registerTool() {},
@@ -40,15 +40,17 @@ test("markdown transformer quotes thinking blocks separately without wrapping as
   assert.equal(transformers.length, 1);
   const transform = transformers[0];
   assert.ok(transform);
-  assert.equal(transform("hello", { messageType: "user" }), "hello");
+  assert.equal(transform("hello", { messageType: "user" }), "› hello");
   assert.equal(transform("› hello", { messageType: "user" }), "› hello");
-  assert.equal(transform("hello", { messageType: "assistant" }), "hello");
+  assert.equal(transform("## Heading\n\n- item", { messageType: "user" }), "›\n\n## Heading\n\n- item");
+  assert.equal(transform("hello", { messageType: "assistant" }), "• hello");
+  assert.equal(transform("• hello", { messageType: "assistant" }), "• hello");
   assert.equal(transform("## Heading\n\n- item", { messageType: "assistant" }), "## Heading\n\n- item");
 
   const thinking = "**First title**\n\nFirst body.\n\n**Last title**\n\nLast body.";
   assert.equal(
     transform(thinking, { messageType: "assistant-thinking", isStreaming: true, availableWidth: 80 }),
-    "> **Thinking**\n\n> **First title**\n\n> First body.\n\n> **Last title**\n\n> Last body.",
+    `• ${thinking}`,
   );
   assert.equal(
     transform("```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nAfter", {
@@ -56,56 +58,14 @@ test("markdown transformer quotes thinking blocks separately without wrapping as
       isStreaming: false,
       availableWidth: 80,
     }),
-    "> **Thinking**\n\n> ```ts\n> const a = 1;\n>\n> const b = 2;\n> ```\n\n> After",
-  );
-  assert.equal(
-    transform("~~~ts `ok`\nline 1\n\nline 2\n~~~\n\nAfter", {
-      messageType: "assistant-thinking",
-      isStreaming: false,
-      availableWidth: 80,
-    }),
-    "> **Thinking**\n\n> ~~~ts `ok`\n> line 1\n>\n> line 2\n> ~~~\n\n> After",
-  );
-  assert.equal(
-    transform("- step\n    ```ts\n    const a = 1;\n\n    const b = 2;\n    ```\n\nAfter", {
-      messageType: "assistant-thinking",
-      isStreaming: false,
-      availableWidth: 80,
-    }),
-    "> **Thinking**\n\n> - step\n>     ```ts\n>     const a = 1;\n>\n>     const b = 2;\n>     ```\n\n> After",
-  );
-  assert.equal(
-    transform("- step\n\n    ```ts\n    const a = 1;\n\n    const b = 2;\n    ```\n\nAfter", {
-      messageType: "assistant-thinking",
-      isStreaming: false,
-      availableWidth: 80,
-    }),
-    "> **Thinking**\n\n> - step\n>\n>     ```ts\n>     const a = 1;\n>\n>     const b = 2;\n>     ```\n\n> After",
-  );
-  assert.equal(
-    transform("- step\n  ```ts\n  const a = 1;\n\nAfter 1\n\nAfter 2", {
-      messageType: "assistant-thinking",
-      isStreaming: false,
-      availableWidth: 80,
-    }),
-    "> **Thinking**\n\n> - step\n>   ```ts\n>   const a = 1;\n\n> After 1\n\n> After 2",
-  );
-  assert.equal(
-    transform("````md\n``` \n\nstill inside\n````\n\nAfter", {
-      messageType: "assistant-thinking",
-      isStreaming: false,
-      availableWidth: 80,
-    }),
-    "> **Thinking**\n\n> ````md\n> ``` \n>\n> still inside\n> ````\n\n> After",
+    "```ts\nconst a = 1;\n\nconst b = 2;\n```\n\nAfter",
   );
   for (const text of [
     thinking,
     "Plain reasoning without a title",
     "**Incomplete title",
     "检查 [link](https://example.com) `code`\n\n- item\n\n```ts\nconst n = 1;\n```",
-    "Body. ".repeat(2000),
     "First\r\n\r\nLast",
-    "  indented\n\nend\n",
     "*emphasis* first",
     "> Nested quote\n\n| Key | Value |\n| --- | --- |\n| a | b |",
     "- item\n\nbody",
@@ -114,9 +74,6 @@ test("markdown transformer quotes thinking blocks separately without wrapping as
     "```ts\nconst n = 1;\n```",
     "Key | Value\n--- | ---\na | b",
     "Title\n---\nbody",
-    "Plan the fix\nthen verify\n---\nbody",
-    "Plan\nthen\n===",
-    "Plan\n\n---",
     "---\nbody",
     "    code\n\nbody",
     "\nAfter a blank line",
@@ -129,8 +86,9 @@ test("markdown transformer quotes thinking blocks separately without wrapping as
         if (!text.trim()) {
           assert.equal(result, text);
         } else {
-          assert.ok(result.startsWith("> **Thinking**\n\n> "));
-          assert.ok(result.split("\n").every(line => line === "" || line.startsWith(">")));
+          // Idempotent and never wraps thinking in a synthetic blockquote rail.
+          assert.equal(transform(result, { messageType: "assistant-thinking", isStreaming, availableWidth }), result);
+          assert.ok(!result.startsWith("> **Thinking**"));
         }
       }
     }
@@ -140,11 +98,10 @@ test("markdown transformer quotes thinking blocks separately without wrapping as
   const message = {
     role: "assistant", content: [{ type: "thinking", thinking }], stopReason: "stop", timestamp: 1,
   } as never;
-  const component = new AssistantMessageComponent(message, false, undefined, "Thinking...", 1, [transform as never]);
+  const component = new AssistantMessageComponent(message, false, undefined, "", 1, [transform as never]);
   const rendered = stripTerminalSequences(component.render(80).join("\n"));
   const nonEmpty = rendered.split("\n").map(line => line.trimEnd()).filter(line => line.trim());
-  assert.equal(nonEmpty[0]?.trim(), "│ Thinking");
-  assert.ok(nonEmpty.every(line => line.startsWith(" │ ")));
+  assert.ok(nonEmpty[0]?.startsWith(" • "));
   assert.match(rendered, /First body\./u);
   assert.match(rendered, /Last body\./u);
 });
@@ -200,9 +157,7 @@ test("streaming replies and thinking reuse completed top-level Markdown blocks a
       assert.equal(nonSpaceBlocks.length, 5, `${kind}: only the mutated trailing block re-renders per delta`);
       assert.ok(
         nonSpaceBlocks.every(token => (
-          kind === "thinking"
-            ? token.type === "blockquote" && token.raw?.startsWith("> Tail ")
-            : token.type === "paragraph" && token.raw?.startsWith("Tail ")
+          token.type === "paragraph" && token.raw?.startsWith("Tail ")
         )),
       );
     } finally {
@@ -297,11 +252,11 @@ test("streaming replies and thinking reuse completed top-level Markdown blocks a
       transformers as never,
     );
     const orderedLines = orderedComp.render(60).map(line => stripTerminalSequences(line).trimEnd());
-    assert.ok(orderedLines.includes("│ 1. First"));
-    assert.ok(orderedLines.includes("│ 2. Second"));
-    assert.ok(orderedLines.includes("│ 3."));
-    assert.ok(orderedLines.includes("│ 4. Fourth"));
-    assert.ok(orderedLines.includes("│ After"));
+    assert.ok(orderedLines.includes("1. First"));
+    assert.ok(orderedLines.includes("2. Second"));
+    assert.ok(orderedLines.includes("3."));
+    assert.ok(orderedLines.includes("4. Fourth"));
+    assert.ok(orderedLines.includes("After"));
 
     const emptyBulletComp = new AssistantMessageComponent(
       makeMsg("thinking", "-\n\n   1. Start\n\n1. Last"),
@@ -312,8 +267,8 @@ test("streaming replies and thinking reuse completed top-level Markdown blocks a
       transformers as never,
     );
     const emptyBulletLines = emptyBulletComp.render(60).map(line => stripTerminalSequences(line).trimEnd());
-    assert.ok(emptyBulletLines.includes("│ 1. Start"));
-    assert.ok(emptyBulletLines.includes("│ 2. Last"));
+    assert.ok(emptyBulletLines.includes("1. Start"));
+    assert.ok(emptyBulletLines.includes("2. Last"));
 
     const renderBlockSpy = vi.spyOn(Markdown.prototype as unknown as { renderBlock: (...args: unknown[]) => void }, "renderBlock");
     try {
@@ -330,7 +285,7 @@ test("streaming replies and thinking reuse completed top-level Markdown blocks a
         .map(([, token]) => (token as { type?: string; raw?: string }))
         .filter(token => token.type !== "space");
       assert.equal(nonSpaceBlocks.length, 3);
-      assert.ok(nonSpaceBlocks.every(token => token.type === "blockquote" && token.raw?.startsWith("> Tail ")));
+      assert.ok(nonSpaceBlocks.every(token => token.type === "paragraph" && token.raw?.startsWith("Tail ")));
     } finally {
       renderBlockSpy.mockRestore();
     }
@@ -483,7 +438,8 @@ test("session UI installs only in TUI mode", async () => {
       },
     },
   );
-  assert.match(footer.render(100).join("\n"), /git:feature\/footer/u);
+  assert.match(stripTerminalSequences(footer.render(100).join("\n")), /feature\/footer/u);
+  assert.doesNotMatch(stripTerminalSequences(footer.render(100).join("\n")), /git:feature\/footer/u);
   branchListener?.();
   assert.equal(requestRender.mock.calls.length, 1);
   footer.dispose?.();
@@ -515,7 +471,7 @@ test("session UI installs only in TUI mode", async () => {
     bashContext as never,
   );
   assert.deepEqual(bashResult.render(80), []);
-  assert.match(bashCall.render(80).map(stripTerminalSequences).join("\n"), /… \+2 lines \(ctrl\+shift\+o to expand\)/u);
+  assert.match(bashCall.render(80).map(stripTerminalSequences).join("\n"), /… \+3 earlier lines \(ctrl\+shift\+o to expand\)/u);
 
   const headerFactory = calls.find((call) => call.name === "header")?.value as (() => {
     render(width: number): string[];
@@ -525,7 +481,8 @@ test("session UI installs only in TUI mode", async () => {
     { type: "model_select", model: { id: "gpt-next" } } as never,
     {} as never,
   );
-  assert.match(headerFactory().render(60).join("\n"), /gpt-next/u);
+  assert.match(stripTerminalSequences(headerFactory().render(60).join("\n")), />_ pi \(v/u);
+  assert.match(stripTerminalSequences(footer.render(100).join("\n")), /gpt-next/u);
 });
 
 test("session UI preserves an active Codex theme without replacing it", async () => {

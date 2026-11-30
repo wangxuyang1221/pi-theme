@@ -1,6 +1,6 @@
-import { visibleWidth, type Component } from "@earendil-works/pi-tui";
-import type { Theme } from "@earendil-works/pi-coding-agent";
-import { ProfileEditor } from "../../../shared/ui/profile-editor.js";
+import { visibleWidth, type Component, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { ProfileEditor, type ProfileEditorOptions } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import {
   fitToWidth,
@@ -9,20 +9,21 @@ import {
   paintBackground,
   paintForeground,
 } from "../../../shared/ui/layout.js";
+import { composerSurfaceBgAnsi, paintMaxEffortPrompt } from "./codex-palette.js";
 
 export { CodexFooter } from "./footer.js";
-const MAX_CARD_WIDTH = 84;
-const CARD_CHROME = "│  │".length;
-const LABEL_WIDTH = "directory: ".length;
-const MIN_CARD_INNER = 46;
+
+const DIRECTORY_INDENT = 5;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/**
+ * Codex CLI v0.172.0 borderless 2-line session header (history_cell/session.rs:44-50, 381-405).
+ * Emits exactly 2 lines because Pi's interactive-mode wraps headerContainer with top & bottom Spacer(1).
+ */
 export class CodexHeader implements Component {
   private cached: {
     width: number;
     theme: Theme;
-    modelId: string;
-    thinking: string;
-    branch: string | null;
     lines: string[];
   } | undefined;
 
@@ -33,55 +34,22 @@ export class CodexHeader implements Component {
     if (safeWidth === 0) return [];
 
     const theme = this.options.getTheme();
-    const modelId = this.options.getModelId() ?? "No model";
-    const thinking = this.options.getThinkingLevel();
-    const branch = this.options.getBranch?.() ?? null;
     const cached = this.cached;
-    if (
-      cached
-      && cached.width === safeWidth
-      && cached.theme === theme
-      && cached.modelId === modelId
-      && cached.thinking === thinking
-      && cached.branch === branch
-    ) {
+    if (cached && cached.width === safeWidth && cached.theme === theme) {
       return cached.lines;
     }
 
-    const brand = `${theme.bold(theme.fg("accent", "pi"))}${theme.fg("dim", ` v${this.options.version} · `)}${theme.fg("muted", "Codex profile")}`;
-    if (safeWidth < 12) {
-      const lines = [fitToWidth(brand, safeWidth)];
-      this.cached = { width: safeWidth, theme, modelId, thinking, branch, lines };
-      return lines;
-    }
-
-    const border = (text: string) => theme.fg("borderMuted", text);
-    const label = (text: string) => theme.fg("dim", text.padEnd(LABEL_WIDTH));
-    const model = `${label("model:")}${theme.bold(modelId)} ${theme.fg("muted", thinking)}`;
-    const modelHint = `${theme.fg("accent", "/model")} ${theme.fg("dim", "to change")}`;
+    const title = `  ${theme.fg("accent", ">_ ")}${theme.bold(theme.fg("text", "pi"))}${theme.fg("dim", ` (v${this.options.version})`)}`;
     const directory = formatHomePath(this.options.cwd, this.options.home);
-    const maxInner = Math.min(safeWidth, MAX_CARD_WIDTH) - CARD_CHROME;
-    const pathRoom = maxInner - LABEL_WIDTH;
-    const directoryLine = `${label("directory:")}${theme.bold(middleEllipsis(directory, pathRoom))}`;
-    const hinted = visibleWidth(model) + 3 + visibleWidth(modelHint);
-    const innerWidth = Math.min(maxInner, Math.max(visibleWidth(brand), hinted, visibleWidth(directoryLine), MIN_CARD_INNER));
-    const modelLine = hinted <= innerWidth
-      ? model + " ".repeat(innerWidth - visibleWidth(model) - visibleWidth(modelHint)) + modelHint
-      : model;
-    const frameLine = (content: string) => (
-      `${border("│")} ${fitToWidth(content, innerWidth, { pad: true, ellipsis: "…" })} ${border("│")}`
-    );
+    const pathRoom = Math.max(0, safeWidth - DIRECTORY_INDENT);
+    const truncatedDir = pathRoom > 0 ? middleEllipsis(directory, pathRoom) : "";
+    const dirLine = truncatedDir ? `${" ".repeat(DIRECTORY_INDENT)}${theme.fg("dim", truncatedDir)}` : "";
 
     const lines = [
-      border(`╭${"─".repeat(innerWidth + 2)}╮`),
-      frameLine(brand),
-      frameLine(""),
-      frameLine(modelLine),
-      frameLine(directoryLine),
-      border(`╰${"─".repeat(innerWidth + 2)}╯`),
-      "",
+      fitToWidth(title, safeWidth, { ellipsis: "…" }),
+      fitToWidth(dirLine, safeWidth, { ellipsis: "…" }),
     ];
-    this.cached = { width: safeWidth, theme, modelId, thinking, branch, lines };
+    this.cached = { width: safeWidth, theme, lines };
     return lines;
   }
 
@@ -100,13 +68,33 @@ export class CodexEditor extends ProfileEditor {
     lines: Map<string, string>;
   } | undefined;
 
+  constructor(
+    tui: TUI,
+    editorTheme: EditorTheme,
+    hostKeybindings: KeybindingsManager,
+    getTheme: () => Theme,
+    onCopy?: () => void,
+    onBashModeChange?: (bashMode: boolean) => void,
+    editorOptions?: ProfileEditorOptions,
+  ) {
+    super(tui, editorTheme, hostKeybindings, getTheme, onCopy, onBashModeChange, {
+      ...editorOptions,
+      paddingX: 2,
+    });
+  }
+
+  override setPaddingX(paddingX: number): void {
+    // Codex CLI LIVE_PREFIX_COLS = 2 reserves col 0 for `›` and col 1 for its trailing space.
+    super.setPaddingX(Math.max(2, paddingX));
+  }
+
   override invalidate(): void {
     this.paintedCache = undefined;
     super.invalidate();
   }
 
   private paintFrame(lines: readonly string[], width: number, theme: Theme): string[] {
-    const background = theme.getBgAnsi("selectedBg");
+    const background = composerSurfaceBgAnsi(theme);
     const foreground = theme.getFgAnsi("text");
     const previous = this.paintedCache;
     const reusable = previous
@@ -119,7 +107,8 @@ export class CodexEditor extends ProfileEditor {
     const painted = lines.map((line) => {
       let result = reusable?.get(line) ?? next.get(line);
       if (result === undefined) {
-        result = paintBackground(paintForeground(line, foreground), width, background);
+        const fgLine = paintForeground(line, foreground);
+        result = background ? paintBackground(fgLine, width, background) : fitToWidth(fgLine, width, { pad: true });
       }
       next.set(line, result);
       return result;
@@ -134,24 +123,46 @@ export class CodexEditor extends ProfileEditor {
 
     const theme = this.getTheme();
     const empty = this.isEmptyDraft();
-    const { lines, bottomBorderIndex, menuHeight } = this.sourceFrame(safeWidth);
-    const output = [...lines];
-    // Native Editor always supplies two borders and at least one body row.
-    output[0] = " ".repeat(safeWidth);
-    output[bottomBorderIndex] = emptyHint(safeWidth, theme, empty && menuHeight === 0);
-    output[1] = addPrompt(output[1], theme, empty);
+    const bashMode = this.isBashDraft();
+    const thinkingLevel = this.getThinkingLevel();
+    const { lines, bottomBorderIndex, hiddenAbove, hiddenBelow } = this.sourceFrame(safeWidth);
 
-    return this.paintFrame(output, safeWidth, theme);
+    const band = lines.slice(0, bottomBorderIndex + 1);
+    const menu = lines.slice(bottomBorderIndex + 1);
+
+    // Top & bottom shaded breathing rows; subtle right-aligned ↑ / ↓ when draft scrolls.
+    band[0] = scrollEdgeRow(safeWidth, theme, hiddenAbove > 0 ? "↑" : "");
+    band[bottomBorderIndex] = scrollEdgeRow(safeWidth, theme, hiddenBelow > 0 ? "↓" : "");
+    if (band.length > 1) {
+      band[1] = addPrompt(band[1]!, theme, {
+        showPlaceholder: empty && !bashMode,
+        bashMode,
+        isMaxEffort: thinkingLevel === "max",
+        width: safeWidth,
+      });
+    }
+
+    const paintedBand = this.paintFrame(band, safeWidth, theme);
+    return menu.length > 0 ? [...paintedBand, ...menu] : paintedBand;
   }
 }
 
+function scrollEdgeRow(width: number, theme: Theme, arrow: string): string {
+  if (!arrow || width < 4) return " ".repeat(width);
+  return `${" ".repeat(width - 2)}${theme.fg("dim", arrow)} `;
+}
+
 function middleEllipsis(path: string, width: number): string {
-  if (visibleWidth(path) <= width || width < 8) return path;
+  if (visibleWidth(path) <= width) return path;
+  if (width <= 1) return width === 1 ? "…" : "";
+  if (width < 8) return `…${keepEnd(path, width - 1)}`;
   const parts = path.split("/");
   let tail = parts.pop() ?? "";
   const head = parts.shift() ?? "";
-  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= width) tail = `${parts.pop()}/${tail}`;
-  const joined = `${head}/…/${tail}`;
+  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= width) {
+    tail = `${parts.pop()}/${tail}`;
+  }
+  const joined = head ? `${head}/…/${tail}` : `…/${tail}`;
   return visibleWidth(joined) <= width ? joined : `…${keepEnd(tail, width - 1)}`;
 }
 
@@ -169,24 +180,37 @@ function keepEnd(text: string, width: number): string {
   return kept.reverse().join("");
 }
 
-const EMPTY_HINT = "/ for commands";
+function addPrompt(
+  line: string,
+  theme: Theme,
+  options: { showPlaceholder: boolean; bashMode: boolean; isMaxEffort: boolean; width: number },
+): string {
+  const prompt = options.bashMode
+    ? theme.bold(theme.fg("bashMode", "›"))
+    : options.isMaxEffort
+      ? paintMaxEffortPrompt(theme, "›")
+      : theme.bold(theme.fg("text", "›"));
 
-function emptyHint(width: number, theme: Theme, show: boolean): string {
-  if (!show || width < 48) return " ".repeat(width);
-  return " ".repeat(width - EMPTY_HINT.length - 2) + theme.fg("dim", EMPTY_HINT) + "  ";
-}
+  // paddingX=2 puts 2 leading spaces before text/cursor at col 2.
+  let prompted: string;
+  if (line.startsWith("  ")) {
+    prompted = `${prompt} ${line.slice(2)}`;
+  } else if (line.startsWith(" ")) {
+    prompted = `${prompt}${line.slice(1)}`;
+  } else {
+    prompted = `${prompt}${line}`;
+  }
 
-function addPrompt(line: string, theme: Theme, showPlaceholder: boolean): string {
-  const prompt = theme.bold(theme.fg("accent", "›"));
-  let prompted = line.startsWith(" ")
-    ? `${prompt}${line.slice(1)}`
-    : `${prompt}${line}`;
+  if (!options.showPlaceholder) return prompted;
 
-  if (!showPlaceholder) return prompted;
-
-  // Pi 1.3 uses cursor markers instead of a full ANSI reset around the empty cell.
-  // Remove only right padding, preserving both the hardware and fake cursor markers.
+  // Preserve Pi's hardware and fake cursor markers at col 2 while rendering dim placeholder
+  // directly starting at col 2 (no extra space before 'A').
   const prefix = prompted.trimEnd();
+  const fakeCursorBlank = "\x1b_pi:fc\x07 \x1b_pi:/fc\x07";
+  if (prefix.includes(fakeCursorBlank)) {
+    const withFirst = prefix.replace(fakeCursorBlank, `\x1b_pi:fc\x07${theme.fg("dim", PLACEHOLDER[0]!)}\x1b_pi:/fc\x07`);
+    return fitToWidth(`${withFirst}${theme.fg("dim", PLACEHOLDER.slice(1))}`, options.width, { ellipsis: "…" });
+  }
   const gap = " ".repeat(Math.max(0, 2 - visibleWidth(prefix)));
-  return `${prefix}${gap}${theme.fg("dim", PLACEHOLDER)}`;
+  return fitToWidth(`${prefix}${gap}${theme.fg("dim", PLACEHOLDER)}`, options.width, { ellipsis: "…" });
 }

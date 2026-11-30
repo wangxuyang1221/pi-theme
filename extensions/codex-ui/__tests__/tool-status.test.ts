@@ -7,8 +7,7 @@ import { registerCodexTools } from "../src/tools.js";
 
 type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 
-const glyph = (name: string) => ({ bash: "$", read: "@", edit: "~", write: "~" })[name]!;
-const colors = { muted: 245, dim: 240, warning: 220, success: 82, error: 196, text: 252, toolOutput: 244, accent: 81 };
+const colors = { muted: 245, dim: 240, warning: 220, success: 82, error: 196, text: 252, toolOutput: 244, toolTitle: 255, accent: 81, thinkingHigh: 176 };
 function theme(offset = 0): Theme {
   return {
     fg: (name: string, text: string) => `\x1b[38;5;${(colors[name as keyof typeof colors] ?? 250) + offset}m${text}\x1b[39m`,
@@ -16,6 +15,7 @@ function theme(offset = 0): Theme {
     underline: (text: string) => `\x1b[4m${text}\x1b[24m`,
     getBgAnsi: () => "",
     getFgAnsi: () => "",
+    getColorMode: () => "256color",
   } as unknown as Theme;
 }
 function tools() {
@@ -63,8 +63,8 @@ function row(tool: ToolDefinition, id = tool.name, initialTheme = theme()) {
 
 afterEach(() => vi.useRealTimers());
 
-test("uses one body color per tool without recoloring metadata or unrelated theme roles", () => {
-  const roles = { bash: ["toolOutput", "text"], read: ["toolOutput", "text"] } as const;
+test("uses Codex v0.172.0 body roles per tool without recoloring metadata or unrelated theme roles", () => {
+  const roles = { bash: ["dim", "text"], read: ["toolOutput", "text"] } as const;
   for (const tool of tools().registered.filter(tool => ["bash", "read"].includes(tool.name))) {
     const [bodyRole, otherRole] = roles[tool.name as keyof typeof roles];
     const item = row(tool);
@@ -76,11 +76,19 @@ test("uses one body color per tool without recoloring metadata or unrelated them
         item.ctx.expanded = expanded;
         const lines = item.paint();
         const body = lines.slice(1).filter(line => /^(?:\s*[│⎿└]?\s*)(?:\d+\s+)?(?:hello|second|third|fourth|fifth|sixth)/u.test(stripTerminalSequences(line)));
-        if (tool.name === "read" && !expanded) expect(lines).toHaveLength(1);
-        else expect(body.length).toBeGreaterThan(0);
-        expect(body.every(line => line.includes(palette.fg(bodyRole, "").split("m")[0] + "m"))).toBe(true);
-        expect(body.join("\n")).not.toContain(palette.fg(otherRole, "").split("m")[0] + "m");
-        if (tool.name === "read") expect(lines[0]).toContain(palette.fg("dim", "src/") + palette.fg("accent", "目标.ts"));
+        if (tool.name === "read" && !expanded) {
+          expect(lines).toHaveLength(2);
+          expect(stripTerminalSequences(lines[0]!)).toBe("• Explored");
+          expect(stripTerminalSequences(lines[1]!)).toBe("  └ Read src/目标.ts");
+        } else {
+          expect(body.length).toBeGreaterThan(0);
+          expect(body.every(line => line.includes(palette.fg(bodyRole, "").split("m")[0] + "m"))).toBe(true);
+          expect(body.join("\n")).not.toContain(palette.fg(otherRole, "").split("m")[0] + "m");
+        }
+        if (tool.name === "read") {
+          expect(lines[1]).toContain(palette.fg("accent", "Read"));
+          expect(lines[1]).toContain(palette.fg("text", "src/目标.ts"));
+        }
       }
     }
   }
@@ -91,22 +99,29 @@ test("recognizes native abort diagnostics without treating arbitrary error prose
   for (const tool of tools().registered) {
     const item = row(tool);
     item.ctx.executionStarted = true;
+    const isMutation = tool.name === "edit" || tool.name === "write";
     const interrupted = tool.name === "bash" ? "partial output\n\nCommand aborted" : "Operation aborted";
     const output = item.result(interrupted, true);
-    expect(output[0]).toContain(palette.fg("warning", glyph(tool.name)));
+    expect(output[0]).toContain(palette.fg("warning", isMutation ? "✘" : "•").split("m")[0] + "m");
     item.ctx.expanded = true;
     const expanded = item.paint().map(line => stripTerminalSequences(line)).join("\n");
     if (tool.name === "bash") {
-      expect(expanded).toBe("$ Bash(printf hello) · interrupted\n  └ partial output");
+      expect(expanded).toBe("• Interrupted printf hello\n  └ partial output");
       const timedOut = item.result("partial output\n\nCommand timed out after 0.1 seconds", true);
-      expect(timedOut[0]).toContain(palette.fg("warning", "$"));
-      expect(timedOut[0]).toContain(palette.fg("dim", " · ") + palette.fg("warning", "timed out"));
+      expect(timedOut[0]).toContain(palette.fg("warning", "•"));
+      expect(stripTerminalSequences(timedOut[0]!)).toBe("• Timed out printf hello");
       expect(timedOut.map(line => stripTerminalSequences(line)).join("\n")).not.toContain("Command timed out");
     } else expect(expanded).toContain("Operation aborted");
     for (const ordinary of ["Operation aborted while parsing a log", "Command aborted\n\nCommand exited with code 1", "request timeout configuration is invalid"]) {
-      expect(item.result(ordinary, true)[0]).toContain(palette.fg("error", glyph(tool.name)));
+      const failedLine = item.result(ordinary, true)[0]!;
+      if (isMutation) {
+        expect(failedLine).toContain(palette.fg("thinkingHigh", "✘ Failed to apply patch"));
+      } else {
+        expect(failedLine).toContain(palette.fg("error", "•"));
+      }
     }
-    expect(item.result(interrupted, false)[0]).toContain(palette.fg("muted", glyph(tool.name)));
+    const okLine = item.result(interrupted, false)[0]!;
+    expect(okLine).toContain(palette.fg(tool.name === "bash" ? "success" : "dim", "•"));
   }
 });
 
@@ -128,9 +143,22 @@ test("keeps mixed group colors independent and reuses captured output across pai
     for (const palette of [theme(), theme(1)]) {
       items[0]!.setTheme(palette);
       const lines = items[0]!.paint();
-      const markers = lines.filter(line => stripTerminalSequences(line).trimStart().startsWith(glyph(name)));
-      expect(markers).toHaveLength(count);
-      for (let index = 0; index < count; index++) expect(markers[index]).toContain(palette.fg(index === 1 ? "error" : index === 2 ? "warning" : "muted", glyph(name)));
+      if (name === "bash") {
+        const markers = lines.filter(line => stripTerminalSequences(line).trimStart().startsWith("• "));
+        expect(markers).toHaveLength(count);
+        for (let index = 0; index < count; index++) {
+          const expectedColor = index === 1 ? "text" : index === 2 ? "warning" : "success";
+          expect(markers[index]).toContain(palette.fg(expectedColor, "•"));
+        }
+      } else {
+        expect(stripTerminalSequences(lines[0]!)).toBe("• Explored");
+        if (count > 1) {
+          expect(lines.some(line => line.includes(palette.fg("error", "Permission denied")))).toBe(true);
+        }
+        if (count > 2) {
+          expect(lines.some(line => line.includes(palette.fg("warning", "Operation aborted")))).toBe(true);
+        }
+      }
       const baseline = reads.mock.calls.length;
       for (let paint = 0; paint < 10; paint++) expect(items[0]!.paint()).toEqual(lines);
       expect(reads.mock.calls.length).toBe(baseline);
@@ -148,7 +176,7 @@ test("does not reread a Bash failure to recolor an unchanged row", () => {
   const baseline = read.mock.calls.length;
   for (const palette of [theme(), theme(1)]) {
     item.setTheme(palette);
-    for (let paint = 0; paint < 10; paint++) expect(item.paint()[0]).toContain(palette.fg("warning", "$"));
+    for (let paint = 0; paint < 10; paint++) expect(item.paint()[0]).toContain(palette.fg("warning", "•"));
   }
   expect(read.mock.calls.length).toBe(baseline);
 });
@@ -166,14 +194,15 @@ test("preserves native abort and Bash timeout diagnostics through serialization"
       const error = await tool.execute("abort", args, controller.signal, undefined, context).catch(error => error);
       expect(error).toBeInstanceOf(Error);
       const content = JSON.parse(JSON.stringify([{ type: "text", text: error.message }]));
-      expect(row(tool).resultContent(content, true)[0], `${tool.name}: ${error.message}`).toContain(theme().fg("warning", glyph(tool.name)));
+      const line = row(tool).resultContent(content, true)[0]!;
+      expect(line, `${tool.name}: ${error.message}`).toContain(theme().fg("warning", "").split("m")[0] + "m");
     }
     const bash = h.registered.find(tool => tool.name === "bash")!;
     const error = await bash.execute("timeout", { command: "printf 'partial output\\n'; sleep 2", timeout: 0.05 }, undefined, undefined, context).catch(error => error);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toContain("partial output");
     expect(error.message).toContain("Command timed out after 0.05 seconds");
-    expect(row(bash).result(error.message, true)[0]).toContain(theme().fg("warning", "$"));
+    expect(row(bash).result(error.message, true)[0]).toContain(theme().fg("warning", "•"));
     h.emit("session_shutdown", {});
   } finally { await rm(cwd, { recursive: true, force: true }); }
 });
@@ -183,19 +212,22 @@ test("uses static accent markers from argument generation through execution with
   const palette = theme();
   for (const tool of tools().registered) {
     const item = row(tool);
+    const isMutation = tool.name === "edit" || tool.name === "write";
     for (const argsComplete of [false, true]) {
       item.ctx.argsComplete = argsComplete;
       const pending = item.paint();
       if (tool.name === "bash") expect(pending).toEqual([]);
-      else expect(pending[0]).toContain(palette.fg("accent", glyph(tool.name)) + " ");
+      else expect(pending[0]).toContain(palette.fg("accent", "•") + " ");
       vi.advanceTimersByTime(30_000);
       expect(item.paint()).toEqual(pending);
     }
     item.ctx.executionStarted = true;
-    expect(item.paint()[0]).toContain(palette.fg("accent", glyph(tool.name)) + " ");
-    expect(item.result("hello")[0]).toContain(palette.fg("muted", glyph(tool.name)) + " ");
-    expect(item.result("Permission denied", true)[0]).toContain(palette.fg("error", glyph(tool.name)) + " ");
-    expect(visibleWidth(glyph(tool.name))).toBe(1);
+    expect(item.paint()[0]).toContain(palette.fg("accent", "•") + " ");
+    expect(item.result("hello")[0]).toContain(palette.fg(tool.name === "bash" ? "success" : "dim", "•"));
+    const failedLine = item.result("Permission denied", true)[0]!;
+    if (isMutation) expect(failedLine).toContain(palette.fg("thinkingHigh", "✘ Failed to apply patch"));
+    else expect(failedLine).toContain(palette.fg(tool.name === "bash" ? "text" : "error", "•"));
+    expect(visibleWidth("•")).toBe(1);
     vi.advanceTimersByTime(30_000);
     expect(item.ctx.invalidate).not.toHaveBeenCalled();
   }

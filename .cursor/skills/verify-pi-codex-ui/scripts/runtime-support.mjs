@@ -62,7 +62,6 @@ export async function stopRecordedPtyOwners(pids) {
 
 const fixedProof = [
   { cases: ["codex-ui", "codex-ui-fullscreen"], pattern: /^codemode-(?:production-(?:regular|fullscreen)(?:-custom-keys)?\.(?:json|ansi)|(?:owners|process)-(?:regular|fullscreen)(?:-custom-keys)?\.json|side-effects-(?:regular|fullscreen)(?:-custom-keys)?-(?:initial|resumed)\.json)$/ },
-  { cases: ["thinking"], pattern: /^thinking-production-failed\.ansi$/ },
   { cases: ["tool-status"], pattern: /^tool-status-(smoke-[\w-]+\.json|last\.ansi)$/ },
 ];
 

@@ -39,8 +39,8 @@ test("real Write CRLF diffs retain source, line numbers and signs after terminal
         row.setExpanded(expanded);
         const lines = row.render(40);
         const painted = lines.map(paintRow).join("\n");
-        assert.match(painted, /1 - old/u);
-        assert.match(painted, /1 \+ new/u);
+        assert.match(painted, /1 -old/u);
+        assert.match(painted, /1 \+new/u);
         assert(lines.every(line => visibleWidth(line) <= 40));
       }
       assert.equal(writeChange(result).patch, patch);

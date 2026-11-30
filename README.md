@@ -50,12 +50,12 @@ pnpm run build
 
 ### Codex UI
 
-`codex-ui` 使用 Pi 品牌，提供实色背景输入框和紧凑的工具显示。状态栏显示模型、思考等级、工作目录、Git 分支及剩余上下文比例。
+`codex-ui` 对齐 Codex CLI v0.172.0 的终端视觉层级并保留 Pi 品牌：无边框双行 `>_ pi (vX)` 头部、带 `› ` 双列提示符的实色背景输入框（`!` Shell 模式切换为亮红提示符与 `Shell mode` 标识，`max` 思考等级显示金色提示符），以及 2 空格缩进、柔化 Catppuccin 配色底栏（展示模型、思考等级、工作目录、裸 Git 分支名及 `Context N% left` 剩余上下文比例）。
 
-- 思考文本在原生消息位置以独立 `Thinking` 引用标题显示，正文按段落/块分别带柔和左竖线引用排版并降低对比度，同时保持流式顶层块与代码高亮缓存复用。`Ctrl+T` 与启用鼠标的 fullscreen 点击沿用 Pi 的隐藏切换。
-- 连续 Read 按文件分组，折叠时每个文件只占一行，展开后显示带行号的内容。Bash 显示命令及输出的开头和结尾各两行，失败、超时或中断状态写在标题上，可原位展开已捕获内容；输出截断时会在正文下方提示完整输出路径或保存失败原因。
-- Edit 和 Write 显示变更 diff。工具标题用颜色区分执行中、成功、失败及可识别的取消或超时。
-- 运行期间，输入框上方显示 Working 动画和计时，状态栏显示估算接收速率。统计口径见 [Working 与速率说明](docs/codex-working-rate.md)。
+- 思考文本在原生消息位置以 `• ` 开头、原生淡灰斜体 Markdown 显示（不包裹引用竖线，保留正常绿色 Markdown 引用样式）。`Ctrl+T` 折叠后不占额外行（零行隐藏），在启用鼠标的 fullscreen 模式下仍支持点击单块折叠。
+- 连续 Read 归并显示在 `• Exploring / Explored` 下，折叠时合并为紧凑的 `  └ Read a.ts, b.ts` 文件列表，展开后显示带行号的内容；`grep`/`find`/`ls` 同样按 `• Explored` + `Search`/`List` 渲染。Bash 按 `• Running / Ran / Exited (status N)` 配合语法高亮命令渲染，折叠时显示末尾三行暗色输出与 `… +N earlier lines`（无输出显示 `(no output)`），展开后展示完整换行命令（`  │ `）与全部已捕获输出，输出截断时在正文下方提示完整输出路径或保存失败原因；PowerShell 按 `• Running / Ran / Failed` 与尾三行折叠/完整展开输出渲染。
+- Edit 和 Write 显示 `• Edited / Added <path> (+A -R)` 标题与贴合符号列、满宽背景的自动换行 diff（折叠预览 3 个显示行），补丁失败显示粗体洋红 `✘ Failed to apply patch`。
+- 运行期间，输入框上方 0 列对齐显示呼吸闪烁圆点与逐字扫光 `• Working (0s • esc to interrupt)`，状态栏右侧保留 12 列估算接收速率槽位。统计口径见 [Working 与速率说明](docs/codex-working-rate.md)。
 - codemode 显示嵌套调用树。`/inspect` 可切换 Calls、Script 和 Output，分别检查子调用与父脚本输出。重启后只能恢复宿主保存的信息，缺失详情会明确标注。
 
 普通回复与用户消息均沿用原生 Markdown 顶层块排版（不添加外层列表缩进）。显示转换不修改会话原文或模型上下文。`/copy` 复制回复正文；终端选择复制保留显示出的原生排版与换行。

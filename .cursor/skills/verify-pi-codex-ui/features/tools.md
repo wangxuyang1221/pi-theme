@@ -5,15 +5,15 @@
 ## Sub-features
 
 - `ui-tool-rendering`：工具使用各自的预览与展开规则，命令清单和补全提供 `/inspect`。
-- `ui-read-group`：连续 Read 分组显示，折叠时以文件标题代替文件内容，展开显示带行号的内容。分组和折叠细则见 [grouped-read.test.ts](../../../../extensions/codex-ui/__tests__/grouped-read.test.ts)。
+- `ui-read-group` 读取时显示 `• Exploring`，结束后显示 `• Explored`。成功的普通读取在 `└ Read` 后列出文件，展开后按文件显示带行号的内容。
 - `ui-read-image-warning`：模型不支持图片时，Read 在折叠与展开状态都显示 `[<model> does not support images; it saw a placeholder instead]`。
-- `ui-bash-preview`：Bash 折叠时显示命令、输出开头和结尾各两行。Pi 截断输出时保留真实尾行；超长单行后只有空行时，捕获内容仍保留该长行末段。
+- `ui-bash-preview` 折叠的 Bash 保留最后三行输出，下方显示 `… +N earlier lines` 和当前展开键。超过列宽的单行在右端省略，展开后能读到捕获行尾。执行结束且无输出时显示 `(no output)`。
 - `ui-expand`：默认 Ctrl+O 展开已捕获内容；Read 展开最多 40 行，Bash 展开后显示已捕获的中间行。两个状态都在正文下方仅显示一次 `Truncated capture ·`，后接完整输出路径或 `Could not save the full output: <reason>`。宿主原始 `[Showing ...]` 尾注不出现在正文中。展开 codemode 时，预算内的 Bash 子调用也应保留真实尾行和单条提示。
 - `ui-write-added`：新建 Write 显示 Added。
 - `ui-write-edited`：覆盖 Write 显示 Edited。
 - `ui-diff`：diff 展示行号与限制。Edit/Write 的语法高亮使用 Pi 的 `text` 主题色绘制无语法分类的字元。主题代理的 `text` 色变化时需要重新生成缓存。
-- `ui-error`：Bash 标题反映命令退出状态。若截断日志保存失败，退出码为 0 时标题保持成功；非零退出时标题保留退出码（如 `· exit 7`），两种情况都在正文下方显示保存失败原因。正文使用主题 `toolOutput` 颜色；Edit/Write 失败标题为 `Edit failed`/`Write failed`，正文为首行错误。
-- `ui-interrupted`：可靠中断用警告色中断状态：Bash 标题后缀为 `· interrupted` 或 `· timed out`；Edit/Write 显示警告色标记和 `Operation aborted`。
+- `ui-error` 成功 Bash 显示 `• Ran`，已知非零退出码显示 `• Exited (status N)`。输出使用暗色。截断日志保存失败时，卡片另列原因并保留真实退出状态。普通 Edit/Write 失败时显示 `✘ Failed to apply patch` 和错误详情。
+- `ui-interrupted` Bash 取消和超时的标题分别以 `• Interrupted` 和 `• Timed out` 开头。Edit/Write 取消保留警告色的操作标题及 `Operation aborted` 详情。
 
 ## How to get to it (user POV)
 
@@ -21,7 +21,7 @@
 
 ## Driving it with Pi PTY and host fixtures
 
-Preconditions:
+运行前确认以下条件。
 
 - 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。
 - 普通 TUI 与 fullscreen 是不同入口。renderer 固定帧不能替代真实工具执行的文件副作用核验。
@@ -44,7 +44,7 @@ pnpm test extensions/codex-ui/__tests__/write-execution.test.ts extensions/codex
 
 固定工具播放用于显示，不证明 write 实际落盘。超过 diff 限制应显示 Diff unavailable；不能伪造行数。
 
-Read 折叠时不显示文件内容；Bash 折叠时保留输出开头和结尾的少量行，中间以 `… +N lines` 省略，短输出完整显示，具体行数规则见 [bash-group-layout.test.ts](../../../../extensions/codex-ui/__tests__/bash-group-layout.test.ts)；纯新增 diff 使用绿色 `│` 竖线而不是整行底色；diff 折叠最多 12 行。CLI 会保存长命令、diff 与展开画面，部分行号、折叠边界及命令省略仍需审查这些画面；脚本退出码不能代替逐项显示判定。Bash 取消等待本次 `tool_execution_update.partialResult` 中的输出标记，命令参数或标题中的同名文字不算开始输出。
+在 48 列终端写入含超长行的文件，确认 diff 的行号后紧接 `+` 与新增正文，背景覆盖新增区域。折叠保留前三个显示行，再提示 `… +N lines (ctrl+o to expand)`。展开后比对行尾与实际多出的显示行数，分别验证单行文件和含两条超长行的四行文件。文件增删统计按源文件行数计算。
 
 工具卡片的静态状态标记与 Working 动画属于不同区域。held 工具期间分别核对卡片文案/颜色稳定和 Working 持续推进；整张屏幕不变不是工具状态的通过条件。
 

@@ -1,6 +1,6 @@
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 import assert from "node:assert/strict";
-import { test, vi } from "vitest";
+import { afterEach, beforeEach, test, vi } from "vitest";
 import { getSelectListTheme, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
@@ -42,7 +42,7 @@ test("composer keeps its body and menu separate during native command completion
   const frame = editor.render(40).map(stripTerminalSequences);
   assert.equal(frame[0], " ".repeat(40));
   assert.equal(frame[2], " ".repeat(40));
-  assert.ok(frame[1].includes("›/co"));
+  assert.ok(frame[1].includes("› /co"));
   assert.deepEqual(frame.slice(3).map(line => line.trim()), ["→ copy", "compact"]);
   editor.setText("/copy"); editor.handleInput("\r");
   assert.deepEqual(submit.mock.calls, [["/copy"]]);
@@ -72,10 +72,20 @@ function createTheme(colorMode: "truecolor" | "256color" = "256color"): Theme {
 }
 
 const theme = createTheme();
+const originalNoColor = process.env.NO_COLOR;
 
-test("header uses Pi branding and live session facts without fabricated badges", () => {
+beforeEach(() => {
+  delete process.env.NO_COLOR;
+});
+
+afterEach(() => {
+  if (originalNoColor === undefined) delete process.env.NO_COLOR;
+  else process.env.NO_COLOR = originalNoColor;
+});
+
+test("header uses borderless 2-line Codex v0.172.0 layout with Pi branding", () => {
   const header = new CodexHeader({
-    version: "0.84.3",
+    version: "1.7.0",
     cwd: "/Users/pi/Code/app",
     home: "/Users/pi",
     getModelId: () => "gpt-test",
@@ -87,42 +97,36 @@ test("header uses Pi branding and live session facts without fabricated badges",
   const plain = lines.map(stripTerminalSequences);
 
   assert.deepEqual(plain, [
-    "╭────────────────────────────────────────────────╮",
-    "│ pi v0.84.3 · Codex profile                     │",
-    "│                                                │",
-    "│ model:     gpt-test high      /model to change │",
-    "│ directory: ~/Code/app                          │",
-    "╰────────────────────────────────────────────────╯",
-    "",
+    "  >_ pi (v1.7.0)",
+    "     ~/Code/app",
   ]);
-  assert.ok(lines[3]!.includes(theme.bold("gpt-test")));
-  assert.ok(lines[3]!.includes(theme.fg("dim", "model:     ")));
-  assert.ok(!plain.join("\n").includes("fast"));
-  assert.ok(!plain.join("\n").includes("weekly"));
+  assert.ok(lines[0]!.includes(theme.fg("accent", ">_ ")));
+  assert.ok(lines[0]!.includes(theme.bold(theme.fg("text", "pi"))));
+  assert.ok(lines[0]!.includes(theme.fg("dim", " (v1.7.0)")));
+  assert.ok(lines[1]!.includes(theme.fg("dim", "~/Code/app")));
   assert.ok(lines.every((line) => visibleWidth(line) <= 56));
 });
 
 test("header elides the middle of a long directory and keeps its most specific tail", () => {
   const header = (cwd: string) => new CodexHeader({
-    version: "0.84.3", cwd, home: "/Users/pi",
+    version: "1.7.0", cwd, home: "/Users/pi",
     getModelId: () => "gpt-test", getThinkingLevel: () => "high", getTheme: () => theme,
   });
   const long = header("/Users/pi/Code/t3code/pi-ext/.tmp/wt-codex-ui-polish/prototypes/workspace");
-  const directory = (width: number) => stripTerminalSequences(long.render(width)[4]!);
-  assert.equal(directory(120), "│ directory: ~/Code/t3code/pi-ext/.tmp/wt-codex-ui-polish/prototypes/workspace │");
-  assert.equal(directory(64), "│ directory: ~/…/.tmp/wt-codex-ui-polish/prototypes/workspace │");
-  assert.equal(directory(40), `│ ${"directory: ~/…/prototypes/workspace".padEnd(36)} │`);
-  assert.equal(stripTerminalSequences(long.render(40)[3]!), `│ ${"model:     gpt-test high".padEnd(36)} │`);
+  const directory = (width: number) => stripTerminalSequences(long.render(width)[1]!);
+  assert.equal(directory(120), "     ~/Code/t3code/pi-ext/.tmp/wt-codex-ui-polish/prototypes/workspace");
+  assert.equal(directory(64), "     ~/…/pi-ext/.tmp/wt-codex-ui-polish/prototypes/workspace");
+  assert.equal(directory(40), "     ~/…/prototypes/workspace");
   for (let width = 12; width <= 120; width++) {
     const lines = long.render(width);
     assert.ok(lines.every(line => visibleWidth(line) <= width), `width ${width}`);
-    if (width >= 28) assert.match(stripTerminalSequences(lines[4]!), /directory: ~\/(?:…\/)?(?:.+\/)?workspace +│$/u, `width ${width}`);
+    if (width >= 20) assert.match(stripTerminalSequences(lines[1]!), /^ {5}(?:~\/)?(?:…\/)?(?:.+\/)?workspace$/u, `width ${width}`);
   }
 });
 
 test("header path elision keeps the end of a single long segment by display width", () => {
   const header = (cwd: string) => new CodexHeader({
-    version: "0.84.3", cwd, home: "/Users/pi",
+    version: "1.7.0", cwd, home: "/Users/pi",
     getModelId: () => "gpt-test", getThinkingLevel: () => "high", getTheme: () => theme,
   });
   const cjk = header(`/Users/pi/项目/${"很长的目录名字".repeat(6)}尾`);
@@ -131,13 +135,14 @@ test("header path elision keeps the end of a single long segment by display widt
     for (const lines of [cjk.render(width), emoji.render(width)]) {
       assert.ok(lines.every(line => visibleWidth(line) <= width), `width ${width}`);
     }
-    if (width >= 28) assert.match(stripTerminalSequences(cjk.render(width)[4]!), /尾 +│$/u, `width ${width}`);
-    assert.doesNotMatch(emoji.render(width)[4]!, /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u, `width ${width}`);
+    if (width >= 20) assert.match(stripTerminalSequences(cjk.render(width)[1]!), /尾$/u, `width ${width}`);
+    assert.doesNotMatch(emoji.render(width)[1]!, /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u, `width ${width}`);
   }
-  assert.equal(stripTerminalSequences(cjk.render(60)[4]!), `│ directory: …${"很长的目录名字".repeat(3).slice(-22)}尾 │`);
+  assert.ok(stripTerminalSequences(cjk.render(60)[1]!).startsWith("     …"));
+  assert.ok(stripTerminalSequences(cjk.render(60)[1]!).endsWith("尾"));
 });
 
-test("footer renders the accepted stable status flow and ignores transient statuses", () => {
+test("footer renders the Codex v0.172.0 status flow with 2-space indent and bare branch", () => {
   const footer = new CodexFooter({
     cwd: "/Users/pi/Code/app",
     home: "/Users/pi",
@@ -153,11 +158,11 @@ test("footer renders the accepted stable status flow and ignores transient statu
   });
 
   const rendered = footer.render(160)[0] ?? "";
-  const plain = stripTerminalSequences(rendered).trim();
+  const plain = stripTerminalSequences(rendered);
 
   assert.equal(
     plain,
-    "gpt-test medium · ~/Code/app · git:main · Context 72% left",
+    "  gpt-test medium · ~/Code/app · main · Context 72% left",
   );
   assert.ok(!plain.includes("MCP"));
   assert.ok(!plain.includes("Other status"));
@@ -210,7 +215,7 @@ test("footer degrades location before stable session facts on narrow terminals",
   });
 
   const expected = new Map([
-    [100, "gpt-5.6-sol max · ~/Code/t3code/pi-ext · git:main · Context 81% left"],
+    [100, "gpt-5.6-sol max · ~/Code/t3code/pi-ext · main · Context 81% left"],
     [65, "gpt-5.6-sol max · pi-ext · main · Context 81% left"],
     [45, "gpt-5.6-sol max · main · Context 81% left"],
   ]);
@@ -226,8 +231,8 @@ test("footer skips equal-width variants before dropping a short project branch",
     const footer = new CodexFooter({ cwd, getModelId: () => "gpt", getThinkingLevel: () => "off",
       getContextUsage: () => undefined, getBranch: () => "feature/a-very-long-branch-name",
       getExtensionStatuses: () => new Map(), getTheme: () => theme });
-    assert.equal(stripTerminalSequences(footer.render(34)[0]!).trim(), "gpt off · feature/a-very-long-b…");
-    for (const width of [0, 1, 2, 8, 16, 34, 80]) assert(footer.render(width).every(line => visibleWidth(line) <= width));
+    assert.equal(stripTerminalSequences(footer.render(36)[0]!).trim(), "gpt off · feature/a-very-long-b…");
+    for (const width of [0, 1, 2, 8, 16, 36, 80]) assert(footer.render(width).every(line => visibleWidth(line) <= width));
   }
 });
 
@@ -296,24 +301,22 @@ test("footer caches only allowlisted statuses and painted output", () => {
   );
 });
 
-test("empty composer shows a dim command hint on its bottom padding row only when wide and idle", async () => {
+test("empty composer keeps a clean bottom padding row without legacy command hints", async () => {
   const editor = new CodexEditor(
     { terminal: { rows: 40, columns: 80 }, requestRender() {} } as unknown as TUI,
     { borderColor: text => text, selectList: getSelectListTheme() }, new TestKeybindingsManager(), () => theme,
   );
-  const hinted = (width: number) => `${" ".repeat(width - 16)}/ for commands  `;
-  for (const width of [48, 80]) {
+  for (const width of [47, 48, 80]) {
     const lines = editor.render(width);
-    assert.equal(stripTerminalSequences(lines.at(-1)!), hinted(width));
-    assert.ok(lines.at(-1)!.includes(theme.fg("dim", "/ for commands")));
+    assert.equal(stripTerminalSequences(lines.at(-1)!), " ".repeat(width));
+    assert.ok(!stripTerminalSequences(lines.at(-1)!).includes("/ for commands"));
     assert.equal(visibleWidth(lines.at(-1)!), width);
   }
-  assert.equal(stripTerminalSequences(editor.render(47).at(-1)!), " ".repeat(47));
   editor.setText("ship it");
   assert.equal(stripTerminalSequences(editor.render(80).at(-1)!), " ".repeat(80));
 });
 
-test("editor paints a flat composer while preserving the cursor marker", () => {
+test("editor paints a flat composer with 2-col prompt gutter while preserving cursor marker", () => {
   const editorTheme = {
     borderColor: (text: string) => `\x1b[38;5;240m${text}\x1b[39m`,
     selectList: {},
@@ -337,15 +340,18 @@ test("editor paints a flat composer while preserving the cursor marker", () => {
   assert.ok(emptyLines.every((line) => visibleWidth(line) === 40));
   assert.equal(emptyPlain[0], " ".repeat(40));
   assert.equal(emptyPlain.at(-1), " ".repeat(40));
-  assert.ok(emptyPlain[1]?.includes("›"));
-  assert.ok(emptyPlain[1]?.includes("Ask Pi to do anything"));
+  assert.ok(emptyPlain[1]?.startsWith("› Ask Pi to do anything"));
   assert.ok(emptyLines[1]?.includes(CURSOR_MARKER));
   assert.ok(emptyLines.every((line) => line.endsWith("\x1b[49m")));
 
   editor.setText("ship it");
   const filled = editor.render(40).map(stripTerminalSequences).join("\n");
-  assert.ok(filled.includes("›ship it"));
+  assert.ok(filled.includes("› ship it"));
   assert.ok(!filled.includes("Ask Pi to do anything"));
+
+  // Host setPaddingX(1) clamp keeps Codex LIVE_PREFIX_COLS = 2 intact.
+  editor.setPaddingX(1);
+  assert.ok(editor.render(40).map(stripTerminalSequences).join("\n").includes("› ship it"));
 });
 
 function foregroundAt(line: string, text: string): string {
@@ -404,11 +410,9 @@ test("composer uses the supplied host bindings and restores the module manager a
   assert.equal(getKeybindings(), previous);
 });
 
-test("header caches rendered output per width, theme, model and thinking level until invalidated", () => {
-  let model = "gpt-test";
-  let thinking = "high";
+test("header caches rendered output per width and theme until invalidated", () => {
   let fgCalls = 0;
-  const countingTheme = {
+  let currentTheme = {
     ...theme,
     fg(name: string, text: string) {
       fgCalls++;
@@ -419,15 +423,21 @@ test("header caches rendered output per width, theme, model and thinking level u
     version: "1.7.0",
     cwd: "/Users/pi/Code/app",
     home: "/Users/pi",
-    getModelId: () => model,
-    getThinkingLevel: () => thinking,
-    getTheme: () => countingTheme,
+    getModelId: () => "gpt-test",
+    getThinkingLevel: () => "high",
+    getTheme: () => currentTheme,
   });
   const first = header.render(80);
   const afterFirst = fgCalls;
   assert.equal(header.render(80), first);
   assert.equal(fgCalls, afterFirst);
-  model = "gpt-next";
+  currentTheme = {
+    ...theme,
+    fg(name: string, text: string) {
+      fgCalls++;
+      return theme.fg(name as never, text);
+    },
+  } as Theme;
   const second = header.render(80);
   assert.notEqual(second, first);
   assert.ok(fgCalls > afterFirst);
@@ -539,7 +549,7 @@ test("composer keeps empty-draft placeholder accurate after rebound slash comple
   assert.equal(reboundEditor.getText(), "");
   const emptyFrame = reboundEditor.render(80).map(stripTerminalSequences);
   assert.ok(emptyFrame.join("\n").includes("Ask Pi to do anything"));
-  assert.ok(emptyFrame.at(-1)!.includes("/ for commands"));
+  assert.equal(emptyFrame.at(-1), " ".repeat(80));
 
   // Capability fallback when a host lacks isEditorEmpty().
   Object.defineProperty(reboundEditor, "isEditorEmpty", { configurable: true, value: undefined });

@@ -188,7 +188,7 @@ try:
     wait(lambda: 'ACCEPTANCE-DONE: success' in view(), 'success after abort')
     os.write(fd, expand_key)
     settle()
-    assert '@ Read' in view(), view()
+    assert '• Explored' in view() and 'Read package.json' in view(), view()
     screens['full-expanded'] = view()
     os.write(fd, expand_key)
     settle()

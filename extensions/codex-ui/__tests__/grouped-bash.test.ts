@@ -49,15 +49,15 @@ test("Bash preview hints follow injected bindings and disappear on expansion", (
   const h = harness({ getKeybindings: () => ({ getKeys: () => keys }) });
   try {
     const a = h.row("a"); a.updateResult(result("body\nsecond\nthird\nfourth\nfifth\nsixth"));
-    assert.equal(plain(a).at(-3), "     … +2 lines (ctrl+shift+o to expand)");
-    assert.deepEqual(plain(a).slice(-2), ["     fifth", "     sixth"]);
+    assert.equal(plain(a).at(-1), "     … +3 earlier lines (ctrl+shift+o to expand)");
+    assert.deepEqual(plain(a).slice(-4, -1), ["   └ fourth", "     fifth", "     sixth"]);
     a.setExpanded(true);
     assert.doesNotMatch(plain(a).join("\n"), /to expand|collapse/u);
     assert(plain(a).includes("     fourth"));
     a.setExpanded(false); keys = ["ctrl+x", "ctrl+y"]; a.invalidate();
-    assert.equal(plain(a).at(-3), "     … +2 lines (ctrl+x/ctrl+y to expand)");
+    assert.equal(plain(a).at(-1), "     … +3 earlier lines (ctrl+x/ctrl+y to expand)");
     keys = []; a.invalidate();
-    assert.equal(plain(a).at(-3), "     … +2 lines");
+    assert.equal(plain(a).at(-1), "     … +3 earlier lines");
   } finally { h.dispose(); }
 });
 
@@ -75,9 +75,9 @@ test("consecutive Bash calls use one host row and preserve source order under ou
     for (const expanded of [false, true]) {
       rows.forEach(row => row.setExpanded(expanded));
       const text = plain(rows[0]!).join("\n");
-      assert(text.indexOf("Bash(printf a)") < text.indexOf("Bash(printf b)"));
-      assert(text.indexOf("Bash(printf b)") < text.indexOf("Bash(printf c)"));
-      for (const id of ["a", "b", "c"]) assert.equal(text.split(`Bash(printf ${id})`).length - 1, 1);
+      assert(text.indexOf("Ran printf a") < text.indexOf("Failed printf b"));
+      assert(text.indexOf("Failed printf b") < text.indexOf("Ran printf c"));
+      for (const id of ["a", "b", "c"]) assert.equal(text.split(`printf ${id}`).length - 1, 1);
       for (const output of ["AssertionError", "harmless text", "c succeeded"]) assert(text.includes(output));
     }
   } finally { h.dispose(); }
@@ -90,11 +90,11 @@ test("source text, thinking, other tools and assistant messages break groups", (
       h.declare([call("a"), separator, call("b")]);
       const a = h.row("a"); const b = h.row("b");
       a.updateResult(result("")); b.updateResult(result(""));
-      assert.match(plain(a).join("\n"), /Bash\(printf a\)/u);
+      assert.match(plain(a).join("\n"), /• Ran printf a/u);
       assert.doesNotMatch(plain(a).join("\n"), /printf b/u);
-      assert.match(plain(b).join("\n"), /Bash\(printf b\)/u);
+      assert.match(plain(b).join("\n"), /• Ran printf b/u);
       h.declare([call("c")]); const c = h.row("c"); c.markExecutionStarted();
-      assert.match(plain(c).join("\n"), /Bash\(printf c\)/u);
+      assert.match(plain(c).join("\n"), /• Running printf c/u);
     } finally { h.dispose(); }
   }
 });
@@ -106,8 +106,8 @@ test("repeated first IDs in separate Bash segments never reorder visible calls",
       const content = [call("a"), call("b"), separator, call("a"), call("c")];
       h.declare(content);
       const rows = ["a", "b", "a", "c"].map(id => { const row = h.row(id); row.updateResult(result(`output ${id}`)); return row; });
-      const order = () => rows.flatMap(row => plain(row)).join("\n").match(/Bash\(printf [abc]\)/gu);
-      const expected = ["Bash(printf a)", "Bash(printf b)", "Bash(printf a)", "Bash(printf c)"];
+      const order = () => rows.flatMap(row => plain(row)).join("\n").match(/• Ran printf [abc]/gu);
+      const expected = ["• Ran printf a", "• Ran printf b", "• Ran printf a", "• Ran printf c"];
       assert.deepEqual(order(), expected);
       h.emit("message_update", { message: message([...content, call("d")]) });
       const d = h.row("d"); d.updateResult(result("output d")); rows.push(d);
@@ -225,7 +225,7 @@ test("streaming membership and arguments refresh the first row without losing un
     const b = h.row("b", "bash", true); b.updateArgs({ command: "printf updated" });
     assert.deepEqual(plain(a), []);
     a.markExecutionStarted(); b.markExecutionStarted();
-    assert.equal(plain(a).join("\n").match(/\$ Bash\(/gu)?.length, 2);
+    assert.equal(plain(a).join("\n").match(/• Running /gu)?.length, 2);
     assert.match(plain(a).join("\n"), /printf updated/u);
     assert.equal(b.render(120).length, 0);
     const orphan = h.row("unknown"); orphan.markExecutionStarted();
@@ -238,7 +238,7 @@ test("all-success groups keep every command visible and show interior blank line
   try {
     h.declare([call("a"), call("b")]); const a = h.row("a"); const b = h.row("b");
     a.updateResult(result("first\n\nthird\n")); b.updateResult(result(""));
-    const expected = ["", " $ Bash(printf a)", "   └ first", "", "     third", "", " $ Bash(printf b)", "   └ (no output)"];
+    const expected = ["", " • Ran printf a", "   └ first", "", "     third", "", " • Ran printf b", "   └ (no output)"];
     const collapsed = plain(a);
     assert.deepEqual(collapsed, expected);
     [a, b].forEach(row => row.setExpanded(true));
@@ -248,7 +248,7 @@ test("all-success groups keep every command visible and show interior blank line
   } finally { h.dispose(); }
 });
 
-test("Bash aligns with real Read and Edited labels across outputPad settings", () => {
+test("Bash aligns with real Explored and Edited labels across outputPad settings", () => {
   const h = harness();
   try {
     const a = h.row("a"); a.updateResult(result(""));
@@ -256,9 +256,9 @@ test("Bash aligns with real Read and Edited labels across outputPad settings", (
     const editRow = h.row("reference-edit", "edit"); editRow.updateResult(result("fixture")); editRow.setArgsComplete();
     for (const [outputPad, expectedColumn] of [[1, 3], [0, 2]] as const) {
       for (const row of [a, readRow, editRow]) row.setOutputPad(outputPad);
-      const column = plain(a).find(line => line.includes("Bash"))!.indexOf("Bash");
+      const column = plain(a).find(line => line.includes("Ran"))!.indexOf("Ran");
       assert.equal(column, expectedColumn);
-      assert.equal(plain(readRow).find(line => line.includes("Read"))!.indexOf("Read"), column);
+      assert.equal(plain(readRow).find(line => line.includes("Explored"))!.indexOf("Explored"), column);
       assert.equal(plain(editRow).find(line => line.includes("Edited"))!.indexOf("Edited"), column);
     }
   } finally { h.dispose(); }
@@ -284,7 +284,7 @@ test("collapsed commands fit one line and expansion restores the full multiline 
     const row = h.row("a"); row.updateArgs({ command: "alpha\n  beta " + "long-command-".repeat(12) + " END-MARKER" }); row.updateResult(result("CAPTURE"));
     for (const width of [24, 48, 120, 300]) {
       row.setExpanded(false); const command = plain(row, width)[1]!;
-      if (width < 200) assert.match(command, /…\)$/u);
+      assert.match(command, /…$/u);
       assert(visibleWidth(command) <= width); assert.doesNotMatch(command, /CAPTURE/u);
       row.setExpanded(true);
       assert.match(plain(row, width).join("\n"), /END-MARKER/u);
@@ -299,17 +299,17 @@ test("collapsed command limits use available display columns including the ellip
   try {
     const row = h.row("a"); row.updateResult(result(""));
     for (const command of ["x".repeat(119), "x".repeat(290), "x".repeat(291), "中文👩‍💻é".repeat(40)]) {
-      row.updateArgs({ command }); const preview = plain(row, 300)[1]!.slice(8, -1);
-      assert(visibleWidth(preview) <= 290);
-      if (visibleWidth(command) <= 290) assert.equal(preview, command); else assert.match(preview, /…$/u);
+      row.updateArgs({ command }); const preview = plain(row, 300)[1]!.slice(7);
+      assert(visibleWidth(preview) <= 292);
+      if (visibleWidth(command) <= 292) assert.equal(preview, command); else assert.match(preview, /…$/u);
       for (const width of [1, 2, 4, 9, 10, 30, 71]) {
         assert.equal(row.render(width).length, 3);
         assert(row.render(width).every(line => visibleWidth(line) <= width));
       }
     }
-    row.updateArgs({ command: "alpha\nbeta" }); assert.match(plain(row, 300)[1]!, /alpha beta/u);
+    row.updateArgs({ command: "alpha\nbeta" }); assert.match(plain(row, 300)[1]!, /alpha …/u);
     const pending = h.row("pending"); pending.updateArgs({ command: "x".repeat(200) });
-    assert.deepEqual(plain(pending), []); pending.markExecutionStarted(); assert.match(plain(pending)[1]!, /…\)$/u);
+    assert.deepEqual(plain(pending), []); pending.markExecutionStarted(); assert.match(plain(pending)[1]!, /…$/u);
   } finally { h.dispose(); }
 });
 
@@ -325,7 +325,7 @@ test("running Bash creates no clock timers or time-driven output changes", () =>
     b.updateResult(result("changed"), true); plain(a); assert.equal(reads, beforeReads);
     assert.equal(vi.getTimerCount(), 0);
     a.updateResult(result("done")); b.updateResult(result("done")); assert.equal(vi.getTimerCount(), 0);
-    assert.match(plain(a).join("\n"), /Bash\(printf b\)/u);
+    assert.match(plain(a).join("\n"), /• Ran printf b/u);
   } finally { h.dispose(); }
 });
 
@@ -334,7 +334,7 @@ test("recovery uses compacted branch entries, creates no timers and rejects stal
   try {
     const aId = h.sessionManager.appendMessage(message([call("a"), call("b")]) as never); h.emit("session_start");
     const old = h.row("a", "bash", true); const b = h.row("b", "bash", true); old.updateResult(result("restored"));
-    assert.match(plain(old).join("\n"), /Bash\(printf a\)/u); assert.doesNotMatch(plain(old).join("\n"), /printf b|\d+\.\d+s/u);
+    assert.match(plain(old).join("\n"), /• Ran printf a/u); assert.doesNotMatch(plain(old).join("\n"), /printf b|\d+\.\d+s/u);
     assert.equal(vi.getTimerCount(), 0);
     h.sessionManager.branch(aId); h.sessionManager.appendCompaction("summary", aId, 100, undefined, true); h.emit("session_compact");
     const current = h.row("a", "bash", true); h.row("b"); current.setArgsComplete(); current.markExecutionStarted();
@@ -347,7 +347,7 @@ test("captured output, truncation warnings and custom key hints remain visible a
   const h = harness({ getKeybindings: () => ({ getKeys: () => ["ctrl+x"] }) });
   try {
     h.declare([call("a")]); const a = h.row("a", "bash", true); a.updateArgs({ command: "printf 中文👩‍💻é\nsecond" });
-    const output = "\x1b]52;c;bad\x07\x1b[31m中文👩‍💻é\x1b[0m\r\t\n" + "x".repeat(50 * 1024);
+    const output = "\x1b]52;c;bad\x07\x1b[31m中文👩‍💻é\x1b[0m\r\t\n" + "line-2\nline-3\nline-4\n" + "x".repeat(50 * 1024);
     a.updateResult({ ...result(output), details: { truncation: { truncated: true }, fullOutputPath: "/real/output.txt" } } as never);
     const lines = plain(a); assert.doesNotMatch(lines.join("\n"), /to expand|collapse/u);
     assert.match(lines.join("\n"), /Truncated capture.*\/real\/output.txt/u); assert(lines.join("").match(/x/gu)!.length >= 50 * 1024);
@@ -366,7 +366,7 @@ test("host errors preserve timeout and cancellation reasons without fabricating 
     b.updateResult(result("Command timed out after 2 seconds\noriginal detail\nextra detail", true)); c.updateResult(result("Command cancelled", true));
     for (const expanded of [false, true]) {
       [a, b, c].forEach(row => row.setExpanded(expanded)); const rendered = plain(a).join("\n");
-      assert.equal(rendered.match(/\$ Bash\(/gu)?.length, 3);
+      assert.equal(rendered.match(/• (?:Ran|Failed) printf /gu)?.length, 3);
       for (const output of ["this is successful output", "Command timed out", "Command cancelled"]) assert(rendered.includes(output));
       assert.doesNotMatch(rendered, /Exit code|\d+\.\d+s/u);
     }

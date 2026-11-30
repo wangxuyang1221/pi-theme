@@ -77,23 +77,26 @@ test("package publishes the complete codex-pi theme and compiled extension", asy
   for (const token of REQUIRED_COLORS) {
     assert.ok(Object.hasOwn(theme.colors, token), `Missing theme token: ${token}`);
   }
-  assert.equal(theme.colors.scrollbarTrack, "userBg");
+  assert.equal(theme.colors.scrollbarTrack, "surfaceTrack");
   assert.equal(theme.colors.scrollbarThumb, "dim");
   assert.equal(theme.colors.userMessageBg, "userBg");
-  assert.equal(theme.colors.selectedBg, "composerBg");
-  assert.equal(theme.colors.accent, "cyan");
-  assert.equal(theme.colors.mdCode, "cyan");
+  assert.equal(theme.colors.selectedBg, "selectionBg");
+  assert.equal(theme.colors.accent, "accentBlue");
+  assert.equal(theme.colors.mdCode, "accentBlue");
   assert.equal(theme.colors.thinkingText, "thinking");
-  assert.equal(theme.colors.mdQuote, "thinking");
+  assert.equal(theme.colors.mdQuote, "quoteGreen");
   assert.equal(theme.colors.mdQuoteBorder, "quoteBorder");
   assert.equal(theme.colors.mdHeading, "white");
-  assert.equal(theme.vars.foreground, "#d4d4d8");
-  assert.equal(theme.vars.thinking, "#787882");
-  assert.equal(theme.vars.quoteBorder, "#44444c");
-  assert.equal(theme.vars.cyan, "#7fd4e6");
-  assert.equal(theme.export.pageBg, "#292929");
-  assert.equal(theme.vars.toolSuccessBg, "#1c3024");
-  assert.equal(theme.vars.toolErrorBg, "#3a2023");
+  assert.equal(theme.colors.bashMode, 9);
+  assert.equal(theme.vars.foreground, "#e4e4e7");
+  assert.equal(theme.vars.thinking, "#7a7a84");
+  assert.equal(theme.vars.quoteBorder, "#4d7052");
+  assert.equal(theme.vars.accentBlue, "#63a8f8");
+  assert.equal(theme.vars.amber, "#c4a767");
+  assert.equal(theme.vars.gold, "#ffb242");
+  assert.equal(theme.export.pageBg, "#18181b");
+  assert.equal(theme.vars.toolSuccessBg, "#213a2b");
+  assert.equal(theme.vars.toolErrorBg, "#4a221d");
   assert.equal(theme.vars.syntaxText, "#cdd6f4");
   assert.deepEqual(
     [
@@ -129,5 +132,5 @@ test("package publishes the complete codex-pi theme and compiled extension", asy
   assert.notEqual(loaded.getFgAnsi("scrollbarTrack"), loaded.getFgAnsi("scrollbarThumb"));
   assert.notEqual(loaded.getFgAnsi("text"), loaded.getFgAnsi("toolOutput"));
   assert.notEqual(loaded.getFgAnsi("toolOutput"), loaded.getFgAnsi("thinkingText"));
-  assert.equal(loaded.getFgAnsi("thinkingText"), loaded.getFgAnsi("mdQuote"));
+  assert.notEqual(loaded.getFgAnsi("thinkingText"), loaded.getFgAnsi("mdQuote"));
 });

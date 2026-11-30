@@ -59,14 +59,14 @@ test.each(["unchanged", "replacement", "in-place"])("Read groups survive rebuild
     }));
     const plain = () => mode.chatContainer.render(100).map(stripTerminalSequences).join("\n");
     mode.rebuildChatFromMessages();
-    assert.match(plain(), /Read 2 files/u);
+    assert.match(plain(), /• Explored/u);
     for (let i = 0; i < 3; i++) {
       mode.toggleThinkingBlockVisibility();
-      assert.match(plain(), /Read 2 files/u);
+      assert.match(plain(), /• Explored/u);
       mode.rebuildChatFromMessages();
-      assert.match(plain(), /Read 2 files/u);
+      assert.match(plain(), /• Explored/u);
       for (const id of ["a", "b"]) assert(plain().includes(`content ${id}`));
-      mode.chatContainer.invalidate(); assert.match(plain(), /Read 2 files/u);
+      mode.chatContainer.invalidate(); assert.match(plain(), /• Explored/u);
     }
     for (const id of ["c", "d"]) writeFileSync(join(cwd, `${id}.ts`), `fresh content ${id}`);
     faux.setResponses([
@@ -99,26 +99,26 @@ test.each(["unchanged", "replacement", "in-place"])("Read groups survive rebuild
     assert.deepEqual(persisted, finalized);
     for (let i = 0; i < 3; i++) {
       mode.rebuildChatFromMessages();
-      assert.equal(plain().match(/Read 2 files/gu)?.length, 2);
+      assert.equal(plain().match(/• Explored/gu)?.length, 2);
       for (const id of ["c", "d"]) assert(plain().includes(expected(id)), plain());
       if (replaceFinal) assert.doesNotMatch(plain(), /fresh content/u);
     }
     await session.reload({ beforeSessionStart: async () => mode.rebuildChatFromMessages() });
-    assert.equal(plain().match(/Read 2 files/gu)?.length, 2);
+    assert.equal(plain().match(/• Explored/gu)?.length, 2);
     for (const id of ["a", "b"]) assert(plain().includes(`content ${id}`));
     const leaf = sessionManager.getLeafId()!;
     const oldResult = sessionManager.getEntries().find(entry => entry.type === "message" && entry.message.role === "toolResult" && entry.message.toolCallId === "b")!;
     await session.navigateTree(oldResult.id);
     mode.rebuildChatFromMessages();
-    assert.equal(plain().match(/Read 2 files/gu)?.length, 1);
+    assert.equal(plain().match(/• Explored/gu)?.length, 1);
     assert.doesNotMatch(plain(), /(?:fresh|final) content/u);
     await session.navigateTree(leaf);
     mode.rebuildChatFromMessages();
-    assert.equal(plain().match(/Read 2 files/gu)?.length, 2);
+    assert.equal(plain().match(/• Explored/gu)?.length, 2);
     firstKeptEntryId = sessionManager.getEntries().find(entry => entry.type === "message" && entry.message.role === "user")!.id;
     await session.compact();
     mode.rebuildChatFromMessages();
-    assert.equal(plain().match(/Read 2 files/gu)?.length, 1);
+    assert.equal(plain().match(/• Explored/gu)?.length, 1);
     assert.doesNotMatch(plain(), /content [ab]/u);
     for (const id of ["c", "d"]) assert(plain().includes(expected(id)));
   } finally { session.dispose(); rmSync(cwd, { recursive: true, force: true }); }

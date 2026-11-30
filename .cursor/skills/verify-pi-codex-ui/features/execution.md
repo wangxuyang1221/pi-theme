@@ -16,11 +16,11 @@
 
 ## How to get to it (user POV)
 
-settings.json 的 shellCommandPrefix/shellPath/images.autoResize；read/bash；/reload。
+在 `settings.json` 配置 `shellCommandPrefix`、`shellPath` 或 `images.autoResize`，通过 Read/Bash 与 `/reload` 核对设置生效。编辑器输入以 `!` 开头的命令时，保留命令中的感叹号并显示 Shell mode。速率占用页脚右侧时，Shell mode 移至独立一行。
 
 ## Driving it with Pi PTY and host fixtures
 
-Preconditions:
+运行前确认以下条件。
 
 - 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。
 - 普通 TUI 与 fullscreen 是不同入口。renderer 固定帧不能替代真实工具执行的文件副作用核验。

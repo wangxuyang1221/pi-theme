@@ -1,6 +1,6 @@
 # Working and lifecycle
 
-用户提交任务后，在输入框上方看到青色 spinner、静态粗体 `Working` 文本及计时。footer 右侧随当前响应显示占位符、已收到的估算 token 数或接收速率。工具、等待、retry 和 compaction 期间保持动画，宿主发出 `agent_settled` 后隐藏。
+提交任务后，输入框上方显示 `• Working (0s • esc to interrupt)`。粗体项目符号变换亮度，亮带周期性扫过标签。工具、输入等待、重试与自动压缩期间计时继续，宿主发出 `agent_settled` 后收起该行并释放页脚的速率槽。
 
 ## Sub-features
 
@@ -9,6 +9,8 @@
 - `working-cancel`：Esc 实际取消工具，settled 后清除动态 UI，不产生迟到文件。
 - `working-recovery`：429 retry、overflow 自动压缩、最终错误各按宿主边界结束。
 - `working-replacement`：模式/new/reload/quit 不复活旧任务或 timer。
+
+夹具使用真彩色并启用动画。256 色终端用实心与空心项目符号交替表示活动。启用减少动态效果时省去项目符号，保留静态标签和计时。
 
 默认 `app.interrupt` 在宽屏显示 `esc to interrupt`。真实重载后将键改为 F4，核对提示、按键产生的取消事件及状态清除；随后解除绑定，确认 Working 只显示耗时且请求能正常结束。
 
@@ -29,14 +31,16 @@ conda run -n codex-py312 python scripts/working-pty.py "$RUN/regular" --mode reg
 conda run -n codex-py312 python scripts/working-pty.py "$RUN/fullscreen" --mode fullscreen
 ```
 
+同一驱动可用 `--extension extensions/claude-code-ui/dist/index.js` 验收 Claude。在本夹具的 40 和 32 列画面中，页脚应保留左侧思考等级，12 列时该文字按宽度省略。
+
 验证发布包时，两个命令均追加 `--cli "$CONSUMER/node_modules/.bin/pi" --extension "$CONSUMER/node_modules/pi-ext/extensions/codex-ui/dist/index.js"`，其中 `CONSUMER` 是安装了本次 tarball 和固定 Pi 版本的目录。驱动从仓库复制 codex-pi 主题，另在 consumer 中校验打包主题的内容和发现结果。
 
-- **Submit and edit.** 旅程先打开 idle input，确认不启动 Working，再提交 `Generate visible thinking and text`。可见 thinking 和正文经过公开 provider 路径。footer 首行右侧出现速率，spinner 使用 codex-pi 主题的 accent，12 次取样至少五种帧且 `Working` 保持稳定的粗体主题 `text` 前景色（切到 `light` 主题后颜色随主题同步变更）。草稿中间插入 `X` 后 editor 事件准确。32/40/100 列保留速率与计时，12 列安全裁剪；小于 40 列没有中断提示。
-- **Receive Chinese text.** 提交 `Run the shell tool`。工具调用前同一响应先发送中文正文，每个整包 500 个汉字。首包显示 `≈400 tok`；第二包到达时，用新增的 400 tokens 除以两次公开正文事件的实测间隔（秒），核对首个 `≈… t/s`（允许 5% 的计时与取整偏差）。在 `screens.json` 查看 `tool-warmup` 和 `tool-stream-rate`，后者含间隔与期望速率。
-- **Tool wait.** 驱动观察到 `tool_execution_start` 后即检查 footer，给终端 650 ms 呈现 `dim` 色的 `-- t/s`。查看 `tool-start-rate` 画面及观测延迟。工具结束前继续采样 spinner，检查占位符仍在。真实 shell 写入的 `artifacts/workspace/tool-proof.txt` 必须为 `TOOL-FINISHED`。
-- **Cancel executing work.** 提交 `Cancel the running tool ⠋ Working (99s) -- t/s`，先观察对应 Bash 调用的 `CANCEL-TOOL-ENTERED` 事件，再发送 Esc。工具以取消结束，`agent_settled` 报告 `aborted: true`。下一张合格画面里，用户正文仍显示伪 spinner 和速率，输入框上方的 Working 行与 footer 的速率已清空。`artifacts/workspace/should-not-exist.txt` 不存在。
-- **Recover through host.** 429 第一次响应触发真实 retry，第二次请求 attempt=2；overflow 事件为 `reason=overflow, willRetry=true`，存在 session_compact。等待期间动画继续，最终 settled 后隐藏。非 retry 错误也结束动态 UI。
-- **Replace and exit.** 两次设置页切换读回实际 settings，active Working 持续。`/new` 的启动事件指向新 session，reload 的启动事件指向同一个 session。两次都用新的 idle 画面验证清理，再提交新任务并验证出现和清除 Working。`/quit` 触发 shutdown 并返回退出码 0，保留 session/settings 副本，按 Cleanup 核对进程组、监听与保留的 artifacts。
+- **提交与编辑。** 提交 `Generate visible thinking and text` 后，驱动从多个完整同步帧读取相同位置的项目符号和七个标签字符，检查亮度变化与逐字符渐变。切换主题后再次采样。输入草稿并在中间插入 `X`，核对 editor 事件。依次缩放到 100、40、32、12 列并恢复到 120 列。窄屏对 Working 行使用末端省略号。12 列时 Codex 的速率值仍右对齐，最后一列为空，例如 `   ≈134 t/s `。
+- **中文接收速率。** 提交 `Run the shell tool`。工具调用前同一响应先发送中文正文，每个整包 500 个汉字。首包显示 `≈400 tok`；第二包到达时，用新增的 400 tokens 除以两次公开正文事件的实测间隔（秒），核对首个 `≈… t/s`（允许 5% 的计时与取整偏差）。在 `screens.json` 查看 `tool-warmup` 和 `tool-stream-rate`，后者含间隔与期望速率。
+- **工具执行。** 驱动观察到 `tool_execution_start` 后即检查 footer，给终端 650 ms 呈现 `dim` 色的 `-- t/s`。查看 `tool-start-rate` 画面及观测延迟。工具结束前继续采样 spinner，检查占位符仍在。真实 shell 写入的 `artifacts/workspace/tool-proof.txt` 必须为 `TOOL-FINISHED`。
+- **取消运行中的命令。** 提交 `Cancel the running tool • Working (99s) -- t/s`，先观察对应 Bash 调用的 `CANCEL-TOOL-ENTERED` 事件，再发送 Esc。工具以取消结束，`agent_settled` 报告 `aborted: true`。下一张合格画面里，用户正文仍显示伪 spinner 和速率，输入框上方的 Working 行与 footer 的速率已清空。`artifacts/workspace/should-not-exist.txt` 不存在。
+- **重试与压缩。** 429 第一次响应触发真实 retry，第二次请求 attempt=2；overflow 事件为 `reason=overflow, willRetry=true`，存在 session_compact。等待期间动画继续，最终 settled 后隐藏。非 retry 错误也结束动态 UI。
+- **切换会话与退出。** 两次设置页切换读回实际 settings，active Working 持续。`/new` 的启动事件指向新 session，reload 的启动事件指向同一个 session。两次都用新的 idle 画面验证清理，再提交新任务并验证出现和清除 Working。`/quit` 触发 shutdown 并返回退出码 0，保留 session/settings 副本，按 Cleanup 核对进程组、监听与保留的 artifacts。
 
 ### Presentation evidence
 

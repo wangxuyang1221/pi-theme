@@ -49,14 +49,14 @@ for (const size of [1, 3, 10]) for (const kind of ["lines", "token"]) {
     }
     const previousReads = [...reads];
     const member = group.members.at(-1)!;
-    member.content = [{ type: "text", text: "changed\nnew\nprefix\ntail" }]; member.outputRevision++;
+    member.content = [{ type: "text", text: "first\nchanged\nnew\ntail" }]; member.outputRevision++;
     vi.mocked(wrapTextWithAnsi).mockClear(); fg.mockClear();
     const collapsed = renderBashGroup(group, false, theme, 120, "ctrl+o");
     renderBashGroup(group, true, theme, 120, "ctrl+o");
     assert.deepEqual(reads, previousReads);
     assert(collapsed.some(line => line.includes("changed")));
     assert(vi.mocked(wrapTextWithAnsi).mock.calls.every(([line]) => !line.startsWith("member-")));
-    assert(fg.mock.calls.filter(([color, text]) => color === "toolOutput").every(([, text]) => !text.startsWith("member-")));
+    assert(fg.mock.calls.filter(([color, text]) => color === "dim").every(([, text]) => !text.startsWith("member-")));
     assert(cache.stats().layouts.chargedBytes <= 16 * 1024 * 1024);
     assert(cache.stats().counts.chargedBytes <= 2 * 1024 * 1024);
     console.log(JSON.stringify({ benchmark: "claude-bash-cache", size, kind, samples }));
@@ -77,8 +77,8 @@ test("collapsed snapshots coalesce and content replacement or final clearing inv
   assert(renderBashGroup(group, false, theme, 120, "").some(line => line.includes("snapshot-19")));
   assert.equal(reads, 1);
   for (const [output, preview] of [
-    ["one\ntwo\nthree\nfour\nfive\nsix", ["  └ one", "    two", "    … +2 lines", "    five", "    six"]],
-    ["prefix\ntwo\nthree\nfour\nfive\nsix\nseven", ["  └ prefix", "    two", "    … +3 lines", "    six", "    seven"]],
+    ["one\ntwo\nthree\nfour\nfive\nsix", ["  └ four", "    five", "    six", "    … +3 earlier lines"]],
+    ["prefix\ntwo\nthree\nfour\nfive\nsix\nseven", ["  └ five", "    six", "    seven", "    … +4 earlier lines"]],
     ["prefix\nchanged-tail", ["  └ prefix", "    changed-tail"]],
     ["replaced", ["  └ replaced"]],
     ["", ["  └ (no output)"]],

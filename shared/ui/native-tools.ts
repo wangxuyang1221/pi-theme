@@ -122,9 +122,11 @@ interface DiffView {
   tool: MutationTool;
   path: string;
   visible: readonly DisplayDiffLine[];
+  allLines: readonly DisplayDiffLine[];
   highlighted: readonly string[];
   stats: DiffStats;
   pureAddition: boolean;
+  expanded: boolean;
   remaining: number;
   theme: Theme;
   width: number;
@@ -599,9 +601,12 @@ function getEditResultThemeFingerprint(theme: Theme): string {
     theme.fg("warning", "x"),
     theme.fg("error", "x"),
     theme.fg("success", "x"),
+    theme.fg("dim", "x"),
+    theme.fg("text", "x"),
     theme.getFgAnsi("toolDiffContext"),
     theme.getBgAnsi("toolSuccessBg"),
     theme.getBgAnsi("toolErrorBg"),
+    typeof theme.getColorMode === "function" ? theme.getColorMode() : "",
   ].join("\0");
 }
 
@@ -648,7 +653,7 @@ function renderEditResult(
   });
 
   return layout.diff({
-    tool, path, visible, highlighted, stats, pureAddition,
+    tool, path, visible, allLines: diffLines, highlighted, stats, pureAddition, expanded,
     remaining: diffLines.length - visible.length, theme, width, expandKeys,
   });
 }

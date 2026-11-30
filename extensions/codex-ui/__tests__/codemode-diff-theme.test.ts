@@ -67,3 +67,51 @@ test.each(cases)("$name diff follows $token in the tool, tree and inspector", ({
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("bash command highlighting follows syntaxKeyword in the tool and codemode tree", () => {
+  const directory = mkdtempSync(join(tmpdir(), "codemode-bash-theme-"));
+  const file = join(directory, "theme.json");
+  const palette = JSON.parse(readFileSync("extensions/codex-ui/themes/codex-pi.json", "utf8"));
+  function recolor(color: string) {
+    palette.colors.syntaxKeyword = color;
+    writeFileSync(file, JSON.stringify(palette));
+    setThemeInstance(loadThemeFromPath(file, "truecolor"));
+  }
+  try {
+    const renderers = registerCodexTools({ registerTool() {}, on() {} } as unknown as ExtensionAPI);
+    const store = new CodemodeStore();
+    store.event({ type: "tool_execution_start", toolName: "codemode", toolCallId: "p" });
+    const call = { toolName: "bash", toolCallId: "p/1", parentToolCallId: "p" };
+    const args = { command: "if true; then echo ok; fi" };
+    store.event({ ...call, type: "tool_execution_start", args });
+    const result = { content: [{ type: "text" as const, text: "ok" }], details: undefined };
+    store.event({ ...call, type: "tool_execution_end", result });
+    const row = store.get("p")!;
+    function mount() {
+      const view = new CodemodePresentation(store, renderers, codexTools);
+      const context = { ...hostKeybindingHints({}), toolCallId: call.toolCallId, args, state: {}, cwd: directory,
+        lastComponent: undefined, executionStarted: true, argsComplete: true, isPartial: false, expanded: true,
+        showImages: false, isError: false, durationMs: undefined, outputPad: 0, invalidate() {} };
+      const directCall = renderers.get("bash")!.renderCall!(args, theme, context);
+      renderers.get("bash")!.renderResult!(result, { expanded: true, isPartial: false }, theme, context);
+      return () => {
+        directCall.invalidate();
+        return [
+          directCall.render(100),
+          view.tree(row, theme, 100, true, directory, "ctrl+o"),
+        ];
+      };
+    }
+    recolor("#ff0000");
+    const draw = mount();
+    for (const lines of draw()) assert.ok(lines.join("\n").includes("38;2;255;0;0mif"));
+    recolor("#00ff00");
+    const drawFresh = mount();
+    const expected = drawFresh();
+    for (const lines of expected) assert.ok(lines.join("\n").includes("38;2;0;255;0mif"));
+    assert.deepEqual(draw(), expected);
+  } finally {
+    initTheme("dark", false);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

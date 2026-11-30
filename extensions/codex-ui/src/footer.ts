@@ -1,12 +1,14 @@
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { sanitizeStatus } from "../../../shared/ui/footer-status.js";
 import { basename } from "node:path";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
 import { fitToWidth, formatHomePath, normalizeWidth } from "../../../shared/ui/layout.js";
-type CodexTone = "model" | "usage";
-type FooterTone = CodexTone | "muted" | "dim" | "accent" | "warning";
+import { colorModeOf, paintSoftenedToken } from "./codex-palette.js";
+
+type StatusLineScope = "model" | "path" | "branch" | "usage";
+type FooterTone = StatusLineScope | "muted" | "dim" | "bashMode";
 
 type FooterPart = {
   text: string;
@@ -32,14 +34,15 @@ type FooterItemState = {
 };
 
 const ITEM_SEPARATOR = " · ";
-const SIDE_PADDING = 1;
-const ANSI_FOREGROUND_RESET = "\x1b[39m";
+const FOOTER_INDENT_COLS = 2;
+const SHELL_MODE_LABEL = "Shell mode";
 
-// Codex CLI 0.151.0 adaptive dark palette after its status-line softening pass.
-const CODEX_STATUS_RGB = {
-  model: [246, 226, 183],
-  usage: [242, 181, 144],
-} as const satisfies Record<CodexTone, readonly [number, number, number]>;
+const SCOPE_TOKEN: Record<StatusLineScope, ThemeColor> = {
+  model: "syntaxType",
+  path: "syntaxString",
+  branch: "syntaxFunction",
+  usage: "syntaxNumber",
+};
 
 export class CodexFooter implements Component {
   private statusCache?: { raw: string; sanitized: string };
@@ -47,6 +50,7 @@ export class CodexFooter implements Component {
   private cachedSnapshot: {
     width: number;
     theme: Theme;
+    colorMode: "truecolor" | "256color";
     modelId: string;
     thinking: string;
     branch: string | null;
@@ -59,7 +63,9 @@ export class CodexFooter implements Component {
     width: number;
     status: string | undefined;
     rate: string | undefined;
+    bashMode: boolean;
     theme: Theme;
+    colorMode: "truecolor" | "256color";
     lines: string[];
   } | undefined;
 
@@ -74,17 +80,25 @@ export class CodexFooter implements Component {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
     const theme = this.options.getTheme();
+    const colorMode = colorModeOf(theme);
     const statuses = this.options.getExtensionStatuses();
     const rate = this.options.getRate?.();
+    const bashMode = this.options.isBashMode?.() ?? false;
     const status = this.readStatus(statuses.get("status"));
-    const suffix = rate ? formatRateSlot(rate) : "";
-    const remaining = Math.max(0, safeWidth - visibleWidth(suffix));
-    const base = this.renderBase(remaining);
-    const cached = this.reuseCombined(base, safeWidth, status, rate, theme);
+
+    const rateSuffix = rate ? formatRateSlot(rate) : "";
+    const remaining = Math.max(0, safeWidth - visibleWidth(rateSuffix));
+    const base = this.renderBase(remaining, theme, colorMode);
+
+    const cached = this.reuseCombined(base, safeWidth, status, rate, bashMode, theme, colorMode);
     if (cached) return cached.slice();
-    const lines = composeFooter(base, safeWidth, remaining, suffix, rate, theme);
-    if (status) lines.push(fitToWidth(theme.fg("muted", ` ${status}`), safeWidth));
-    this.combined = { base, width: safeWidth, status, rate, theme, lines };
+
+    const lines = composeFooter(base, safeWidth, remaining, rateSuffix, rate, bashMode, theme);
+    if (status) {
+      const indent = safeWidth > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
+      lines.push(fitToWidth(theme.fg("muted", `${indent}${status}`), safeWidth, { ellipsis: "…" }));
+    }
+    this.combined = { base, width: safeWidth, status, rate, bashMode, theme, colorMode, lines };
     return lines.slice();
   }
 
@@ -93,23 +107,26 @@ export class CodexFooter implements Component {
     width: number,
     status: string | undefined,
     rate: string | undefined,
+    bashMode: boolean,
     theme: Theme,
+    colorMode: "truecolor" | "256color",
   ): string[] | undefined {
     const cached = this.combined;
     return cached?.base === base
       && cached.width === width
       && cached.status === status
       && cached.rate === rate
+      && cached.bashMode === bashMode
       && cached.theme === theme
+      && cached.colorMode === colorMode
       ? cached.lines
       : undefined;
   }
 
-  private renderBase(width: number): string[] {
+  private renderBase(width: number, theme: Theme, colorMode: "truecolor" | "256color"): string[] {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
 
-    const theme = this.options.getTheme();
     const modelId = this.options.getModelId() ?? "No model";
     const thinking = this.options.getThinkingLevel();
     const branch = this.options.getBranch();
@@ -119,6 +136,7 @@ export class CodexFooter implements Component {
     if (
       cached?.width === safeWidth
       && cached.theme === theme
+      && cached.colorMode === colorMode
       && cached.modelId === modelId
       && cached.thinking === thinking
       && cached.branch === branch
@@ -141,6 +159,7 @@ export class CodexFooter implements Component {
     this.cachedSnapshot = {
       width: safeWidth,
       theme,
+      colorMode,
       modelId,
       thinking,
       branch,
@@ -184,16 +203,42 @@ function composeFooter(
   base: string[],
   width: number,
   remaining: number,
-  suffix: string,
+  rateSuffix: string,
   rate: string | undefined,
+  bashMode: boolean,
   theme: Theme,
 ): string[] {
-  if (!suffix) return [...base];
   const first = base[0] ?? "";
-  const tone: FooterTone = rate === "-- t/s" ? "dim" : "muted";
-  const line = first + " ".repeat(Math.max(0, remaining - visibleWidth(first))) + theme.fg(tone, suffix);
-  // The base already fits remaining columns and the suffix reserved its exact width.
-  return [remaining > 0 ? line : fitToWidth(line, width)];
+  const indent = width > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
+
+  if (rateSuffix) {
+    const tone: "dim" | "muted" = rate === "-- t/s" ? "dim" : "muted";
+    const line = first + " ".repeat(Math.max(0, remaining - visibleWidth(first))) + theme.fg(tone, rateSuffix);
+    const row1 = remaining > 0 ? line : fitToWidth(line, width);
+    const out = [row1];
+    // Deterministic collision-free rule: when rate occupies right edge, Shell mode moves to its own passive row.
+    if (bashMode) {
+      out.push(fitToWidth(`${indent}${theme.fg("bashMode", SHELL_MODE_LABEL)}`, width, { ellipsis: "…" }));
+    }
+    return out;
+  }
+
+  if (bashMode) {
+    const badge = theme.fg("bashMode", SHELL_MODE_LABEL);
+    const badgeWidth = visibleWidth(badge);
+    const firstWidth = visibleWidth(first);
+    // Fit Shell mode right-aligned on row 1 when >= 2 cols breathing room; otherwise place on passive row 2.
+    if (firstWidth + 2 + badgeWidth + 1 <= width) {
+      const gap = width - firstWidth - badgeWidth - 1;
+      return [`${first}${" ".repeat(gap)}${badge} `];
+    }
+    return [
+      first,
+      fitToWidth(`${indent}${badge}`, width, { ellipsis: "…" }),
+    ];
+  }
+
+  return [first];
 }
 
 type FooterRenderInput = {
@@ -208,8 +253,8 @@ type FooterRenderInput = {
 };
 
 function renderFooter(input: FooterRenderInput): string {
-  const horizontalPadding = input.width > SIDE_PADDING * 2 ? SIDE_PADDING * 2 : 0;
-  const contentWidth = Math.max(0, input.width - horizontalPadding);
+  const indent = input.width > FOOTER_INDENT_COLS ? FOOTER_INDENT_COLS : 0;
+  const contentWidth = Math.max(0, input.width - indent);
   const states = buildItems(input).map((item) => ({
     item,
     variantIndex: 0,
@@ -224,14 +269,20 @@ function renderFooter(input: FooterRenderInput): string {
       return current ? renderVariant(current, input.theme) : "";
     })
     .filter(Boolean)
-    .join(input.theme.fg("dim", ITEM_SEPARATOR));
-  const padding = horizontalPadding === 0 ? "" : " ";
-  return fitToWidth(`${padding}${content}${padding}`, input.width);
+    .join(input.theme.fg("muted", ITEM_SEPARATOR));
+  const prefix = indent > 0 ? " ".repeat(indent) : "";
+  return fitToWidth(`${prefix}${content}`, input.width, { ellipsis: "…" });
 }
 
 function buildItems(input: FooterRenderInput): FooterItem[] {
-  const items: FooterItem[] = [createModelItem(input.modelId, input.thinking)];
-  items.push(createLocationItem(input.cwd, input.home, input.branch));
+  const items: FooterItem[] = [
+    createModelItem(input.modelId, input.thinking),
+    createPathItem(input.cwd, input.home),
+  ];
+
+  if (input.branch) {
+    items.push(createBranchItem(input.branch));
+  }
 
   const context = createContextItem(input.contextPercent);
   if (context) items.push(context);
@@ -252,38 +303,28 @@ function createModelItem(modelId: string, thinking: string): FooterItem {
   };
 }
 
-function createLocationItem(cwd: string, home: string | undefined, branch: string | null): FooterItem {
+function createPathItem(cwd: string, home: string | undefined): FooterItem {
   const path = formatHomePath(cwd, home);
   const project = basename(cwd) || path;
-  if (!branch) {
-    return {
-      key: "location",
-      priority: 60,
-      order: 100,
-      variants: uniqueVariants([
-        variant(part(path, "muted")),
-        variant(part(project, "muted")),
-      ]),
-    };
-  }
-
   return {
-    key: "location",
+    key: "path",
     priority: 60,
     order: 100,
     variants: uniqueVariants([
-      variant(
-        part(path, "muted"),
-        part(ITEM_SEPARATOR, "dim"),
-        part(`git:${branch}`, "accent"),
-      ),
-      variant(
-        part(project, "muted"),
-        part(ITEM_SEPARATOR, "dim"),
-        part(branch, "accent"),
-      ),
-      variant(part(`git:${branch}`, "accent")),
-      variant(part(truncateToWidth(branch, 22, "…"), "accent")),
+      variant(part(path, "path")),
+      variant(part(project, "path")),
+    ]),
+  };
+}
+
+function createBranchItem(branch: string): FooterItem {
+  return {
+    key: "branch",
+    priority: 70,
+    order: 150,
+    variants: uniqueVariants([
+      variant(part(branch, "branch")),
+      variant(part(truncateToWidth(branch, 22, "…"), "branch")),
     ]),
   };
 }
@@ -364,29 +405,15 @@ function variantWidth(value: FooterVariant): number {
 
 function renderVariant(value: FooterVariant, theme: Theme): string {
   return value.parts.map((item) => (
-    isCodexTone(item.tone)
-      ? paintCodexTone(item.tone, item.text, theme)
+    isStatusLineScope(item.tone)
+      ? paintSoftenedToken(theme, SCOPE_TOKEN[item.tone], item.text)
       : theme.fg(item.tone, item.text)
   )).join("");
 }
 
-function paintCodexTone(tone: CodexTone, text: string, theme: Theme): string {
-  if (theme.getColorMode() !== "truecolor") {
-    const fallback: Record<CodexTone, "syntaxType" | "syntaxNumber"> = {
-      model: "syntaxType",
-      usage: "syntaxNumber",
-    };
-    return theme.fg(fallback[tone], text);
-  }
-
-  const [red, green, blue] = CODEX_STATUS_RGB[tone];
-  return `\x1b[38;2;${red};${green};${blue}m${text}${ANSI_FOREGROUND_RESET}`;
+function isStatusLineScope(tone: FooterTone): tone is StatusLineScope {
+  return tone === "model" || tone === "path" || tone === "branch" || tone === "usage";
 }
-
-function isCodexTone(tone: FooterTone): tone is CodexTone {
-  return tone === "model" || tone === "usage";
-}
-
 
 function uniqueVariants(values: readonly FooterVariant[]): FooterVariant[] {
   const seen = new Set<string>();
