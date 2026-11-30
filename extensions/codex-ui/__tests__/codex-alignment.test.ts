@@ -97,13 +97,18 @@ test("shimmerBullet and summaryShimmer honor truecolor, 256color, reduced motion
   assert.equal(summaryShimmer("مرحبا", 1100, truecolor, false), truecolor.fg("dim", "مرحبا"));
 });
 
-test("CodexEditor uses gold prompt only on max thinking level and ANSI-9 bash prompt preserving literal !", () => {
+test("CodexEditor uses gold prompt and software cursor only on max thinking level and soft red bash prompt preserving literal !", () => {
   initTheme("dark", false);
   const codexTheme = loadCodexTheme("truecolor");
   let thinkingLevel = "medium";
+  let showHardwareCursor = false;
   const bashEvents: boolean[] = [];
   const editor = new CodexEditor(
-    { terminal: { rows: 40, columns: 80 }, requestRender() {} } as unknown as TUI,
+    {
+      terminal: { rows: 40, columns: 80 },
+      requestRender() {},
+      getShowHardwareCursor: () => showHardwareCursor,
+    } as unknown as TUI,
     { borderColor: text => text, selectList: getSelectListTheme() },
     new TestKeybindingsManager(),
     () => codexTheme,
@@ -111,22 +116,62 @@ test("CodexEditor uses gold prompt only on max thinking level and ANSI-9 bash pr
     (mode) => bashEvents.push(mode),
     { getThinkingLevel: () => thinkingLevel },
   );
+  editor.focused = true;
 
+  const goldAnsi = codexTheme.getFgAnsi("thinkingMax");
+  const extractFakeCursor = (line: string) => line.match(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/)?.[1] ?? "";
+
+  // Empty placeholder cursor turns gold on max while preserving CURSOR_MARKER adjacency.
+  const emptyMedium = editor.render(60)[1]!;
+  assert.ok(!extractFakeCursor(emptyMedium).includes(goldAnsi), "medium placeholder cursor must not be gold");
+
+  thinkingLevel = "max";
+  const emptyMax = editor.render(60)[1]!;
+  assert.ok(emptyMax.includes("\x1b_pi:c\x07\x1b_pi:fc\x07"), "CURSOR_MARKER must stay adjacent to FAKE_CURSOR_START");
+  assert.ok(extractFakeCursor(emptyMax).includes(goldAnsi), "max placeholder cursor must be gold");
+  assert.equal(stripTerminalSequences(extractFakeCursor(emptyMax)), "A", "max placeholder cursor must preserve glyph A");
+
+  // Non-empty single-line and multi-line drafts tint software cursor only on max.
+  thinkingLevel = "medium";
   editor.setText("hello");
   const mediumRow = editor.render(60)[1]!;
   thinkingLevel = "xhigh";
   const xhighRow = editor.render(60)[1]!;
-  assert.equal(xhighRow, mediumRow, "xhigh must keep standard prompt color");
+  assert.equal(xhighRow, mediumRow, "xhigh must keep standard prompt and cursor color");
 
   thinkingLevel = "max";
   const maxRow = editor.render(60)[1]!;
-  assert.notEqual(maxRow, mediumRow, "max thinking level must use gold prompt");
+  assert.notEqual(maxRow, mediumRow, "max thinking level must use gold prompt and cursor");
   assert.ok(maxRow.includes(codexTheme.fg("thinkingMax", "›")));
+  assert.ok(extractFakeCursor(maxRow).includes(goldAnsi), "max software cursor must be gold");
 
+  editor.setText("line1\nline2");
+  const multiMax = editor.render(60);
+  assert.ok(extractFakeCursor(multiMax[2]!).includes(goldAnsi), "max software cursor must tint on wrapped/second line");
+
+  // Hardware cursor mode skips software cursor tinting so text under the terminal cursor stays untinted.
+  showHardwareCursor = true;
+  const hwMax = editor.render(60);
+  assert.ok(hwMax[1]!.includes(codexTheme.fg("thinkingMax", "›")), "hardware cursor mode still keeps gold prompt");
+  assert.ok(!extractFakeCursor(hwMax[2]!).includes(goldAnsi), "hardware cursor mode must not tint fake cursor");
+  showHardwareCursor = false;
+
+  // NO_COLOR skips gold cursor tinting.
+  process.env.NO_COLOR = "1";
+  try {
+    const noColorMax = editor.render(60);
+    assert.ok(!extractFakeCursor(noColorMax[2]!).includes(goldAnsi), "NO_COLOR must skip gold cursor tint");
+  } finally {
+    delete process.env.NO_COLOR;
+  }
+
+  // Bash mode overrides max prompt and cursor tint, using soft coral red (#f2877e).
   editor.setText("!git status");
   assert.deepEqual(bashEvents, [true]);
   const bashRow = editor.render(60)[1]!;
   assert.ok(bashRow.includes(codexTheme.fg("bashMode", "›")));
+  assert.ok(bashRow.includes("38;2;242;135;126m"), "bashMode prompt must use soft coral red #f2877e");
+  assert.ok(!extractFakeCursor(bashRow).includes(goldAnsi), "bash mode must not tint cursor gold");
   assert.ok(stripTerminalSequences(bashRow).includes("› !git status"));
 
   editor.setText("normal again");

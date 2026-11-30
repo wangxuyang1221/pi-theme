@@ -90,7 +90,7 @@
     "thinkingHigh": "magenta",
     "thinkingXhigh": "magenta",
     "thinkingMax": "gold",
-    "bashMode": 9
+    "bashMode": "red"
   },
   "export": {
     "pageBg": "#18181b",

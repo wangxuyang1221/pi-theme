@@ -87,7 +87,8 @@ test("package publishes the complete codex-pi theme and compiled extension", asy
   assert.equal(theme.colors.mdQuote, "quoteGreen");
   assert.equal(theme.colors.mdQuoteBorder, "quoteBorder");
   assert.equal(theme.colors.mdHeading, "white");
-  assert.equal(theme.colors.bashMode, 9);
+  assert.equal(theme.colors.bashMode, "red");
+  assert.equal(theme.vars.red, "#f2877e");
   assert.equal(theme.vars.foreground, "#e4e4e7");
   assert.equal(theme.vars.thinking, "#7a7a84");
   assert.equal(theme.vars.quoteBorder, "#4d7052");

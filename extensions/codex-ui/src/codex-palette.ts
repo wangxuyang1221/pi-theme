@@ -117,14 +117,19 @@ export function paintSoftenedToken(theme: Theme, token: ThemeColor, text: string
   return `${foregroundAnsi(rgbColor(r, g, b), colorModeOf(theme))}${text}${ANSI_FOREGROUND_RESET}`;
 }
 
-/** Codex CLI v0.172.0 Max effort prompt glyph color (effort_ignition.rs:105-120). */
-export function paintMaxEffortPrompt(theme: Theme, glyph = "›"): string {
-  if (isNoColor()) return theme.bold(glyph);
+/** Codex CLI v0.172.0 Max effort foreground tint (effort_ignition.rs:105-120). */
+export function paintMaxEffortFg(theme: Theme, text: string): string {
+  if (isNoColor()) return text;
   if (theme.appearance === "light") {
     const [r, g, b] = LIGHT_MAX_EFFORT_RGB;
-    return theme.bold(`${foregroundAnsi(rgbColor(r, g, b), colorModeOf(theme))}${glyph}${ANSI_FOREGROUND_RESET}`);
+    return `${foregroundAnsi(rgbColor(r, g, b), colorModeOf(theme))}${text}${ANSI_FOREGROUND_RESET}`;
   }
-  return theme.bold(theme.fg("thinkingMax", glyph));
+  return theme.fg("thinkingMax", text);
+}
+
+/** Codex CLI v0.172.0 Max effort prompt glyph color (effort_ignition.rs:105-120). */
+export function paintMaxEffortPrompt(theme: Theme, glyph = "›"): string {
+  return theme.bold(paintMaxEffortFg(theme, glyph));
 }
 
 export function containsRtlOrArabicNumber(text: string): boolean {
