@@ -1,6 +1,6 @@
 import { visibleWidth, type Component, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { ProfileEditor, type ProfileEditorOptions } from "../../../shared/ui/profile-editor.js";
+import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import {
   fitToWidth,
@@ -9,7 +9,7 @@ import {
   paintBackground,
   paintForeground,
 } from "../../../shared/ui/layout.js";
-import { composerSurfaceBgAnsi, paintMaxEffortPrompt } from "./codex-palette.js";
+import { composerSurfaceBgAnsi, isNoColor, paintMaxEffortFg, paintMaxEffortPrompt } from "./codex-palette.js";
 
 export { CodexFooter } from "./footer.js";
 
@@ -130,6 +130,7 @@ export class CodexEditor extends ProfileEditor {
     const band = lines.slice(0, bottomBorderIndex + 1);
     const menu = lines.slice(bottomBorderIndex + 1);
 
+    const isMaxEffort = thinkingLevel === "max";
     // Top & bottom shaded breathing rows; subtle right-aligned ↑ / ↓ when draft scrolls.
     band[0] = scrollEdgeRow(safeWidth, theme, hiddenAbove > 0 ? "↑" : "");
     band[bottomBorderIndex] = scrollEdgeRow(safeWidth, theme, hiddenBelow > 0 ? "↓" : "");
@@ -137,9 +138,14 @@ export class CodexEditor extends ProfileEditor {
       band[1] = addPrompt(band[1]!, theme, {
         showPlaceholder: empty && !bashMode,
         bashMode,
-        isMaxEffort: thinkingLevel === "max",
+        isMaxEffort,
         width: safeWidth,
       });
+    }
+    if (isMaxEffort && !bashMode && !this.showsHardwareCursor() && !isNoColor()) {
+      for (let index = 1; index < bottomBorderIndex; index += 1) {
+        band[index] = tintFakeCursor(band[index]!, (cell) => paintMaxEffortFg(theme, cell));
+      }
     }
 
     const paintedBand = this.paintFrame(band, safeWidth, theme);

@@ -10,6 +10,7 @@ import {
   paintBackground,
   paintForeground,
 } from "../../../shared/ui/layout.js";
+import { tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import { CLAUDE_RGB, fgRgb, renderShimmerText } from "./claude-palette.js";
 
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -209,6 +210,7 @@ export function renderClaudeEditorFrame(
   empty: boolean,
   bashMode: boolean,
   reservedLeftCols = 0,
+  tintBashCursor = false,
 ): string[] {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return [];
@@ -224,8 +226,16 @@ export function renderClaudeEditorFrame(
   output[1] = injectClaudePrompt(output[1] ?? "", theme, empty, bashMode, reservedLeftCols);
   if (reservedLeftCols > 0) {
     const continuationPad = " ".repeat(reservedLeftCols);
-    for (let i = 2; i < bottomBorderIndex; i++) {
-      output[i] = `${continuationPad}${output[i] ?? ""}`;
+    for (let index = 2; index < bottomBorderIndex; index += 1) {
+      output[index] = `${continuationPad}${output[index] ?? ""}`;
+    }
+  }
+  if (bashMode && tintBashCursor) {
+    for (let index = 1; index < bottomBorderIndex; index += 1) {
+      output[index] = tintFakeCursor(
+        output[index]!,
+        (cell) => fgRgb(CLAUDE_RGB.bashPink, cell, theme, "bashMode"),
+      );
     }
   }
   output[bottomBorderIndex] = `${pad}${rule}${pad}`;

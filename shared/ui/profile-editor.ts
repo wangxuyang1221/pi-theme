@@ -1,7 +1,25 @@
 import { CustomEditor, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
-import { getKeybindings, setKeybindings, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import {
+  getKeybindings,
+  setKeybindings,
+  stripTerminalSequences,
+  type EditorTheme,
+  type TUI,
+} from "@earendil-works/pi-tui";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
+const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
+const FAKE_CURSOR_RE = /\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g;
+
+/** Tint Pi's software reverse-video cursor cell while keeping adjacent CURSOR_MARKER intact. */
+export function tintFakeCursor(line: string, paint: (text: string) => string): string {
+  if (!line.includes(FAKE_CURSOR_START)) return line;
+  return line.replace(
+    FAKE_CURSOR_RE,
+    (_match, inner: string) => `${FAKE_CURSOR_START}${paint(stripTerminalSequences(inner))}${FAKE_CURSOR_END}`,
+  );
+}
 
 export interface ProfileEditorOptions {
   paddingX?: number;
@@ -30,6 +48,10 @@ export abstract class ProfileEditor extends CustomEditor {
 
   protected getThinkingLevel(): string {
     return this.readThinkingLevel?.() ?? "off";
+  }
+
+  protected showsHardwareCursor(): boolean {
+    return this.tui.getShowHardwareCursor?.() ?? false;
   }
 
   private syncBashDraft(notify: boolean): boolean {

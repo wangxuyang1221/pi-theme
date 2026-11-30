@@ -107,6 +107,7 @@ export class ClaudeEditor extends ProfileEditor {
     const { lines, bottomBorderIndex } = this.sourceFrame(Math.max(1, safeWidth - reservedLeftCols));
     this.lastClaudeReservedCols = reservedLeftCols;
     this.lastClaudeBottomBorderIndex = bottomBorderIndex;
+    const noColor = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
     return renderClaudeEditorFrame(
       lines,
       bottomBorderIndex,
@@ -115,6 +116,7 @@ export class ClaudeEditor extends ProfileEditor {
       empty,
       this.isBashDraft(),
       reservedLeftCols,
+      !this.showsHardwareCursor() && !noColor,
     );
   }
 }
