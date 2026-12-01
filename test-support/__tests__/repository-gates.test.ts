@@ -8,6 +8,7 @@ import { expect, test } from "vitest";
 import { scanSecrets } from "../../scripts/secret-scan.mjs";
 import { readSnapshot } from "../../scripts/repository-snapshot.mjs";
 import { verifyPackages } from "../../scripts/check-package.mjs";
+import { loadPluginRegistry } from "../../scripts/plugins.mjs";
 
 const scripts = fileURLToPath(new URL("../../scripts/", import.meta.url));
 
@@ -345,4 +346,16 @@ test("verifyPackages rejects missing or unregistered plugin directories against 
 
   repo.write("extensions/rogue-ui/package.json", "{}");
   await expect(verifyPackages(repo.root)).rejects.toThrow(/config\/plugins\.json/);
+});
+
+test("loadPluginRegistry rejects traversal or multi-segment plugin and theme names before clean runs", () => {
+  using repo = fixture();
+  for (const bad of [
+    [{ name: "../escape", theme: "codex-pi" }],
+    [{ name: "a/b", theme: "codex-pi" }],
+    [{ name: "codex-ui", theme: "../secret" }],
+  ]) {
+    repo.write("config/plugins.json", JSON.stringify(bad));
+    expect(() => loadPluginRegistry(repo.root)).toThrow(/config\/plugins\.json/);
+  }
 });

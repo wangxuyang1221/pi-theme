@@ -38,7 +38,7 @@ test("DiffView omits bare remaining and diff truncation renderers reject mismatc
     lines,
     visible.length,
     3,
-    () => 7,
+    () => 7 as VisualRowCount,
   );
   const hiddenVisual: VisualRowCount = collapsed.hiddenRows;
 
@@ -51,6 +51,8 @@ test("DiffView omits bare remaining and diff truncation renderers reject mismatc
   const checkTypes = (view: DiffView) => {
     // @ts-expect-error DiffView must not expose a bare source-line `remaining` number.
     void view.remaining;
+    // @ts-expect-error collapseVisualDiffRows rejects trailing counters returning raw SourceLineCount.
+    collapseVisualDiffRows(["r1"], lines, visible.length, 3, () => countHiddenSourceLines(lines, visible));
     // @ts-expect-error Codex visual diff footer rejects raw SourceLineCount.
     renderDiffTruncationFooter(hiddenSource, theme, 80, "ctrl+o");
     // @ts-expect-error Claude source diff footer rejects VisualRowCount.

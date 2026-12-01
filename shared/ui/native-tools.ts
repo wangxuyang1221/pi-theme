@@ -160,7 +160,7 @@ export function collapseVisualDiffRows(
   allLines: readonly DisplayDiffLine[],
   visibleCount: number,
   limit: number,
-  countTrailingRows: (startIndex: number) => number,
+  countTrailingRows: (startIndex: number) => VisualRowCount,
 ): { lines: string[]; hiddenRows: VisualRowCount } {
   const hasTrailingSource = allLines.length > visibleCount;
   if (!hasTrailingSource && rendered.length <= limit) {

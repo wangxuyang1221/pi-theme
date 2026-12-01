@@ -164,7 +164,7 @@ function formatDiffStats(stats: { added: number; removed: number }, theme: Theme
 
 const ASCII_PRINTABLE_RE = /^[\x20-\x7e]*$/u;
 
-function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): number {
+function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): VisualRowCount {
   let total = 0;
   for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i]!;
@@ -179,7 +179,7 @@ function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: num
     const wrapped = wrapTextWithAnsi(line.text, codeRoom);
     total += wrapped.length > 0 ? wrapped.length : 1;
   }
-  return total;
+  return total as VisualRowCount;
 }
 
 function formatLineCount(count: number): string {

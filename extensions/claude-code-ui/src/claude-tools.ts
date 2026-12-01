@@ -601,9 +601,13 @@ export function registerClaudeGenericToolRenderer(
         const parsed = parseExploreOutput(toolName, rawText, result.details, args);
         const detailWarning = formatGenericTruncationDetails(result.details);
         comp.setRenderer((width) => {
-          const pad = resolveOutputPad(width, outputPad);
-          const inner = width - pad * 2;
-          const contentWidth = Math.max(1, inner - CONT_INDENT.length);
+          const safeWidth = normalizeWidth(width);
+          if (!safeWidth) return [];
+          const pad = resolveOutputPad(safeWidth, outputPad);
+          const inner = safeWidth - pad * 2;
+          const indent = inner >= CONT_INDENT.length + 2 ? CONT_INDENT : "";
+          const lead = indent ? CONNECTOR : "";
+          const contentWidth = Math.max(1, inner - indent.length);
           if (context.isError) {
             if (!options.expanded) {
               const first = cleanInlineText(rawText.split("\n", 1)[0] ?? "") || parsed.notices[0] || "Failed";
@@ -611,7 +615,7 @@ export function registerClaudeGenericToolRenderer(
             }
             const errLines = rawText ? rawText.replace(/\r\n/gu, "\n").split("\n") : [parsed.notices[0] ?? "Failed"];
             const out = wrapExpandedLines(errLines, contentWidth, (segment, isFirst) =>
-              fitToWidth(`${theme.fg("dim", isFirst ? CONNECTOR : CONT_INDENT)}${theme.fg("error", segment)}`, inner, { ellipsis: "…" }),
+              fitToWidth(`${theme.fg("dim", isFirst ? lead : indent)}${theme.fg("error", segment)}`, inner, { ellipsis: "…" }),
             );
             return padOutputLines(out, width, pad);
           }
@@ -621,13 +625,13 @@ export function registerClaudeGenericToolRenderer(
           const out = [fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("muted", summary)}${hint}`, inner)];
           if (options.expanded && expandable) {
             out.push(...wrapExpandedLines(parsed.bodyLines, contentWidth, (segment) =>
-              fitToWidth(`${CONT_INDENT}${theme.fg("toolOutput", segment)}`, inner, { ellipsis: "…" }),
+              fitToWidth(`${indent}${theme.fg("toolOutput", segment)}`, inner, { ellipsis: "…" }),
             ));
           }
           const allNotices = parsed.notices.length > 0 ? parsed.notices : (detailWarning ? [detailWarning] : []);
           for (const notice of allNotices) {
             for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
-              out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, inner, { ellipsis: "…" }));
+              out.push(fitToWidth(`${indent}${theme.fg("warning", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }
           return padOutputLines(out, width, pad);

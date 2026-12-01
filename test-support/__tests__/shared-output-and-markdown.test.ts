@@ -160,6 +160,15 @@ test("both plugins parse explore outputs without filename regex guesses and neve
       `${plugin.name}: expanded multiline error dropped line 2:\n${expandedErr}`,
     );
 
+    // Narrow expanded CJK line with host default outputPad=1 must drop indent instead of truncating to blank + ellipsis.
+    const narrowCjk = grep.renderResult(
+      { content: [{ type: "text", text: "src:1: 中文" }], details: {} },
+      { expanded: true, isPartial: false },
+      plugin.theme,
+      { state: {}, cwd: "/repo", isError: false, outputPad: 1, args: { pattern: "中文" } } as never,
+    ).render(7).map(stripTerminalSequences).join("\n");
+    assert.ok(narrowCjk.includes("中") && narrowCjk.includes("文"), `${plugin.name}: narrow CJK output lost text:\n${narrowCjk}`);
+
     // Real ToolExecutionComponent session replay (updateResult without setArgsComplete) must settle cleanly.
     themeModule.setThemeInstance(plugin.theme);
     const replay = new ToolExecutionComponent(
@@ -179,8 +188,18 @@ test("both plugins parse explore outputs without filename regex guesses and neve
       "/repo",
     );
     replay.updateResult({ content: [{ type: "text", text: "src/a.ts:1: target" }], isError: false, details: {} });
-    const replayedText = replay.render(80).map(stripTerminalSequences).join("\n");
+    const replayedRawLines = replay.render(80);
+    const replayedText = replayedRawLines.map(stripTerminalSequences).join("\n");
     assert.match(replayedText, plugin.matchOne, `${plugin.name}: replay missing result:\n${replayedText}`);
-    assert.ok(!replayedText.includes("Exploring"), `${plugin.name}: replay stuck in running state:\n${replayedText}`);
+    if (plugin.name === "claude-code-ui") {
+      const headingRaw = replayedRawLines.find((line) => stripTerminalSequences(line).includes("Search(")) ?? "";
+      assert.ok(
+        headingRaw.includes(plugin.theme.fg("success", "●")),
+        `${plugin.name}: replayed completed heading must use theme success dot color:\n${JSON.stringify(headingRaw)}`,
+      );
+    } else {
+      assert.ok(replayedText.includes("• Explored"), `${plugin.name}: replay missing Explored heading:\n${replayedText}`);
+      assert.ok(!replayedText.includes("• Exploring"), `${plugin.name}: replay stuck in Exploring state:\n${replayedText}`);
+    }
   }
 });
