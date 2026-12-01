@@ -1,6 +1,6 @@
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test, vi } from "vitest";
+import { test, vi } from "vitest";
 import { getSelectListTheme, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
@@ -72,16 +72,6 @@ function createTheme(colorMode: "truecolor" | "256color" = "256color"): Theme {
 }
 
 const theme = createTheme();
-const originalNoColor = process.env.NO_COLOR;
-
-beforeEach(() => {
-  delete process.env.NO_COLOR;
-});
-
-afterEach(() => {
-  if (originalNoColor === undefined) delete process.env.NO_COLOR;
-  else process.env.NO_COLOR = originalNoColor;
-});
 
 test("header uses borderless 2-line Codex v0.172.0 layout with Pi branding", () => {
   const header = new CodexHeader({

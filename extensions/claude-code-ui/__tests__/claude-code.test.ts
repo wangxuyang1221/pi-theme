@@ -16,6 +16,7 @@ import { BashGroups } from "../../../shared/ui/bash-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { registerClaudeGenericToolRenderer } from "../src/claude-tools.js";
 import { registerClaudeTools } from "../src/tools.js";
+import { withEnv } from "../../../test-support/env.js";
 
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
@@ -189,50 +190,44 @@ test("ClaudeEditor renders transparent hairlines and toggles bash mode on leadin
 });
 
 test("ClaudeEditor tints software cursor pink in bash mode and skips hardware cursor and NO_COLOR", () => {
-  const savedNoColor = process.env.NO_COLOR;
-  delete process.env.NO_COLOR;
-  try {
-    const theme = loadClaudeTheme();
-    let showHardwareCursor = false;
-    const editor = new ClaudeEditor(
-      {
-        ...createFakeTui(),
-        getShowHardwareCursor: () => showHardwareCursor,
-      } as unknown as TUI,
-      createEditorTheme(),
-      createFakeKeybindings(),
-      () => theme,
-    );
-    editor.focused = true;
+  const theme = loadClaudeTheme();
+  let showHardwareCursor = false;
+  const editor = new ClaudeEditor(
+    {
+      ...createFakeTui(),
+      getShowHardwareCursor: () => showHardwareCursor,
+    } as unknown as TUI,
+    createEditorTheme(),
+    createFakeKeybindings(),
+    () => theme,
+  );
+  editor.focused = true;
 
-    const extractFakeCursor = (line: string) => line.match(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/)?.[1] ?? "";
-    const pinkAnsi = "38;2;234;138;184m";
+  const extractFakeCursor = (line: string) => line.match(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/)?.[1] ?? "";
+  const pinkAnsi = "38;2;234;138;184m";
 
-    editor.setText("normal prompt");
-    const normalRow = editor.render(80)[1]!;
-    assert.ok(!extractFakeCursor(normalRow).includes(pinkAnsi), "normal prompt must not tint cursor pink");
+  editor.setText("normal prompt");
+  const normalRow = editor.render(80)[1]!;
+  assert.ok(!extractFakeCursor(normalRow).includes(pinkAnsi), "normal prompt must not tint cursor pink");
 
-    editor.setText("!git status");
-    const bashRow = editor.render(80)[1]!;
-    assert.ok(bashRow.includes("\x1b_pi:c\x07\x1b_pi:fc\x07"), "CURSOR_MARKER must stay adjacent to FAKE_CURSOR_START");
-    assert.ok(extractFakeCursor(bashRow).includes(pinkAnsi), "bash mode software cursor must be pink");
+  editor.setText("!git status");
+  const bashRow = editor.render(80)[1]!;
+  assert.ok(bashRow.includes("\x1b_pi:c\x07\x1b_pi:fc\x07"), "CURSOR_MARKER must stay adjacent to FAKE_CURSOR_START");
+  assert.ok(extractFakeCursor(bashRow).includes(pinkAnsi), "bash mode software cursor must be pink");
 
-    editor.setText("!echo line1\nline2");
-    const multiBash = editor.render(80);
-    assert.ok(extractFakeCursor(multiBash[2]!).includes(pinkAnsi), "bash mode software cursor must tint on second line");
+  editor.setText("!echo line1\nline2");
+  const multiBash = editor.render(80);
+  assert.ok(extractFakeCursor(multiBash[2]!).includes(pinkAnsi), "bash mode software cursor must tint on second line");
 
-    showHardwareCursor = true;
-    const hwBash = editor.render(80);
-    assert.ok(!extractFakeCursor(hwBash[2]!).includes(pinkAnsi), "hardware cursor mode must skip pink cursor tint");
-    showHardwareCursor = false;
+  showHardwareCursor = true;
+  const hwBash = editor.render(80);
+  assert.ok(!extractFakeCursor(hwBash[2]!).includes(pinkAnsi), "hardware cursor mode must skip pink cursor tint");
+  showHardwareCursor = false;
 
-    process.env.NO_COLOR = "1";
+  withEnv({ NO_COLOR: "1" }, () => {
     const noColorBash = editor.render(80);
     assert.ok(!extractFakeCursor(noColorBash[2]!).includes(pinkAnsi), "NO_COLOR must skip pink cursor tint");
-  } finally {
-    if (savedNoColor === undefined) delete process.env.NO_COLOR;
-    else process.env.NO_COLOR = savedNoColor;
-  }
+  });
 });
 
 test("ClaudeFooter shows Shift+Tab thinking status, bash mode, branch, context, and live rate", () => {
