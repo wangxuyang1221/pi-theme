@@ -1,5 +1,6 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
+  countHiddenSourceLines,
   registerTools,
   type ToolLayout,
   type ToolFactories,
@@ -29,12 +30,13 @@ export const claudeTools: ToolLayout = {
   applied: (theme, width) => renderClaudeConnectorLine("Updated file", "muted", theme, width),
   writeSummary: (path, added, theme, width) => renderClaudeMutationSummary("write", path, { added, removed: 0 }, true, theme, width),
   collapsedLines: (tool, pureAddition) => tool === "write" && pureAddition ? 10 : 14,
-  diff({ tool, path, visible, highlighted, stats, pureAddition, remaining, theme, width, expandKeys }) {
+  diff({ tool, path, visible, allLines, highlighted, stats, pureAddition, theme, width, expandKeys }) {
     const lines = [
       renderClaudeMutationSummary(tool, path, stats, pureAddition, theme, width),
       ...renderClaudeDiff(visible, theme, width, path, getDisplayLineNumberWidth(visible), tool === "write" && pureAddition, highlighted),
     ];
-    if (remaining > 0) lines.push(renderClaudeDiffTruncation(remaining, theme, width, expandKeys));
+    const hiddenLines = countHiddenSourceLines(allLines, visible);
+    if (hiddenLines > 0) lines.push(renderClaudeDiffTruncation(hiddenLines, theme, width, expandKeys));
     return lines;
   },
 };

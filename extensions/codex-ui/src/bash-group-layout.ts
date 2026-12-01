@@ -1,7 +1,8 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import { sanitizeDiffSource } from "../../../shared/ui/diff-source.js";
+import { cleanTerminalText as clean } from "../../../shared/ui/explore-output.js";
 import { fitToWidth, normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
 import { codexToolMarker, colorModeOf } from "./codex-palette.js";
@@ -44,12 +45,6 @@ const EXIT_CODE_RE = /^Command exited with code (-?[1-9]\d*)$/u;
 const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/u;
 const EXTENDED_TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds\. The shell exited with code -?\d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.$/u;
 const FOOTER_RE = /^\[Showing (?:lines \d+-\d+ of \d+(?: \([^\n()]+ limit\))?|last [^\n()]+ of line \d+ \(line is [^\n()]+\))\. (Full output: |Could not save the full output: )([\s\S]*)\]$/u;
-
-function clean(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu, "")
-    .replace(/\t/gu, "  ");
-}
 
 function cleanWarningValue(text: string, maxCodePoints?: number): string {
   const sanitized = clean(sanitizeDiffSource(text))

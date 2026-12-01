@@ -1,33 +1,15 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test } from "vitest";
+import { test } from "vitest";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { getThemeByName } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import { CODEX_WORKING_FRAME_MS, WORKING_FRAME_MS, Working, WorkingActivity, workingFrameKey } from "../src/working.js";
 import { CodexFooter } from "../src/footer.js";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
+import { withEnv } from "../../../test-support/env.js";
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 
 const theme = getThemeByName("dark")!;
 const defaultInterruptKey = () => bindingText(new TestKeybindingsManager(), "app.interrupt", { shortEscape: true });
-
-const originalNoColor = process.env.NO_COLOR;
-const originalReduced = process.env.CODEX_REDUCED_MOTION;
-const originalGenericReduced = process.env.REDUCED_MOTION;
-
-beforeEach(() => {
-  delete process.env.CODEX_REDUCED_MOTION;
-  delete process.env.REDUCED_MOTION;
-  delete process.env.NO_COLOR;
-});
-
-afterEach(() => {
-  if (originalNoColor === undefined) delete process.env.NO_COLOR;
-  else process.env.NO_COLOR = originalNoColor;
-  if (originalReduced === undefined) delete process.env.CODEX_REDUCED_MOTION;
-  else process.env.CODEX_REDUCED_MOTION = originalReduced;
-  if (originalGenericReduced === undefined) delete process.env.REDUCED_MOTION;
-  else process.env.REDUCED_MOTION = originalGenericReduced;
-});
 
 test("working renders shimmering bullet, whole-grapheme summary_shimmer, and elapsed time until settlement", () => {
   let now = 0;
@@ -68,24 +50,24 @@ test("working separates reduced motion from NO_COLOR and blinks on 256-color", (
   activity.start();
 
   // Reduced motion omits bullet and trailing space (ReducedMotionIndicator::Hidden).
-  process.env.CODEX_REDUCED_MOTION = "1";
-  const reduced = new Working(activity, () => theme, defaultInterruptKey);
-  assert.equal(stripTerminalSequences(reduced.render(100)[0]!), "Working (0s • esc to interrupt)");
-  assert.equal(workingFrameKey(0), "r:0");
-  assert.equal(workingFrameKey(999), "r:0");
-  assert.equal(workingFrameKey(1000), "r:1");
+  withEnv({ CODEX_REDUCED_MOTION: "1" }, () => {
+    const reduced = new Working(activity, () => theme, defaultInterruptKey);
+    assert.equal(stripTerminalSequences(reduced.render(100)[0]!), "Working (0s • esc to interrupt)");
+    assert.equal(workingFrameKey(0), "r:0");
+    assert.equal(workingFrameKey(999), "r:0");
+    assert.equal(workingFrameKey(1000), "r:1");
+  });
 
   // NO_COLOR disables custom truecolor escapes without turning on reduced motion.
-  delete process.env.CODEX_REDUCED_MOTION;
-  process.env.NO_COLOR = "1";
-  const noColor = new Working(activity, () => theme, defaultInterruptKey);
-  now = 0;
-  assert.ok(stripTerminalSequences(noColor.render(100)[0]!).startsWith("• Working "));
-  now = 600;
-  assert.ok(stripTerminalSequences(noColor.render(100)[0]!).startsWith("◦ Working "));
+  withEnv({ CODEX_REDUCED_MOTION: undefined, NO_COLOR: "1" }, () => {
+    const noColor = new Working(activity, () => theme, defaultInterruptKey);
+    now = 0;
+    assert.ok(stripTerminalSequences(noColor.render(100)[0]!).startsWith("• Working "));
+    now = 600;
+    assert.ok(stripTerminalSequences(noColor.render(100)[0]!).startsWith("◦ Working "));
+  });
 
   // 256-color blinks • / ◦ every 600ms and uses static dim Working header.
-  delete process.env.NO_COLOR;
   const theme256 = Object.assign(Object.create(theme), { getColorMode: () => "256color" });
   const lowColor = new Working(activity, () => theme256, defaultInterruptKey);
   now = 0;

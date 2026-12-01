@@ -16,6 +16,7 @@ import { BashGroups } from "../../../shared/ui/bash-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { registerClaudeGenericToolRenderer } from "../src/claude-tools.js";
 import { registerClaudeTools } from "../src/tools.js";
+import { withEnv } from "../../../test-support/env.js";
 
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
@@ -189,50 +190,44 @@ test("ClaudeEditor renders transparent hairlines and toggles bash mode on leadin
 });
 
 test("ClaudeEditor tints software cursor pink in bash mode and skips hardware cursor and NO_COLOR", () => {
-  const savedNoColor = process.env.NO_COLOR;
-  delete process.env.NO_COLOR;
-  try {
-    const theme = loadClaudeTheme();
-    let showHardwareCursor = false;
-    const editor = new ClaudeEditor(
-      {
-        ...createFakeTui(),
-        getShowHardwareCursor: () => showHardwareCursor,
-      } as unknown as TUI,
-      createEditorTheme(),
-      createFakeKeybindings(),
-      () => theme,
-    );
-    editor.focused = true;
+  const theme = loadClaudeTheme();
+  let showHardwareCursor = false;
+  const editor = new ClaudeEditor(
+    {
+      ...createFakeTui(),
+      getShowHardwareCursor: () => showHardwareCursor,
+    } as unknown as TUI,
+    createEditorTheme(),
+    createFakeKeybindings(),
+    () => theme,
+  );
+  editor.focused = true;
 
-    const extractFakeCursor = (line: string) => line.match(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/)?.[1] ?? "";
-    const pinkAnsi = "38;2;234;138;184m";
+  const extractFakeCursor = (line: string) => line.match(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/)?.[1] ?? "";
+  const pinkAnsi = "38;2;234;138;184m";
 
-    editor.setText("normal prompt");
-    const normalRow = editor.render(80)[1]!;
-    assert.ok(!extractFakeCursor(normalRow).includes(pinkAnsi), "normal prompt must not tint cursor pink");
+  editor.setText("normal prompt");
+  const normalRow = editor.render(80)[1]!;
+  assert.ok(!extractFakeCursor(normalRow).includes(pinkAnsi), "normal prompt must not tint cursor pink");
 
-    editor.setText("!git status");
-    const bashRow = editor.render(80)[1]!;
-    assert.ok(bashRow.includes("\x1b_pi:c\x07\x1b_pi:fc\x07"), "CURSOR_MARKER must stay adjacent to FAKE_CURSOR_START");
-    assert.ok(extractFakeCursor(bashRow).includes(pinkAnsi), "bash mode software cursor must be pink");
+  editor.setText("!git status");
+  const bashRow = editor.render(80)[1]!;
+  assert.ok(bashRow.includes("\x1b_pi:c\x07\x1b_pi:fc\x07"), "CURSOR_MARKER must stay adjacent to FAKE_CURSOR_START");
+  assert.ok(extractFakeCursor(bashRow).includes(pinkAnsi), "bash mode software cursor must be pink");
 
-    editor.setText("!echo line1\nline2");
-    const multiBash = editor.render(80);
-    assert.ok(extractFakeCursor(multiBash[2]!).includes(pinkAnsi), "bash mode software cursor must tint on second line");
+  editor.setText("!echo line1\nline2");
+  const multiBash = editor.render(80);
+  assert.ok(extractFakeCursor(multiBash[2]!).includes(pinkAnsi), "bash mode software cursor must tint on second line");
 
-    showHardwareCursor = true;
-    const hwBash = editor.render(80);
-    assert.ok(!extractFakeCursor(hwBash[2]!).includes(pinkAnsi), "hardware cursor mode must skip pink cursor tint");
-    showHardwareCursor = false;
+  showHardwareCursor = true;
+  const hwBash = editor.render(80);
+  assert.ok(!extractFakeCursor(hwBash[2]!).includes(pinkAnsi), "hardware cursor mode must skip pink cursor tint");
+  showHardwareCursor = false;
 
-    process.env.NO_COLOR = "1";
+  withEnv({ NO_COLOR: "1" }, () => {
     const noColorBash = editor.render(80);
     assert.ok(!extractFakeCursor(noColorBash[2]!).includes(pinkAnsi), "NO_COLOR must skip pink cursor tint");
-  } finally {
-    if (savedNoColor === undefined) delete process.env.NO_COLOR;
-    else process.env.NO_COLOR = savedNoColor;
-  }
+  });
 });
 
 test("ClaudeFooter shows Shift+Tab thinking status, bash mode, branch, context, and live rate", () => {
@@ -447,7 +442,7 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
   );
   assert.match(stripTerminalSequences(noMatchGrep.render(80).join("\n")), /⎿  No matches found/);
 
-  // Context lines do not inflate grep match count (using Pi's real `<path>:<n>: ` / `<path>-<n>- ` format).
+  // With explicit context > 0, count non-empty non-separator lines rather than regex-guessing matches.
   const ctxGrep = grepRender.renderResult!(
     {
       content: [{ type: "text", text: "src/a.ts-1- before\nsrc/a.ts:2: hit\nsrc/a.ts-3- after\n--\nsrc/b.ts:9: hit2" }],
@@ -455,9 +450,9 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
     },
     { expanded: false, isPartial: false },
     claudeTheme,
-    { state: grepState, cwd: "/repo", isError: false, outputPad: 0 } as never,
+    { state: grepState, cwd: "/repo", isError: false, outputPad: 0, args: { pattern: "hit", context: 1 } } as never,
   );
-  assert.match(stripTerminalSequences(ctxGrep.render(80).join("\n")), /⎿  Found 2 matches/);
+  assert.match(stripTerminalSequences(ctxGrep.render(80).join("\n")), /⎿  Found 4 lines/);
 
   // S4: Expanding 38 find results renders all 38 files + truncation notice.
   const findRender = resolver("find", () => fallbackLs)!;
@@ -492,23 +487,31 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
   assert.match(bracketText, /\[id\]/);
   assert.doesNotMatch(bracketText, /empty directory/);
 
-  // S3: Context line containing timestamp colons (`f-1- 12:30:45`) is NOT counted as a grep match,
-  // and date filenames (`2026-11-28.log:7: hit`) are NOT misclassified by `-11-`.
+  // With explicit context > 0, both timestamp context lines and date filenames report total lines cleanly,
+  // while hyphenated filenames without context count accurately as matches.
   const colonCtxGrep = grepRender.renderResult!(
     { content: [{ type: "text", text: "f-1- 12:30:45\nf:2: hit" }], details: {} },
     { expanded: false, isPartial: false },
     claudeTheme,
-    { state: {}, cwd: "/repo", isError: false, outputPad: 0 } as never,
+    { state: {}, cwd: "/repo", isError: false, outputPad: 0, args: { pattern: "hit", context: 1 } } as never,
   );
-  assert.match(stripTerminalSequences(colonCtxGrep.render(80).join("\n")), /⎿  Found 1 match/);
+  assert.match(stripTerminalSequences(colonCtxGrep.render(80).join("\n")), /⎿  Found 2 lines/);
 
   const dateFileGrep = grepRender.renderResult!(
     { content: [{ type: "text", text: "2026-11-28.log:7: hit\n2026-11-28.log-8- next" }], details: {} },
     { expanded: false, isPartial: false },
     claudeTheme,
-    { state: {}, cwd: "/repo", isError: false, outputPad: 0 } as never,
+    { state: {}, cwd: "/repo", isError: false, outputPad: 0, args: { pattern: "hit", context: 1 } } as never,
   );
-  assert.match(stripTerminalSequences(dateFileGrep.render(80).join("\n")), /⎿  Found 1 match/);
+  assert.match(stripTerminalSequences(dateFileGrep.render(80).join("\n")), /⎿  Found 2 lines/);
+
+  const hyphenFileGrep = grepRender.renderResult!(
+    { content: [{ type: "text", text: "chapter-1- notes.md:7: target" }], details: {} },
+    { expanded: false, isPartial: false },
+    claudeTheme,
+    { state: {}, cwd: "/repo", isError: false, outputPad: 0, args: { pattern: "target" } } as never,
+  );
+  assert.match(stripTerminalSequences(hyphenFileGrep.render(80).join("\n")), /⎿  Found 1 match/);
 });
 
 test("extension preserves claude-code theme on session start/reload and applies Claude Markdown and hidden thinking label", async () => {

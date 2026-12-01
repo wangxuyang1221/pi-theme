@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { afterEach, beforeEach, test, vi } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import {
   initTheme,
   ToolExecutionComponent,
@@ -122,15 +122,8 @@ function createMutableThemeProxy(initialBackend: Theme): {
 }
 
 const theme = createTheme();
-const originalNoColor = process.env.NO_COLOR;
-
-beforeEach(() => {
-  delete process.env.NO_COLOR;
-});
 
 afterEach(() => {
-  if (originalNoColor === undefined) delete process.env.NO_COLOR;
-  else process.env.NO_COLOR = originalNoColor;
   vi.useRealTimers();
   highlightCodeMock.mockClear();
   keyHintMock.mockClear();

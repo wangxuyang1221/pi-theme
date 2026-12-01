@@ -6,14 +6,15 @@ import { bindingText } from "../../../shared/ui/keybinding-hints.js";
 import {
   fitToWidth,
   formatHomePath,
+  middleEllipsis,
   normalizeWidth,
   paintBackground,
   paintForeground,
 } from "../../../shared/ui/layout.js";
 import { tintFakeCursor } from "../../../shared/ui/profile-editor.js";
+import { elapsedLabel } from "../../../shared/ui/working-session.js";
 import { CLAUDE_RGB, fgRgb, renderShimmerText } from "./claude-palette.js";
 
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const SIDE_INSET = 1;
 const CLAUDE_PLACEHOLDER = 'Try "refactor retry backoff"';
 
@@ -32,32 +33,6 @@ const CLAUDE_VERBS = [
   "Channeling…",
   "Percolating…",
 ] as const;
-
-function middleEllipsis(path: string, width: number): string {
-  if (visibleWidth(path) <= width || width < 8) return path;
-  const parts = path.split("/");
-  let tail = parts.pop() ?? "";
-  const head = parts.shift() ?? "";
-  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= width) {
-    tail = `${parts.pop()}/${tail}`;
-  }
-  const joined = `${head}/…/${tail}`;
-  return visibleWidth(joined) <= width ? joined : `…${keepEnd(tail, width - 1)}`;
-}
-
-function keepEnd(text: string, width: number): string {
-  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), part => part.segment);
-  const kept: string[] = [];
-  let used = 0;
-  for (let index = graphemes.length - 1; index >= 0; index--) {
-    const segment = graphemes[index]!;
-    const segmentWidth = visibleWidth(segment);
-    if (used + segmentWidth > width) break;
-    kept.push(segment);
-    used += segmentWidth;
-  }
-  return kept.reverse().join("");
-}
 
 function centerText(text: string, width: number): string {
   const fitted = fitToWidth(text, width, { ellipsis: "…" });
@@ -369,14 +344,6 @@ export function renderClaudeFooter(input: ClaudeFooterInput): string[] {
   const lines = [fitToWidth(`${pad}${splitRow(left, right, inner, 2)}`, safeWidth)];
   if (status) lines.push(fitToWidth(theme.fg("muted", `${pad} ${status}`), safeWidth));
   return lines;
-}
-
-function elapsedLabel(elapsed: number): string {
-  const total = Math.floor(elapsed / 1000);
-  if (total < 60) return `${total}s`;
-  const seconds = String(total % 60).padStart(2, "0");
-  if (total < 3600) return `${Math.floor(total / 60)}m ${seconds}s`;
-  return `${Math.floor(total / 3600)}h ${String(Math.floor(total / 60) % 60).padStart(2, "0")}m ${seconds}s`;
 }
 
 function formatTokenCount(tokens: number): string {

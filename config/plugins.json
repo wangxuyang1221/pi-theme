@@ -1,0 +1,10 @@
+[
+  {
+    "name": "codex-ui",
+    "theme": "codex-pi"
+  },
+  {
+    "name": "claude-code-ui",
+    "theme": "claude-code"
+  }
+]

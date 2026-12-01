@@ -25,7 +25,7 @@
     "clean": "node ./scripts/clean.mjs",
     "build": "pnpm run clean && pnpm -r --filter \"./extensions/*\" run build",
     "build:codex-ui": "pnpm --filter codex-ui run build",
-    "typecheck": "tsc -p extensions/codex-ui/tsconfig.json && tsc -p extensions/claude-code-ui/tsconfig.json",
+    "typecheck": "node ./scripts/typecheck.mjs",
     "test": "node ./scripts/test.mjs",
     "check": "pnpm run repository:check && pnpm run secrets:check && pnpm run build && pnpm run typecheck && pnpm run typecheck:tests && pnpm test && pnpm run package:check && pnpm run host:check",
     "check:staged": "node ./scripts/check-commit.mjs",

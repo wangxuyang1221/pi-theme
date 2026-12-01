@@ -1,6 +1,7 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { cleanTerminalText as clean } from "../../../shared/ui/explore-output.js";
 import { fitToWidth, normalizeWidth } from "../../../shared/ui/layout.js";
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { fileFailureStatus, toolStatusColor } from "../../../shared/ui/tool-status.js";
@@ -9,12 +10,6 @@ import { codexToolMarker } from "./codex-palette.js";
 const PREVIEW_LINES = 3;
 const EXPANDED_LINES = 40;
 const PREVIEW_CHARS = 512;
-
-function clean(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu, "")
-    .replace(/\t/gu, "  ");
-}
 
 function sourceKey(member: ReadRow): string {
   return `read-source\0${member.cache.identity(member)}\0${member.revision}\0${member.offset}\0${member.limit}`;

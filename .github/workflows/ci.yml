@@ -126,6 +126,7 @@ jobs:
           set -o pipefail
           pnpm run build
           node --test .cursor/skills/verify-pi-codex-ui/scripts/runtime-support.test.mjs
+          node --test .cursor/skills/verify-pi-codex-ui/scripts/thinking-cache.test.mjs
           conda run -n codex-py312 python -m unittest discover -s .cursor/skills/verify-pi-codex-ui/scripts -p 'test_*.py'
           conda run -n codex-py312 python -m unittest discover -s test-support/fixtures/working
           pnpm run tool-status:check 2>&1 | tee .tmp/test-results/host.log
@@ -137,6 +138,7 @@ jobs:
             conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py "$mode" --pi-compat
             conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-claude-code-ui/scripts/cli.py "$mode"
             conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-$mode" --mode "$mode"
+            conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-claude-$mode" --mode "$mode" --extension extensions/claude-code-ui/dist/index.js
           done
       - name: Upload host evidence
         if: always()

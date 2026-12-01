@@ -6,10 +6,19 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 
 import { renderBashGroup } from "./bash-group-layout.js";
 import { codexToolMarker, diffBgAnsi } from "./codex-palette.js";
+import {
+  cleanInlineText,
+  cleanTerminalText,
+  extractResultText,
+  parseExploreOutput,
+  resolveExploreCallStatus,
+  wrapExpandedLines,
+  type ExploreToolKind,
+} from "../../../shared/ui/explore-output.js";
 import {
   fitToWidth,
   normalizeOutputPad,
@@ -23,11 +32,13 @@ import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js
 import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import { fileFailureStatus, type ToolFailureStatus } from "../../../shared/ui/tool-status.js";
 import {
+  collapseVisualDiffRows,
   registerTools,
   type ToolLayout,
   type ToolFactories,
   type ToolRenderServices,
   type DisplayDiffLine,
+  type VisualRowCount,
   getDisplayLineNumberWidth,
   highlightDiffLine,
 } from "../../../shared/ui/native-tools.js";
@@ -138,9 +149,9 @@ function formatEditTitle(action: string, path: string, theme: Theme, suffix = ""
   return parts.join(" ");
 }
 
-function renderDiffTruncationFooter(remaining: number, theme: Theme, width: number, expandKeys: string): string {
+export function renderDiffTruncationFooter(hiddenRows: VisualRowCount, theme: Theme, width: number, expandKeys: string): string {
   return fitToWidth(
-    theme.fg("dim", `${DIFF_INDENT}… +${remaining} ${remaining === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`),
+    theme.fg("dim", `${DIFF_INDENT}… +${hiddenRows} ${hiddenRows === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`),
     width,
     { ellipsis: "…" },
   );
@@ -153,7 +164,7 @@ function formatDiffStats(stats: { added: number; removed: number }, theme: Theme
 
 const ASCII_PRINTABLE_RE = /^[\x20-\x7e]*$/u;
 
-function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): number {
+function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): VisualRowCount {
   let total = 0;
   for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i]!;
@@ -168,7 +179,7 @@ function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: num
     const wrapped = wrapTextWithAnsi(line.text, codeRoom);
     total += wrapped.length > 0 ? wrapped.length : 1;
   }
-  return total;
+  return total as VisualRowCount;
 }
 
 function formatLineCount(count: number): string {
@@ -201,18 +212,24 @@ export const codexTools: ToolLayout = {
   },
   applied: (theme, width) => fitToWidth(`${theme.fg("dim", "  └ ")}${theme.fg("dim", "Applied")}`, width, { ellipsis: "…" }),
   collapsedLines: () => COLLAPSED_DIFF_LINES,
-  diff({ visible, allLines, theme, width, path, highlighted, expanded, remaining, expandKeys }) {
+  diff({ visible, allLines, collapsedLimit, theme, width, path, highlighted, expanded, expandKeys }) {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
     const lineNumberWidth = getDisplayLineNumberWidth(allLines);
     const rendered = renderDisplayDiff(visible, theme, safeWidth, path, highlighted, lineNumberWidth);
-    if (!expanded && (remaining > 0 || rendered.length > COLLAPSED_DIFF_LINES)) {
-      const capped = rendered.slice(0, COLLAPSED_DIFF_LINES);
+    if (!expanded) {
       const codeRoom = Math.max(1, safeWidth - (DIFF_INDENT.length + lineNumberWidth + 2));
-      const hiddenRemaining = remaining > 0 ? countWrappedDiffRows(allLines, visible.length, codeRoom) : 0;
-      const hiddenVisual = Math.max(0, rendered.length - capped.length) + hiddenRemaining;
-      capped.push(renderDiffTruncationFooter(hiddenVisual, theme, safeWidth, expandKeys));
-      return capped;
+      const { lines, hiddenRows } = collapseVisualDiffRows(
+        rendered,
+        allLines,
+        visible.length,
+        collapsedLimit,
+        (startIndex) => countWrappedDiffRows(allLines, startIndex, codeRoom),
+      );
+      if (hiddenRows > 0) {
+        lines.push(renderDiffTruncationFooter(hiddenRows, theme, safeWidth, expandKeys));
+      }
+      return lines;
     }
     return rendered;
   },
@@ -225,25 +242,6 @@ export function registerCodexTools(pi: ExtensionAPI, factories?: ToolFactories, 
 // ============================================================================
 // Generic Exploring & PowerShell Tool Renderers (grep, find, ls, powershell)
 // ============================================================================
-
-function cleanLine(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu, "")
-    .replace(/\t/gu, "  ");
-}
-
-function cleanInline(text: string): string {
-  return cleanLine(text)
-    .replace(/[\r\n]+/gu, " ")
-    .trim();
-}
-
-function extractResultText(content: readonly { type: string; text?: string }[] | undefined): string {
-  return (content ?? [])
-    .filter(block => block.type === "text" && typeof block.text === "string")
-    .map(block => block.text!)
-    .join("\n");
-}
 
 function updateLines(lastComponent: Component | undefined, render: (width: number) => string[]): ResponsiveLinesComponent {
   if (lastComponent instanceof ResponsiveLinesComponent) {
@@ -259,39 +257,8 @@ function asRecord(args: unknown): Record<string, unknown> {
   return args && typeof args === "object" ? (args as Record<string, unknown>) : {};
 }
 
-const EXPLORE_EMPTY_SENTINEL: Record<"grep" | "find" | "ls", string> = {
-  grep: "No matches found",
-  find: "No files found matching pattern",
-  ls: "(empty directory)",
-};
-
-function parseExploreOutput(
-  kind: "grep" | "find" | "ls",
-  raw: string,
-  details: unknown,
-  args: Record<string, unknown>,
-): { emptySentinel?: string; bodyLines: string[]; notice?: string; itemCount: number; hasGrepContext: boolean } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { bodyLines: [], itemCount: 0, hasGrepContext: false };
-  if (!details && trimmed === EXPLORE_EMPTY_SENTINEL[kind]) {
-    return { emptySentinel: trimmed, bodyLines: [], itemCount: 0, hasGrepContext: false };
-  }
-
-  let body = raw;
-  let notice: string | undefined;
-  const noticeIndex = raw.lastIndexOf("\n\n[");
-  if (details && noticeIndex >= 0 && raw.trimEnd().endsWith("]")) {
-    body = raw.slice(0, noticeIndex);
-    notice = cleanInline(raw.slice(noticeIndex + 2));
-  }
-  const bodyLines = body ? body.replace(/\r\n/gu, "\n").split("\n") : [];
-  const nonEmptyLines = bodyLines.filter(line => line.trim().length > 0);
-  const hasGrepContext = kind === "grep" && typeof args.context === "number" && args.context > 0;
-  return { bodyLines, notice, itemCount: nonEmptyLines.length, hasGrepContext };
-}
-
 function createExploreToolRenderer(
-  kind: "grep" | "find" | "ls",
+  kind: ExploreToolKind,
   getKeybindings: () => KeybindingsManager | undefined,
 ): ToolRenderers {
   return {
@@ -304,9 +271,12 @@ function createExploreToolRenderer(
         if (!safeWidth) return [];
         const pad = resolveOutputPad(safeWidth, outputPad);
         const inner = safeWidth - pad * 2;
-        // Pi session history replay calls updateResult() without setArgsComplete(), so !isPartial marks settled calls.
-        const settled = !context.isPartial;
-        const status = !settled ? "running" : context.isError ? "failed" : "completed";
+        const status = resolveExploreCallStatus({
+          isPartial: context.isPartial,
+          isError: Boolean(context.isError),
+          executionStarted: Boolean(context.executionStarted),
+        });
+        const settled = status !== "running" && status !== "pending";
         const marker = codexToolMarker(theme, status, "explore");
         const heading = fitToWidth(
           `${marker} ${theme.bold(theme.fg("toolTitle", settled ? "Explored" : "Exploring"))}`,
@@ -332,18 +302,13 @@ function createExploreToolRenderer(
           const status = fileFailureStatus(result.content);
           const color = status === "interrupted" ? "warning" : "error";
           if (!expanded) {
-            const first = cleanInline(raw.split("\n", 1)[0] ?? "") || `${kind} failed`;
+            const first = cleanInlineText(raw.split("\n", 1)[0] ?? "") || `${kind} failed`;
             return padOutputLines([fitToWidth(`${indent}${theme.fg(color, first)}`, inner, { ellipsis: "…" })], safeWidth, pad);
           }
           const errLines = raw ? raw.replace(/\r\n/gu, "\n").split("\n") : [`${kind} failed`];
-          const out: string[] = [];
-          for (const line of errLines) {
-            const cleaned = cleanLine(line);
-            const wrapped = cleaned ? wrapTextWithAnsi(cleaned, contentWidth) : [""];
-            for (const segment of wrapped.length > 0 ? wrapped : [""]) {
-              out.push(fitToWidth(`${indent}${theme.fg(color, segment)}`, inner, { ellipsis: "…" }));
-            }
-          }
+          const out = wrapExpandedLines(errLines, contentWidth, (segment) =>
+            fitToWidth(`${indent}${theme.fg(color, segment)}`, inner, { ellipsis: "…" }),
+          );
           return padOutputLines(out, safeWidth, pad);
         }
         const parsed = parseExploreOutput(kind, raw, result.details, asRecord(context.args));
@@ -366,23 +331,18 @@ function createExploreToolRenderer(
             const hint = expandKeys ? ` (${expandKeys} to expand)` : "";
             out.push(fitToWidth(`${indent}${theme.fg("dim", `${parsed.itemCount} ${noun}${hint}`)}`, inner, { ellipsis: "…" }));
           }
-          if (parsed.notice) {
-            for (const wrapped of wrapTextWithAnsi(parsed.notice, contentWidth)) {
+          for (const notice of parsed.notices) {
+            for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
               out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }
           return out.length > 0 ? padOutputLines(out, safeWidth, pad) : [];
         }
-        const out: string[] = [];
-        for (const line of parsed.bodyLines) {
-          const cleaned = cleanLine(line);
-          const wrapped = cleaned ? wrapTextWithAnsi(cleaned, contentWidth) : [""];
-          for (const segment of wrapped.length > 0 ? wrapped : [""]) {
-            out.push(fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }));
-          }
-        }
-        if (parsed.notice) {
-          for (const wrapped of wrapTextWithAnsi(parsed.notice, contentWidth)) {
+        const out = wrapExpandedLines(parsed.bodyLines, contentWidth, (segment) =>
+          fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
+        );
+        for (const notice of parsed.notices) {
+          for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
             out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
           }
         }
@@ -392,14 +352,14 @@ function createExploreToolRenderer(
   };
 }
 
-function formatExploreDetail(kind: "grep" | "find" | "ls", args: Record<string, unknown>, theme: Theme, width: number): string {
+function formatExploreDetail(kind: ExploreToolKind, args: Record<string, unknown>, theme: Theme, width: number): string {
   const prefix = width >= 6 ? theme.fg("dim", "  └ ") : "";
   if (kind === "ls") {
-    const path = typeof args.path === "string" && args.path.trim() ? cleanInline(args.path) : ".";
+    const path = typeof args.path === "string" && args.path.trim() ? cleanInlineText(args.path) : ".";
     return fitToWidth(`${prefix}${theme.fg("accent", "List")} ${theme.fg("text", path)}`, width, { ellipsis: "…" });
   }
-  const pattern = typeof args.pattern === "string" ? cleanInline(args.pattern) : "";
-  const path = typeof args.path === "string" && args.path.trim() ? cleanInline(args.path) : "";
+  const pattern = typeof args.pattern === "string" ? cleanInlineText(args.pattern) : "";
+  const path = typeof args.path === "string" && args.path.trim() ? cleanInlineText(args.path) : "";
   const target = pattern && path
     ? `${theme.fg("text", pattern)}${theme.fg("dim", " in ")}${theme.fg("text", path)}`
     : theme.fg("text", pattern || path || ".");
@@ -417,11 +377,15 @@ function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager |
         if (!safeWidth) return [];
         const pad = resolveOutputPad(safeWidth, outputPad);
         const inner = safeWidth - pad * 2;
-        const settled = !context.isPartial;
-        const status = !settled ? "running" : context.isError ? "failed" : "completed";
+        const status = resolveExploreCallStatus({
+          isPartial: context.isPartial,
+          isError: Boolean(context.isError),
+          executionStarted: Boolean(context.executionStarted),
+        });
+        const settled = status !== "running" && status !== "pending";
         const marker = codexToolMarker(theme, status, "bash");
         const verb = !settled ? "Running" : context.isError ? "Failed" : "Ran";
-        const cmd = typeof record.command === "string" ? cleanInline(record.command) : "…";
+        const cmd = typeof record.command === "string" ? cleanInlineText(record.command) : "…";
         let styledCmd = theme.fg("text", cmd);
         try {
           const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
@@ -458,22 +422,16 @@ function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager |
           const nonBlank = normalizedLines.filter(line => line.trim().length > 0);
           const compactLines = nonBlank.length > 0 ? nonBlank : normalizedLines;
           const shown = compactLines.slice(-3);
-          const out = shown.map((line, i) => fitToWidth(`${theme.fg("dim", i === 0 ? elbow : contIndent)}${theme.fg("dim", cleanLine(line))}`, inner, { ellipsis: "…" }));
+          const out = shown.map((line, i) => fitToWidth(`${theme.fg("dim", i === 0 ? elbow : contIndent)}${theme.fg("dim", cleanTerminalText(line))}`, inner, { ellipsis: "…" }));
           if (compactLines.length > 3) {
             const hidden = compactLines.length - 3;
             out.push(fitToWidth(`${contIndent}${theme.fg("dim", `… +${hidden} earlier ${hidden === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, inner, { ellipsis: "…" }));
           }
           return padOutputLines(out, safeWidth, pad);
         }
-        const out: string[] = [];
-        for (const line of normalizedLines) {
-          const cleaned = cleanLine(line);
-          const wrapped = cleaned ? wrapTextWithAnsi(cleaned, contentWidth) : [""];
-          for (const segment of wrapped.length > 0 ? wrapped : [""]) {
-            const prefix = out.length === 0 ? elbow : contIndent;
-            out.push(fitToWidth(`${theme.fg("dim", prefix)}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }));
-          }
-        }
+        const out = wrapExpandedLines(normalizedLines, contentWidth, (segment, isFirst) =>
+          fitToWidth(`${theme.fg("dim", isFirst ? elbow : contIndent)}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
+        );
         return padOutputLines(out, safeWidth, pad);
       });
     },

@@ -7,9 +7,19 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import { visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
 
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
+import {
+  cleanInlineText,
+  cleanTerminalText as clean,
+  extractResultText,
+  parseExploreOutput,
+  resolveExploreCallStatus,
+  wrapExpandedLines,
+  type ExploreToolKind,
+  type ParsedExploreOutput,
+} from "../../../shared/ui/explore-output.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import {
   fitToWidth,
@@ -23,7 +33,7 @@ import {
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
 import { fileFailureStatus, toolStatusColor, type ToolStatus } from "../../../shared/ui/tool-status.js";
-import type { DisplayDiffLine } from "../../../shared/ui/native-tools.js";
+import type { DisplayDiffLine, SourceLineCount } from "../../../shared/ui/native-tools.js";
 import { CLAUDE_RGB, fgRgb } from "./claude-palette.js";
 
 const EXPANDED_READ_LINES = 45;
@@ -36,12 +46,6 @@ const ANSI_DIM = "\x1b[2m";
 const ANSI_INTENSITY_RESET = "\x1b[22m";
 const EXIT_CODE_RE = /^Command exited with code (-?[1-9]\d*)$/u;
 const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/u;
-
-function clean(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu, "")
-    .replace(/\t/gu, "  ");
-}
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -455,8 +459,8 @@ export function renderClaudeConnectorLine(
   return fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg(color, text)}`, width, { ellipsis: "…" });
 }
 
-export function renderClaudeDiffTruncation(remaining: number, theme: Theme, width: number, expandKeys: string): string {
-  return fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${remaining} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, width);
+export function renderClaudeDiffTruncation(hiddenLines: SourceLineCount, theme: Theme, width: number, expandKeys: string): string {
+  return fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${hiddenLines} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, width);
 }
 
 // ============================================================================
@@ -490,85 +494,27 @@ function resolveExpandKeys(getKeybindings: () => Pick<KeybindingsManager, "getKe
   return hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeybindings()).keyText("app.tools.expand");
 }
 
-const EMPTY_TOOL_MESSAGES: Record<"grep" | "find" | "ls", ReadonlySet<string>> = {
-  grep: new Set(["No matches found"]),
-  find: new Set(["No files found matching pattern"]),
-  ls: new Set(["(empty directory)"]),
-};
-
-// Pi's grep formats match lines as `<path>:<line>: <text>` and context lines as `<path>-<line>- <text>`.
-// Requiring the trailing space (or end-of-line on empty trimmed lines) prevents date filenames like
-// `2026-11-28.log:7: hit` from matching `-11-`, while still taking the earliest valid separator so
-// colons inside context text like `f-1- 12:30:45` do not override `-1- `.
-const GREP_FIRST_SEPARATOR = /^.+?(:\d+:(?: |$)|-\d+-(?: |$))/u;
-
-function hasTruncationMetadata(details: unknown): boolean {
-  if (!details || typeof details !== "object") return false;
-  const d = details as {
-    matchLimitReached?: number;
-    resultLimitReached?: number;
-    entryLimitReached?: number;
-    linesTruncated?: boolean;
-    truncation?: { truncated?: boolean };
-  };
-  return Boolean(
-    d.truncation?.truncated
-    || d.matchLimitReached !== undefined
-    || d.resultLimitReached !== undefined
-    || d.entryLimitReached !== undefined
-    || d.linesTruncated,
-  );
-}
-
-function splitGenericOutput(rawText: string, details: unknown): { bodyLines: string[]; notices: string[] } {
-  const trimmed = rawText.trim();
-  if (!trimmed) return { bodyLines: [], notices: [] };
-  const all = trimmed.split("\n");
-  if (!hasTruncationMetadata(details)) {
-    return { bodyLines: all, notices: [] };
-  }
-  // Pi appends truncation notices after a blank separator line (`\n\n[...]`), never as an unseparated filename.
-  const sepIndex = all.lastIndexOf("");
-  if (sepIndex > 0) {
-    const tail = all.slice(sepIndex + 1).map(l => l.trim()).filter(Boolean);
-    if (tail.length > 0 && tail.every(l => l.startsWith("[") && l.endsWith("]"))) {
-      return { bodyLines: all.slice(0, sepIndex), notices: tail };
-    }
-  }
-  return { bodyLines: all, notices: [] };
-}
-
 function summarizeGenericOutput(
-  toolName: "grep" | "find" | "ls",
-  bodyLines: readonly string[],
+  toolName: ExploreToolKind,
+  parsed: ParsedExploreOutput,
 ): { summary: string; expandable: boolean } {
-  if (bodyLines.length === 0) {
+  if (parsed.emptySentinel) {
+    return { summary: parsed.emptySentinel, expandable: false };
+  }
+  if (parsed.itemCount === 0) {
     const fallback = toolName === "grep" ? "No matches found" : toolName === "find" ? "No files found matching pattern" : "(empty directory)";
     return { summary: fallback, expandable: false };
   }
-  if (bodyLines.length === 1 && EMPTY_TOOL_MESSAGES[toolName].has(bodyLines[0]!.trim())) {
-    return { summary: bodyLines[0]!.trim(), expandable: false };
-  }
   if (toolName === "grep") {
-    let matches = 0;
-    let contexts = 0;
-    let unknown = 0;
-    for (const line of bodyLines) {
-      if (line === "--") continue;
-      const firstSep = GREP_FIRST_SEPARATOR.exec(line)?.[1];
-      if (firstSep?.startsWith(":")) matches++;
-      else if (firstSep?.startsWith("-")) contexts++;
-      else unknown++;
-    }
-    if (unknown === 0 && (matches > 0 || contexts > 0)) {
-      return { summary: `Found ${plural(matches, "match", "matches")}`, expandable: true };
-    }
-    return { summary: `Found ${plural(bodyLines.length, "line", "lines")}`, expandable: true };
+    const noun = parsed.hasGrepContext
+      ? plural(parsed.itemCount, "line", "lines")
+      : plural(parsed.itemCount, "match", "matches");
+    return { summary: `Found ${noun}`, expandable: true };
   }
   if (toolName === "find") {
-    return { summary: `Found ${plural(bodyLines.length, "file", "files")}`, expandable: true };
+    return { summary: `Found ${plural(parsed.itemCount, "file", "files")}`, expandable: true };
   }
-  return { summary: plural(bodyLines.length, "entry", "entries"), expandable: true };
+  return { summary: plural(parsed.itemCount, "entry", "entries"), expandable: true };
 }
 
 function formatGenericTruncationDetails(details: unknown): string | undefined {
@@ -620,7 +566,14 @@ export function registerClaudeGenericToolRenderer(
         const argText = formatGenericArgs(toolName, args as Record<string, unknown>);
         comp.setRenderer((width) => {
           const pad = resolveOutputPad(width, outputPad);
-          const status: ToolStatus = state.status ?? (context.executionStarted ? "running" : "pending");
+          const status = state.status ?? resolveExploreCallStatus(
+            {
+              isPartial: context.isPartial ?? true,
+              isError: Boolean(context.isError),
+              executionStarted: Boolean(context.executionStarted),
+            },
+            { distinguishPending: true },
+          );
           return padOutputLines([claudeCallHeading(theme, status, label, argText, width - pad * 2)], width, pad);
         }, { linesAlreadyFit: true });
         return comp;
@@ -629,34 +582,57 @@ export function registerClaudeGenericToolRenderer(
         const state = context.state as GenericRendererState;
         const outputPad = normalizeOutputPad(context.outputPad);
         const comp = compOf(context.lastComponent);
-        state.status = options.isPartial ? "running" : (context.isError ? "failed" : "completed");
+        state.status = resolveExploreCallStatus(
+          {
+            isPartial: options.isPartial,
+            isError: Boolean(context.isError),
+            executionStarted: true,
+          },
+          { distinguishPending: true },
+        );
         state.claudeCall?.invalidate();
 
         if (options.isPartial) {
           comp.setRenderer(() => [], { linesAlreadyFit: true });
           return comp;
         }
-        const rawText = result.content.filter(b => b.type === "text").map(b => clean(b.text ?? "")).join("\n");
-        const { bodyLines, notices } = splitGenericOutput(rawText, result.details);
+        const rawText = extractResultText(result.content);
+        const args = context.args && typeof context.args === "object" ? (context.args as Record<string, unknown>) : {};
+        const parsed = parseExploreOutput(toolName, rawText, result.details, args);
         const detailWarning = formatGenericTruncationDetails(result.details);
         comp.setRenderer((width) => {
-          const pad = resolveOutputPad(width, outputPad);
-          const inner = width - pad * 2;
+          const safeWidth = normalizeWidth(width);
+          if (!safeWidth) return [];
+          const pad = resolveOutputPad(safeWidth, outputPad);
+          const inner = safeWidth - pad * 2;
+          const indent = inner >= CONT_INDENT.length + 2 ? CONT_INDENT : "";
+          const lead = indent ? CONNECTOR : "";
+          const contentWidth = Math.max(1, inner - indent.length);
           if (context.isError) {
-            return padOutputLines([renderClaudeConnectorLine(bodyLines[0] ?? notices[0] ?? "Failed", "error", theme, inner)], width, pad);
+            if (!options.expanded) {
+              const first = cleanInlineText(rawText.split("\n", 1)[0] ?? "") || parsed.notices[0] || "Failed";
+              return padOutputLines([renderClaudeConnectorLine(first, "error", theme, inner)], width, pad);
+            }
+            const errLines = rawText ? rawText.replace(/\r\n/gu, "\n").split("\n") : [parsed.notices[0] ?? "Failed"];
+            const out = wrapExpandedLines(errLines, contentWidth, (segment, isFirst) =>
+              fitToWidth(`${theme.fg("dim", isFirst ? lead : indent)}${theme.fg("error", segment)}`, inner, { ellipsis: "…" }),
+            );
+            return padOutputLines(out, width, pad);
           }
-          const { summary, expandable } = summarizeGenericOutput(toolName, bodyLines);
+          const { summary, expandable } = summarizeGenericOutput(toolName, parsed);
           const expandKeys = resolveExpandKeys(getKeybindings, context);
           const hint = options.expanded || !expandable || !expandKeys ? "" : theme.fg("dim", ` (${expandKeys} to expand)`);
           const out = [fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("muted", summary)}${hint}`, inner)];
           if (options.expanded && expandable) {
-            for (const line of bodyLines) {
-              out.push(fitToWidth(`${CONT_INDENT}${theme.fg("toolOutput", line)}`, inner, { ellipsis: "…" }));
-            }
+            out.push(...wrapExpandedLines(parsed.bodyLines, contentWidth, (segment) =>
+              fitToWidth(`${indent}${theme.fg("toolOutput", segment)}`, inner, { ellipsis: "…" }),
+            ));
           }
-          const allNotices = notices.length > 0 ? notices : (detailWarning ? [detailWarning] : []);
+          const allNotices = parsed.notices.length > 0 ? parsed.notices : (detailWarning ? [detailWarning] : []);
           for (const notice of allNotices) {
-            out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", notice)}`, inner, { ellipsis: "…" }));
+            for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
+              out.push(fitToWidth(`${indent}${theme.fg("warning", wrapped)}`, inner, { ellipsis: "…" }));
+            }
           }
           return padOutputLines(out, width, pad);
         }, { linesAlreadyFit: true });

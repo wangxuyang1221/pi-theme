@@ -10,6 +10,6 @@
     "allowJs": true,
     "checkJs": false
   },
-  "include": ["extensions/**/__tests__/**/*.ts", "test-support/**/*.ts"],
+  "include": ["extensions/**/__tests__/**/*.ts", "test-support/**/*.ts", ".cursor/skills/**/scripts/*.ts"],
   "exclude": ["node_modules", "extensions/**/dist"]
 }

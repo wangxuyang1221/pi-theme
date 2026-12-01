@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterEach, beforeEach, test } from "vitest";
+import { test } from "vitest";
 import {
   AssistantMessageComponent,
   getSelectListTheme,
@@ -12,6 +12,7 @@ import {
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, type TUI } from "@earendil-works/pi-tui";
+import { withEnv } from "../../../test-support/env.js";
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 import {
   composerSurfaceBgAnsi,
@@ -28,25 +29,6 @@ import { registerCodexGenericToolRenderers } from "../src/tools.js";
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
 ) as { loadThemeFromPath: (path: string, colorMode: "truecolor" | "256color") => Theme };
-
-const originalNoColor = process.env.NO_COLOR;
-const originalReduced = process.env.CODEX_REDUCED_MOTION;
-const originalGenericReduced = process.env.REDUCED_MOTION;
-
-beforeEach(() => {
-  delete process.env.NO_COLOR;
-  delete process.env.CODEX_REDUCED_MOTION;
-  delete process.env.REDUCED_MOTION;
-});
-
-afterEach(() => {
-  if (originalNoColor === undefined) delete process.env.NO_COLOR;
-  else process.env.NO_COLOR = originalNoColor;
-  if (originalReduced === undefined) delete process.env.CODEX_REDUCED_MOTION;
-  else process.env.CODEX_REDUCED_MOTION = originalReduced;
-  if (originalGenericReduced === undefined) delete process.env.REDUCED_MOTION;
-  else process.env.REDUCED_MOTION = originalGenericReduced;
-});
 
 function loadCodexTheme(mode: "truecolor" | "256color" = "truecolor"): Theme {
   return themeModule.loadThemeFromPath(resolve("extensions/codex-ui/themes/codex-pi.json"), mode);
@@ -70,9 +52,10 @@ test("codex-palette computes exact softened Catppuccin status-line colors and co
   assert.equal(composerSurfaceBgAnsi(lightTheme), "\x1b[48;2;244;244;244m");
   assert.ok(paintMaxEffortPrompt(lightTheme).includes("38;2;176;98;0m"));
 
-  process.env.NO_COLOR = "1";
-  assert.equal(composerSurfaceBgAnsi(darkTheme), "");
-  assert.equal(diffBgAnsi(darkTheme, "added"), "");
+  withEnv({ NO_COLOR: "1" }, () => {
+    assert.equal(composerSurfaceBgAnsi(darkTheme), "");
+    assert.equal(diffBgAnsi(darkTheme, "added"), "");
+  });
 });
 
 test("shimmerBullet and summaryShimmer honor truecolor, 256color, reduced motion, RTL, and NO_COLOR", () => {
@@ -157,13 +140,10 @@ test("CodexEditor uses gold prompt and software cursor only on max thinking leve
   showHardwareCursor = false;
 
   // NO_COLOR skips gold cursor tinting.
-  process.env.NO_COLOR = "1";
-  try {
+  withEnv({ NO_COLOR: "1" }, () => {
     const noColorMax = editor.render(60);
     assert.ok(!extractFakeCursor(noColorMax[2]!).includes(goldAnsi), "NO_COLOR must skip gold cursor tint");
-  } finally {
-    delete process.env.NO_COLOR;
-  }
+  });
 
   // Bash mode overrides max prompt and cursor tint, using soft coral red (#f2877e).
   editor.setText("!git status");
