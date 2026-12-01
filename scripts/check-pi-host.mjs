@@ -3,6 +3,7 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { inspectPiHost } from "./pi-host.mjs";
+import { loadPluginRegistry } from "./plugins.mjs";
 
 const host = inspectPiHost();
 mkdirSync(resolve(".tmp"), { recursive: true });
@@ -16,7 +17,7 @@ try {
     TMPDIR: directory, TMP: directory, TEMP: directory, PI_OFFLINE: "1" });
   const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   const { builtInExtensions } = await import(pathToFileURL(join(host.root, "dist/extensions/index.js")).href);
-  for (const plugin of ["codex-ui", "claude-code-ui"]) {
+  for (const { name: plugin } of loadPluginRegistry()) {
     const root = resolve("extensions", plugin);
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
     assert.equal(manifest.pi.extensions.length, 1);

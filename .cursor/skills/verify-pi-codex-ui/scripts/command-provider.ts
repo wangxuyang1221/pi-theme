@@ -1,6 +1,6 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, type JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 // Substitute only the model service. Commands, tools, dialogs and storage stay real.
@@ -12,7 +12,7 @@ export default function (pi: ExtensionAPI): void {
   const cursorPath = join(root, "responses-cursor.json");
   const plan = existsSync(planPath) ? JSON.parse(readFileSync(planPath, "utf8")) as Array<{
     text?: string;
-    toolCalls?: Array<{ name: string; arguments: Record<string, unknown>; id?: string }>;
+    toolCalls?: Array<{ name: string; arguments: JsonObject; id?: string }>;
     error?: string;
   }> : [];
   let cursor = existsSync(cursorPath) ? JSON.parse(readFileSync(cursorPath, "utf8")) as number : 0;

@@ -10,7 +10,10 @@ import pyte
 def inspect(repo, package):
     manifest = json.loads((package / 'package.json').read_text())
     resources = manifest['pi']
-    theme = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}[package.name]
+    registry = {entry['name']: entry['theme'] for entry in json.loads((repo / 'config/plugins.json').read_text())}
+    if package.name not in registry:
+        raise ValueError(f'Unregistered plugin {package.name}; register it in config/plugins.json')
+    theme = registry[package.name]
     expected = {'extensions': ['./dist/index.js'], 'themes': [f'./themes/{theme}.json']}
     for kind, entries in expected.items():
         if set(resources[kind]) != set(entries) or len(resources[kind]) != len(entries):

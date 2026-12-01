@@ -33,7 +33,7 @@ conda run -n codex-py312 python scripts/working-pty.py "$RUN/fullscreen" --mode 
 
 同一驱动可用 `--extension extensions/claude-code-ui/dist/index.js` 验收 Claude。在本夹具的 40 和 32 列画面中，页脚应保留左侧思考等级，12 列时该文字按宽度省略。
 
-验证发布包时，两个命令均追加 `--cli "$CONSUMER/node_modules/.bin/pi" --extension "$CONSUMER/node_modules/pi-ext/extensions/codex-ui/dist/index.js"`，其中 `CONSUMER` 是安装了本次 tarball 和固定 Pi 版本的目录。驱动从仓库复制 codex-pi 主题，另在 consumer 中校验打包主题的内容和发现结果。
+验证发布包时，两个命令均追加 `--cli "$CONSUMER/node_modules/.bin/pi" --extension "$CONSUMER/node_modules/codex-ui/dist/index.js"`，其中 `CONSUMER` 是安装了本次 tarball 和固定 Pi 版本的目录。驱动从仓库复制 codex-pi 主题，另在 consumer 中校验打包主题的内容和发现结果。
 
 - **提交与编辑。** 提交 `Generate visible thinking and text` 后，驱动从多个完整同步帧读取相同位置的项目符号和七个标签字符，检查亮度变化与逐字符渐变。切换主题后再次采样。输入草稿并在中间插入 `X`，核对 editor 事件。依次缩放到 100、40、32、12 列并恢复到 120 列。窄屏对 Working 行使用末端省略号。12 列时 Codex 的速率值仍右对齐，最后一列为空，例如 `   ≈134 t/s `。
 - **中文接收速率。** 提交 `Run the shell tool`。工具调用前同一响应先发送中文正文，每个整包 500 个汉字。首包显示 `≈400 tok`；第二包到达时，用新增的 400 tokens 除以两次公开正文事件的实测间隔（秒），核对首个 `≈… t/s`（允许 5% 的计时与取整偏差）。在 `screens.json` 查看 `tool-warmup` 和 `tool-stream-rate`，后者含间隔与期望速率。

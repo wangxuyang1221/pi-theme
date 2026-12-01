@@ -63,12 +63,13 @@ class EventRecordsTest(unittest.TestCase):
 
         paths = [
             *SCRIPTS.glob("*.py"),
-            REPO / "test-support/terminal/pty_journey.py",
+            *(REPO / ".cursor/skills/verify-pi-claude-code-ui/scripts").glob("*.py"),
+            *(REPO / "test-support/terminal").glob("*.py"),
             *WORKING_FIXTURE.glob("*.py"),
             REPO / "scripts/working-pty.py",
         ]
         for path in paths:
-            if path.name in {"test_event_records.py", "test_pty_observations.py"}:
+            if path.name in {"live_event_records.py", "test_event_records.py", "test_pty_observations.py"}:
                 continue
             with self.subTest(consumer=path.name):
                 tree = ast.parse(path.read_text())

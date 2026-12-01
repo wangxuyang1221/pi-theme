@@ -24,6 +24,12 @@ export function checkRepository(files) {
     if (!file.endsWith(".md")) continue;
     documents++;
     const source = entry.content.toString("utf8");
+    for (const match of source.matchAll(/node_modules\/pi-ext\/extensions\/[\w./-]+/g)) {
+      const line = source.slice(0, match.index).split("\n").length;
+      failures.push(
+        `${JSON.stringify(file)}:${line}: retired pre-split path ${JSON.stringify(match[0])}; use standalone package paths under node_modules/<plugin>/ instead`,
+      );
+    }
     for (const match of source.matchAll(/\]\(([^\s)]+)(?:\s+[^)]*)?\)/g)) {
       const url = match[1];
       if (/^(?:[a-z][a-z\d+.-]*:|#)/i.test(url)) continue;

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "vitest";
 import { scanSecrets } from "../../scripts/secret-scan.mjs";
 import { readSnapshot } from "../../scripts/repository-snapshot.mjs";
+import { verifyPackages } from "../../scripts/check-package.mjs";
 
 const scripts = fileURLToPath(new URL("../../scripts/", import.meta.url));
 
@@ -303,4 +304,45 @@ test("checks staged links and preserves partial changes after success", () => {
   expect(repo.git("diff", "--binary")).toBe(before);
   repo.git("rm", "-f", "docs/target.md");
   expect(repo.run("check-repository.mjs", "--staged").status).toBe(1);
+});
+
+test("rejects retired pre-split node_modules/pi-ext/extensions paths in Markdown documents", () => {
+  using repo = fixture();
+  repo.write("docs/guide.md", 'Run `--extension "$CONSUMER/node_modules/pi-ext/extensions/codex-ui/dist/index.js"`.\n');
+  repo.git("add", "docs/guide.md");
+  const result = repo.run("check-repository.mjs", "--staged");
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain("retired pre-split path");
+  expect(result.stderr).toContain("node_modules/<plugin>/");
+});
+
+test("verifyPackages rejects missing or unregistered plugin directories against config/plugins.json", async () => {
+  using repo = fixture();
+  repo.write("config/plugins.json", JSON.stringify([
+    { name: "codex-ui", theme: "codex-pi" },
+    { name: "claude-code-ui", theme: "claude-code" },
+  ]));
+  repo.write("extensions/codex-ui/package.json", JSON.stringify({
+    name: "codex-ui",
+    pi: { extensions: ["./dist/index.js"], themes: ["./themes/codex-pi.json"] },
+    files: ["dist/index.js", "themes/codex-pi.json"],
+  }));
+  repo.write("extensions/codex-ui/dist/index.js", "export default function () {}\n");
+  repo.write("extensions/codex-ui/themes/codex-pi.json", JSON.stringify({ name: "codex-pi" }));
+
+  // Missing registered plugin directory must fail and name config/plugins.json.
+  await expect(verifyPackages(repo.root)).rejects.toThrow(/config\/plugins\.json/);
+
+  // Adding the missing plugin passes, while an extra unregistered directory must fail.
+  repo.write("extensions/claude-code-ui/package.json", JSON.stringify({
+    name: "claude-code-ui",
+    pi: { extensions: ["./dist/index.js"], themes: ["./themes/claude-code.json"] },
+    files: ["dist/index.js", "themes/claude-code.json"],
+  }));
+  repo.write("extensions/claude-code-ui/dist/index.js", "export default function () {}\n");
+  repo.write("extensions/claude-code-ui/themes/claude-code.json", JSON.stringify({ name: "claude-code" }));
+  await expect(verifyPackages(repo.root)).resolves.toBeUndefined();
+
+  repo.write("extensions/rogue-ui/package.json", "{}");
+  await expect(verifyPackages(repo.root)).rejects.toThrow(/config\/plugins\.json/);
 });
