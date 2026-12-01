@@ -10,12 +10,17 @@
 
 ## Agent skills
 
-### Verification decisions
+### Enforced rules
 
-| 修改场景 | 验收依据 |
+| 规则 / 防范的错误类别 | 强制执行机制 |
 | --- | --- |
-| 修改工具渲染缓存时，如何判断主题依赖是否完整？ | 只替换一种相关配色，用同一份内容比较已挂载视图与新建视图。[差异换色回归](extensions/codex-ui/__tests__/codemode-diff-theme.test.ts) |
-| 修改终端任务状态时，如何确认用户看到了这次操作的结果？ | 将本次操作的生命周期事件与随后完整绘制的状态区域配对，覆盖普通和全屏模式。[Working 终端验收](test-support/fixtures/working/working_journey.py) |
+| Markdown 前缀安全与 `grep`/`find`/`ls` 输出解析统一归口，不得在单插件重写或用文件名正则猜上下文 | [markdown-prefix.ts](shared/ui/markdown-prefix.ts) + [explore-output.ts](shared/ui/explore-output.ts) + [shared-output-and-markdown.test.ts](test-support/__tests__/shared-output-and-markdown.test.ts) |
+| Diff 折叠不得混用源码剩余行与视觉折行计数；编辑器左侧槽渲染与鼠标命中必须共用坐标偏移 | [native-tools.ts](shared/ui/native-tools.ts)（删除裸 `remaining` + 单位品牌类型）+ [profile-editor.ts](shared/ui/profile-editor.ts) + [diff-and-editor-contracts.test.ts](test-support/__tests__/diff-and-editor-contracts.test.ts) |
+| 测试进程不继承父 shell 的 `NO_COLOR`/`FORCE_COLOR` 颜色开关（用例内局部改 env 走 `withEnv`） | [environment.mjs](test-support/environment.mjs) + [env.ts](test-support/env.ts) + [env-isolation.test.ts](test-support/__tests__/env-isolation.test.ts) |
+| 双插件发布清单与 `shared/ui`、skill 脚本类型检查不得遗漏单插件 | [plugins.json](config/plugins.json) + [check-package.mjs](scripts/check-package.mjs) + [typecheck.mjs](scripts/typecheck.mjs) + [shared/ui/tsconfig.json](shared/ui/tsconfig.json) + [tsconfig.tests.json](tsconfig.tests.json) |
+| 实时 `events.jsonl` 必须经由 `live_event_records.read_records` 读取 | [live_event_records.py](test-support/terminal/live_event_records.py) + [test_event_records.py](.cursor/skills/verify-pi-codex-ui/scripts/test_event_records.py) |
+| 修改工具渲染缓存时，须保证主题依赖完整（只替换一种相关配色比较已挂载视图与新建视图） | [syntax-palette.ts](shared/ui/syntax-palette.ts) + [codemode-diff-theme.test.ts](extensions/codex-ui/__tests__/codemode-diff-theme.test.ts) |
+| 修改终端任务状态时，须将生命周期事件与完整绘制帧配对并覆盖双插件普通和全屏模式 | [working-pty.py](scripts/working-pty.py) + [working_journey.py](test-support/fixtures/working/working_journey.py) |
 
 ### Repository language policy
 
