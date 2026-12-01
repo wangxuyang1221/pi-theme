@@ -22,7 +22,9 @@ export function loadPluginRegistry(root = defaultRoot) {
   for (const entry of parsed) {
     assert.ok(entry && typeof entry === "object", "config/plugins.json entries must be objects");
     assertSafeSegment(entry.name, "plugin name");
-    assertSafeSegment(entry.theme, `theme name for ${entry.name}`);
+    if (entry.theme !== null) {
+      assertSafeSegment(entry.theme, `theme name for ${entry.name}`);
+    }
     assert.ok(!seen.has(entry.name), `Duplicate plugin in config/plugins.json: ${entry.name}`);
     seen.add(entry.name);
   }

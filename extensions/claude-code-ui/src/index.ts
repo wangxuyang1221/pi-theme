@@ -20,5 +20,12 @@ export default function claudeUiExtension(pi: ExtensionAPI, options: UiOptions =
     registerToolRenderers: registerClaudeGenericToolRenderer,
     transformMarkdown: formatMarkdown,
     hiddenThinkingLabel: toggleKey => (toggleKey ? `∴ Thinking… (${toggleKey} to expand)` : "∴ Thinking…"),
+    inlineSkillsSkin: {
+      themeName: CLAUDE_THEME_NAME,
+      mentionFg: "mdCode",
+      chipBg: "selectedBg",
+      barPrefix: "⎿",
+      card: "claude",
+    },
   }, options);
 }

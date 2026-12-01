@@ -1,0 +1,62 @@
+import type { ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
+import type { ComposerStyle, InlineSkillsSkin, MentionSpan } from "../../../shared/ui/skill-mentions.js";
+
+export function createActiveSkillsBarComponent(options: {
+  ctx: ExtensionContext;
+  theme: Theme;
+  getStyle: () => ComposerStyle;
+  findMentions: (text: string) => readonly MentionSpan[];
+  getSkin: (themeName: string | undefined) => InlineSkillsSkin | undefined;
+}): Component {
+  let lastText: string | undefined;
+  let lastMentions: readonly MentionSpan[] = [];
+
+  return {
+    render(width: number): string[] {
+      const style = options.getStyle();
+      if (!style.showBar || width < 24) return [];
+
+      const text = options.ctx.ui.getEditorText();
+      if (text !== lastText) {
+        lastText = text;
+        lastMentions = options.findMentions(text);
+      }
+      if (lastMentions.length === 0) return [];
+
+      const unique: MentionSpan[] = [];
+      const seen = new Set<string>();
+      for (const m of lastMentions) {
+        if (!seen.has(m.name)) {
+          seen.add(m.name);
+          unique.push(m);
+        }
+      }
+
+      const theme = options.theme;
+      const skin = options.getSkin(theme.name);
+      const prefixGlyph = skin?.barPrefix ?? "skills:";
+
+      if (width < 48) {
+        const count = `${unique.length} skill${unique.length > 1 ? "s" : ""}`;
+        const compact = skin
+          ? `  ${theme.fg("dim", prefixGlyph)} ${theme.fg("mdCode", count)}`
+          : `  ${theme.fg("customMessageLabel", count)}`;
+        return [truncateToWidth(compact, width, "…")];
+      }
+
+      const sep = skin?.card === "codex" ? theme.fg("dim", " · ") : theme.fg("dim", ", ");
+      const namesText = unique
+        .map((m) => theme.fg("mdCode", m.name) + (m.manualOnly ? theme.fg("dim", " (manual)") : ""))
+        .join(sep);
+      const lead = skin
+        ? `  ${theme.fg("dim", `${prefixGlyph} will load`)}  `
+        : `  ${theme.fg("customMessageLabel", "skills:")} `;
+      return [truncateToWidth(`${lead}${namesText}`, width, "…")];
+    },
+    invalidate() {
+      lastText = undefined;
+      lastMentions = [];
+    },
+  };
+}

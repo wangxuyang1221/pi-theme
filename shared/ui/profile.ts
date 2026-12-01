@@ -14,6 +14,13 @@ import { createContextUsageReader } from "./context-usage.js";
 import { copyLastReply } from "./reply-copy.js";
 import type { Component } from "@earendil-works/pi-tui";
 import type { ProfileEditor } from "./profile-editor.js";
+import {
+  INLINE_SKILLS_ANNOUNCE,
+  INLINE_SKILLS_PROBE,
+  type InlineSkillsHandle,
+  type InlineSkillsProbePayload,
+  type InlineSkillsSkin,
+} from "./skill-mentions.js";
 import type { HeaderOptions, FooterOptions } from "./ui-options.js";
 import { registerTools, type ToolFactories, type ToolLayout, type ToolRenderServices } from "./native-tools.js";
 import type { WorkingView } from "./working-session.js";
@@ -29,6 +36,7 @@ interface Profile {
   transformMarkdown: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[0];
   hiddenThinkingLabel?: (toggleKey: string) => string;
   registerToolRenderers?(pi: ExtensionAPI, getKeys: () => KeybindingsManager | undefined): void;
+  inlineSkillsSkin?: InlineSkillsSkin;
 }
 
 function applyProfileTheme(
@@ -103,6 +111,43 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   let activeFooter: Footer | undefined;
   let activeTui: { requestRender(): void } | undefined;
   let currentBranch: string | null = null;
+  let inlineSkillsHandle: InlineSkillsHandle | undefined;
+  let unsubscribeInlineSkillsStyle: (() => void) | undefined;
+  let unregisterInlineSkillsSkin: (() => void) | undefined;
+
+  const clearInlineSkillsBinding = (): void => {
+    unsubscribeInlineSkillsStyle?.();
+    unregisterInlineSkillsSkin?.();
+    unsubscribeInlineSkillsStyle = undefined;
+    unregisterInlineSkillsSkin = undefined;
+    inlineSkillsHandle = undefined;
+  };
+
+  const bindInlineSkillsHandle = (handle: InlineSkillsHandle | undefined): void => {
+    if (!handle || handle.protocol !== 1 || handle === inlineSkillsHandle) return;
+    clearInlineSkillsBinding();
+    inlineSkillsHandle = handle;
+    if (profile.inlineSkillsSkin) {
+      unregisterInlineSkillsSkin = handle.registerSkin(profile.inlineSkillsSkin);
+    }
+    unsubscribeInlineSkillsStyle = handle.onStyleChange(() => {
+      activeEditor?.invalidate();
+      activeTui?.requestRender();
+    });
+    activeEditor?.invalidate();
+    activeTui?.requestRender();
+  };
+
+  pi.events?.on(INLINE_SKILLS_ANNOUNCE, (payload) => {
+    bindInlineSkillsHandle(payload as InlineSkillsHandle | undefined);
+  });
+
+  const probeInlineSkillsHandle = (): void => {
+    if (!pi.events) return;
+    const payload: InlineSkillsProbePayload = { protocol: 1 };
+    pi.events.emit(INLINE_SKILLS_PROBE, payload);
+    bindInlineSkillsHandle(payload.handle);
+  };
 
   profile.registerToolRenderers?.(pi, () => currentKeybindings);
   pi.registerMarkdownTransformer(profile.transformMarkdown);
@@ -174,6 +219,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     keybindingSessionToken++;
     currentKeybindings = undefined;
     clearPendingThemeRestore();
+    clearInlineSkillsBinding();
     activeHeader = undefined;
     activeEditor = undefined;
     activeFooter = undefined;
@@ -254,6 +300,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         currentKeybindings = keybindings;
         syncHiddenThinkingLabel();
       }
+      probeInlineSkillsHandle();
       activeHeader?.invalidate();
       activeFooter?.invalidate();
       activeEditor = new profile.Editor(
@@ -266,7 +313,11 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
           activeFooter?.invalidate();
           tui.requestRender();
         },
-        { getThinkingLevel },
+        {
+          getThinkingLevel,
+          getInlineSkillsHandle: () => inlineSkillsHandle,
+          inlineSkillsSkin: profile.inlineSkillsSkin,
+        },
       );
       return activeEditor;
     });
