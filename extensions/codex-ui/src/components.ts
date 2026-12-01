@@ -5,6 +5,7 @@ import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import {
   fitToWidth,
   formatHomePath,
+  middleEllipsis,
   normalizeWidth,
   paintBackground,
   paintForeground,
@@ -14,7 +15,6 @@ import { composerSurfaceBgAnsi, isNoColor, paintMaxEffortFg, paintMaxEffortPromp
 export { CodexFooter } from "./footer.js";
 
 const DIRECTORY_INDENT = 5;
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 /**
  * Codex CLI v0.172.0 borderless 2-line session header (history_cell/session.rs:44-50, 381-405).
@@ -156,34 +156,6 @@ export class CodexEditor extends ProfileEditor {
 function scrollEdgeRow(width: number, theme: Theme, arrow: string): string {
   if (!arrow || width < 4) return " ".repeat(width);
   return `${" ".repeat(width - 2)}${theme.fg("dim", arrow)} `;
-}
-
-function middleEllipsis(path: string, width: number): string {
-  if (visibleWidth(path) <= width) return path;
-  if (width <= 1) return width === 1 ? "…" : "";
-  if (width < 8) return `…${keepEnd(path, width - 1)}`;
-  const parts = path.split("/");
-  let tail = parts.pop() ?? "";
-  const head = parts.shift() ?? "";
-  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= width) {
-    tail = `${parts.pop()}/${tail}`;
-  }
-  const joined = head ? `${head}/…/${tail}` : `…/${tail}`;
-  return visibleWidth(joined) <= width ? joined : `…${keepEnd(tail, width - 1)}`;
-}
-
-function keepEnd(text: string, width: number): string {
-  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), part => part.segment);
-  const kept: string[] = [];
-  let used = 0;
-  for (let index = graphemes.length - 1; index >= 0; index--) {
-    const segment = graphemes[index]!;
-    const segmentWidth = visibleWidth(segment);
-    if (used + segmentWidth > width) break;
-    kept.push(segment);
-    used += segmentWidth;
-  }
-  return kept.reverse().join("");
 }
 
 function addPrompt(

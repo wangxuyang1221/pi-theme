@@ -116,21 +116,60 @@ export interface ToolLayout extends GroupLayout {
   diff(input: DiffView): string[];
 }
 
+declare const sourceLineCountBrand: unique symbol;
+declare const visualRowCountBrand: unique symbol;
+
+/** Nominal count of hidden source diff lines (not interchangeable with wrapped visual rows). */
+export type SourceLineCount = number & { readonly [sourceLineCountBrand]: true };
+
+/** Nominal count of hidden wrapped display rows (not interchangeable with raw source lines). */
+export type VisualRowCount = number & { readonly [visualRowCountBrand]: true };
+
 type MutationTool = "edit" | "write";
 type DiffStats = { added: number; removed: number };
-interface DiffView {
+
+export interface DiffView {
   tool: MutationTool;
   path: string;
   visible: readonly DisplayDiffLine[];
   allLines: readonly DisplayDiffLine[];
+  collapsedLimit: number;
   highlighted: readonly string[];
   stats: DiffStats;
   pureAddition: boolean;
   expanded: boolean;
-  remaining: number;
   theme: Theme;
   width: number;
   expandKeys: string;
+}
+
+/** Count source diff lines omitted after the visible prefix. */
+export function countHiddenSourceLines(
+  allLines: readonly DisplayDiffLine[],
+  visible: readonly DisplayDiffLine[],
+): SourceLineCount {
+  return Math.max(0, allLines.length - visible.length) as SourceLineCount;
+}
+
+/**
+ * Collapse wrapped diff display rows to `limit` and compute exact hidden visual rows,
+ * including wrapped rows for any trailing source lines beyond `visibleCount`.
+ */
+export function collapseVisualDiffRows(
+  rendered: readonly string[],
+  allLines: readonly DisplayDiffLine[],
+  visibleCount: number,
+  limit: number,
+  countTrailingRows: (startIndex: number) => number,
+): { lines: string[]; hiddenRows: VisualRowCount } {
+  const hasTrailingSource = allLines.length > visibleCount;
+  if (!hasTrailingSource && rendered.length <= limit) {
+    return { lines: [...rendered], hiddenRows: 0 as VisualRowCount };
+  }
+  const capped = rendered.slice(0, limit);
+  const trailingRows = hasTrailingSource ? countTrailingRows(visibleCount) : 0;
+  const hiddenRows = (Math.max(0, rendered.length - capped.length) + trailingRows) as VisualRowCount;
+  return { lines: capped, hiddenRows };
 }
 
 export function registerTools(
@@ -653,8 +692,8 @@ function renderEditResult(
   });
 
   return layout.diff({
-    tool, path, visible, allLines: diffLines, highlighted, stats, pureAddition, expanded,
-    remaining: diffLines.length - visible.length, theme, width, expandKeys,
+    tool, path, visible, allLines: diffLines, collapsedLimit, highlighted, stats, pureAddition, expanded,
+    theme, width, expandKeys,
   });
 }
 

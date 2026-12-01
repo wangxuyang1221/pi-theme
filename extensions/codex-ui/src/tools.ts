@@ -32,11 +32,13 @@ import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js
 import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import { fileFailureStatus, type ToolFailureStatus } from "../../../shared/ui/tool-status.js";
 import {
+  collapseVisualDiffRows,
   registerTools,
   type ToolLayout,
   type ToolFactories,
   type ToolRenderServices,
   type DisplayDiffLine,
+  type VisualRowCount,
   getDisplayLineNumberWidth,
   highlightDiffLine,
 } from "../../../shared/ui/native-tools.js";
@@ -147,9 +149,9 @@ function formatEditTitle(action: string, path: string, theme: Theme, suffix = ""
   return parts.join(" ");
 }
 
-function renderDiffTruncationFooter(remaining: number, theme: Theme, width: number, expandKeys: string): string {
+export function renderDiffTruncationFooter(hiddenRows: VisualRowCount, theme: Theme, width: number, expandKeys: string): string {
   return fitToWidth(
-    theme.fg("dim", `${DIFF_INDENT}… +${remaining} ${remaining === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`),
+    theme.fg("dim", `${DIFF_INDENT}… +${hiddenRows} ${hiddenRows === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`),
     width,
     { ellipsis: "…" },
   );
@@ -210,18 +212,24 @@ export const codexTools: ToolLayout = {
   },
   applied: (theme, width) => fitToWidth(`${theme.fg("dim", "  └ ")}${theme.fg("dim", "Applied")}`, width, { ellipsis: "…" }),
   collapsedLines: () => COLLAPSED_DIFF_LINES,
-  diff({ visible, allLines, theme, width, path, highlighted, expanded, remaining, expandKeys }) {
+  diff({ visible, allLines, collapsedLimit, theme, width, path, highlighted, expanded, expandKeys }) {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
     const lineNumberWidth = getDisplayLineNumberWidth(allLines);
     const rendered = renderDisplayDiff(visible, theme, safeWidth, path, highlighted, lineNumberWidth);
-    if (!expanded && (remaining > 0 || rendered.length > COLLAPSED_DIFF_LINES)) {
-      const capped = rendered.slice(0, COLLAPSED_DIFF_LINES);
+    if (!expanded) {
       const codeRoom = Math.max(1, safeWidth - (DIFF_INDENT.length + lineNumberWidth + 2));
-      const hiddenRemaining = remaining > 0 ? countWrappedDiffRows(allLines, visible.length, codeRoom) : 0;
-      const hiddenVisual = Math.max(0, rendered.length - capped.length) + hiddenRemaining;
-      capped.push(renderDiffTruncationFooter(hiddenVisual, theme, safeWidth, expandKeys));
-      return capped;
+      const { lines, hiddenRows } = collapseVisualDiffRows(
+        rendered,
+        allLines,
+        visible.length,
+        collapsedLimit,
+        (startIndex) => countWrappedDiffRows(allLines, startIndex, codeRoom),
+      );
+      if (hiddenRows > 0) {
+        lines.push(renderDiffTruncationFooter(hiddenRows, theme, safeWidth, expandKeys));
+      }
+      return lines;
     }
     return rendered;
   },

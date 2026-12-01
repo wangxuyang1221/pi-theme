@@ -1,0 +1,90 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { test } from "vitest";
+import type { Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+
+import {
+  collapseVisualDiffRows,
+  countHiddenSourceLines,
+  type DiffView,
+  type DisplayDiffLine,
+  type SourceLineCount,
+  type VisualRowCount,
+} from "../../shared/ui/native-tools.js";
+import { middleEllipsis } from "../../shared/ui/layout.js";
+import { elapsedLabel } from "../../shared/ui/working-session.js";
+import { renderDiffTruncationFooter } from "../../extensions/codex-ui/src/tools.js";
+import { renderClaudeDiffTruncation } from "../../extensions/claude-code-ui/src/claude-tools.js";
+import { renderClaudeFooter } from "../../extensions/claude-code-ui/src/claude-components.js";
+
+const themeModule = await import(
+  pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
+) as { loadThemeFromPath: (path: string, mode?: "truecolor" | "256color") => Theme };
+
+test("DiffView omits bare remaining and diff truncation renderers reject mismatched line units at compile time", () => {
+  const theme = themeModule.loadThemeFromPath(resolve("extensions/codex-ui/themes/codex-pi.json"), "truecolor");
+  const lines: DisplayDiffLine[] = [
+    { kind: "added", lineNumber: 1, text: "alpha" },
+    { kind: "added", lineNumber: 2, text: "beta" },
+    { kind: "added", lineNumber: 3, text: "gamma" },
+    { kind: "added", lineNumber: 4, text: "delta" },
+  ];
+  const visible = lines.slice(0, 3);
+  const hiddenSource: SourceLineCount = countHiddenSourceLines(lines, visible);
+  const collapsed = collapseVisualDiffRows(
+    ["r1", "r2", "r3", "r4", "r5"],
+    lines,
+    visible.length,
+    3,
+    () => 7,
+  );
+  const hiddenVisual: VisualRowCount = collapsed.hiddenRows;
+
+  assert.equal(hiddenSource, 1);
+  assert.equal(hiddenVisual, 9);
+  assert.match(stripTerminalSequences(renderDiffTruncationFooter(hiddenVisual, theme, 80, "ctrl+o")), /\+9 lines/);
+  assert.match(stripTerminalSequences(renderClaudeDiffTruncation(hiddenSource, theme, 80, "ctrl+o")), /\+1 lines/);
+
+  // Compile-time counterexamples verified by `pnpm run typecheck:tests`:
+  const checkTypes = (view: DiffView) => {
+    // @ts-expect-error DiffView must not expose a bare source-line `remaining` number.
+    void view.remaining;
+    // @ts-expect-error Codex visual diff footer rejects raw SourceLineCount.
+    renderDiffTruncationFooter(hiddenSource, theme, 80, "ctrl+o");
+    // @ts-expect-error Claude source diff footer rejects VisualRowCount.
+    renderClaudeDiffTruncation(hiddenVisual, theme, 80, "ctrl+o");
+  };
+  assert.equal(typeof checkTypes, "function");
+});
+
+test("shared middleEllipsis, elapsedLabel, and ClaudeFooter narrow layouts stay within width bounds", () => {
+  for (const width of [0, 1, 4, 8, 16, 24]) {
+    const cjkPath = "/Users/demo/中文目录/🚀项目/src/components/index.ts";
+    const shortened = middleEllipsis(cjkPath, width);
+    assert.ok(visibleWidth(shortened) <= width, `width=${width} overflowed: ${shortened}`);
+  }
+  assert.equal(elapsedLabel(-500), "0s");
+  assert.equal(elapsedLabel(65_000), "1m 05s");
+  assert.equal(elapsedLabel(3_661_000), "1h 01m 01s");
+
+  const claudeTheme = themeModule.loadThemeFromPath(resolve("extensions/claude-code-ui/themes/claude-code.json"), "truecolor");
+  for (const width of [6, 12, 20, 40]) {
+    const lines = renderClaudeFooter({
+      width,
+      modelId: "claude-opus-5-5",
+      thinking: "medium",
+      bashMode: false,
+      branch: "feat/very-long-branch-name",
+      contextPercent: 42,
+      rate: "≈134 t/s",
+      status: "syncing status",
+      theme: claudeTheme,
+    });
+    assert.ok(lines.length >= 1);
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= width, `ClaudeFooter width=${width} overflowed: ${stripTerminalSequences(line)}`);
+    }
+  }
+});

@@ -5,6 +5,8 @@ import {
   stripTerminalSequences,
   type EditorTheme,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
@@ -30,6 +32,8 @@ export abstract class ProfileEditor extends CustomEditor {
   private capturingBorders = false;
   private capturedHiddenAbove = 0;
   private capturedHiddenBelow = 0;
+  private lastLeftReserveCols = 0;
+  private lastBottomBorderIndex = 0;
   private bashDraft = false;
   private readonly readThinkingLevel: (() => string) | undefined;
 
@@ -79,6 +83,29 @@ export abstract class ProfileEditor extends CustomEditor {
   protected isEmptyDraft(): boolean {
     const nativeIsEmpty = (this as unknown as { isEditorEmpty?: () => boolean }).isEditorEmpty;
     return typeof nativeIsEmpty === "function" ? nativeIsEmpty.call(this) : this.getText() === "";
+  }
+
+  protected getEditorPaddingX(fallback = 1): number {
+    const nativeGetPaddingX = (this as unknown as { getPaddingX?: () => number }).getPaddingX;
+    return typeof nativeGetPaddingX === "function" ? nativeGetPaddingX.call(this) : fallback;
+  }
+
+  override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const reserved = this.lastLeftReserveCols;
+    if (reserved > 0) {
+      const innerWidth = Math.max(1, event.width - reserved);
+      if (event.y >= 1 && event.y < this.lastBottomBorderIndex) {
+        return super.handleMouse({
+          ...event,
+          x: Math.max(0, event.x - reserved),
+          width: innerWidth,
+        });
+      }
+      if (event.y > this.lastBottomBorderIndex) {
+        return super.handleMouse({ ...event, width: innerWidth });
+      }
+    }
+    return super.handleMouse(event);
   }
 
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {
@@ -141,4 +168,12 @@ export abstract class ProfileEditor extends CustomEditor {
     };
   }
 
+  /** Render the base editor narrowed by `reservedLeftCols` and keep mouse hit-testing aligned to the same offset. */
+  protected renderFrameWithLeftReserve(safeWidth: number, reservedLeftCols: number) {
+    const reserved = Math.max(0, reservedLeftCols);
+    const frame = this.sourceFrame(Math.max(1, safeWidth - reserved));
+    this.lastLeftReserveCols = reserved;
+    this.lastBottomBorderIndex = frame.bottomBorderIndex;
+    return frame;
+  }
 }

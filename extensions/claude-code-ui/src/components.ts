@@ -1,4 +1,4 @@
-import { type Component, type TuiMouseEvent, type TuiMouseEventResult } from "@earendil-works/pi-tui";
+import { type Component } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { ProfileEditor } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
@@ -73,40 +73,15 @@ export class ClaudeHeader implements Component {
 }
 
 export class ClaudeEditor extends ProfileEditor {
-  private lastClaudeReservedCols = 0;
-  private lastClaudeBottomBorderIndex = 0;
-
-  override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const reserved = this.lastClaudeReservedCols;
-    if (reserved > 0) {
-      const innerWidth = Math.max(1, event.width - reserved);
-      if (event.y >= 1 && event.y < this.lastClaudeBottomBorderIndex) {
-        return super.handleMouse({
-          ...event,
-          x: Math.max(0, event.x - reserved),
-          width: innerWidth,
-        });
-      }
-      if (event.y > this.lastClaudeBottomBorderIndex) {
-        return super.handleMouse({ ...event, width: innerWidth });
-      }
-    }
-    return super.handleMouse(event);
-  }
-
   render(width: number): string[] {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
 
     const theme = this.getTheme();
     const empty = this.isEmptyDraft();
-    const editorPaddingX = typeof (this as unknown as { getPaddingX?: () => number }).getPaddingX === "function"
-      ? (this as unknown as { getPaddingX: () => number }).getPaddingX()
-      : 1;
+    const editorPaddingX = this.getEditorPaddingX(1);
     const reservedLeftCols = safeWidth > 6 ? (editorPaddingX === 0 ? 3 : 2) : 0;
-    const { lines, bottomBorderIndex } = this.sourceFrame(Math.max(1, safeWidth - reservedLeftCols));
-    this.lastClaudeReservedCols = reservedLeftCols;
-    this.lastClaudeBottomBorderIndex = bottomBorderIndex;
+    const { lines, bottomBorderIndex } = this.renderFrameWithLeftReserve(safeWidth, reservedLeftCols);
     const noColor = Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
     return renderClaudeEditorFrame(
       lines,

@@ -7,6 +7,7 @@ import {
 const BACKGROUND_RESET = "\x1b[49m";
 const FULL_SGR_RESET = /\x1b\[(?:0)?m/g;
 const TEXT_COLOR_RESET = /\x1b\[(?:0?|39|22;39)m/g;
+const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 export interface FitToWidthOptions {
   ellipsis?: string;
@@ -193,4 +194,37 @@ export function formatContextLeft(usage: ContextPercent | undefined): string | u
 
   const left = Math.round(Math.max(0, Math.min(100, 100 - usage.percent)));
   return `Context ${left}% left`;
+}
+
+/** Keep the trailing graphemes of `text` that fit within `width` display columns without splitting clusters. */
+export function keepEnd(text: string, width: number): string {
+  const safeWidth = normalizeWidth(width);
+  if (safeWidth === 0) return "";
+  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), part => part.segment);
+  const kept: string[] = [];
+  let used = 0;
+  for (let index = graphemes.length - 1; index >= 0; index--) {
+    const segment = graphemes[index]!;
+    const segmentWidth = visibleWidth(segment);
+    if (used + segmentWidth > safeWidth) break;
+    kept.push(segment);
+    used += segmentWidth;
+  }
+  return kept.reverse().join("");
+}
+
+/** Shorten a slash-delimited path in the middle while preserving leading and trailing segments within `width`. */
+export function middleEllipsis(path: string, width: number): string {
+  const safeWidth = normalizeWidth(width);
+  if (visibleWidth(path) <= safeWidth) return path;
+  if (safeWidth <= 1) return safeWidth === 1 ? "…" : "";
+  if (safeWidth < 8) return `…${keepEnd(path, safeWidth - 1)}`;
+  const parts = path.split("/");
+  let tail = parts.pop() ?? "";
+  const head = parts.shift() ?? "";
+  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= safeWidth) {
+    tail = `${parts.pop()}/${tail}`;
+  }
+  const joined = head ? `${head}/…/${tail}` : `…/${tail}`;
+  return visibleWidth(joined) <= safeWidth ? joined : `…${keepEnd(tail, safeWidth - 1)}`;
 }

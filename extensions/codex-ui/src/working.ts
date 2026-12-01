@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { fitToWidth, normalizeWidth } from "../../../shared/ui/layout.js";
 import { WORKING_FRAME_MS, WorkingActivity } from "../../../shared/ui/working-activity.js";
+import { elapsedLabel } from "../../../shared/ui/working-session.js";
 import {
   BULLET_BLINK_MS,
   BULLET_SHIMMER_PERIOD_MS,
@@ -61,12 +62,4 @@ export class Working implements Component {
   }
 
   invalidate(): void {}
-}
-
-function elapsedLabel(elapsed: number): string {
-  const total = Math.floor(Math.max(0, elapsed) / 1000);
-  if (total < 60) return `${total}s`;
-  const seconds = String(total % 60).padStart(2, "0");
-  if (total < 3600) return `${Math.floor(total / 60)}m ${seconds}s`;
-  return `${Math.floor(total / 3600)}h ${String(Math.floor(total / 60) % 60).padStart(2, "0")}m ${seconds}s`;
 }

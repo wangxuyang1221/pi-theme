@@ -33,7 +33,7 @@ import {
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
 import { fileFailureStatus, toolStatusColor, type ToolStatus } from "../../../shared/ui/tool-status.js";
-import type { DisplayDiffLine } from "../../../shared/ui/native-tools.js";
+import type { DisplayDiffLine, SourceLineCount } from "../../../shared/ui/native-tools.js";
 import { CLAUDE_RGB, fgRgb } from "./claude-palette.js";
 
 const EXPANDED_READ_LINES = 45;
@@ -459,8 +459,8 @@ export function renderClaudeConnectorLine(
   return fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg(color, text)}`, width, { ellipsis: "…" });
 }
 
-export function renderClaudeDiffTruncation(remaining: number, theme: Theme, width: number, expandKeys: string): string {
-  return fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${remaining} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, width);
+export function renderClaudeDiffTruncation(hiddenLines: SourceLineCount, theme: Theme, width: number, expandKeys: string): string {
+  return fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${hiddenLines} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, width);
 }
 
 // ============================================================================
