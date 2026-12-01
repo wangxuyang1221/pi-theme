@@ -26,14 +26,22 @@ export async function verifyPackages(root = defaultRoot) {
     const dir = join(root, "extensions", name);
     const pkg = JSON.parse(await readFile(join(dir, "package.json"), "utf8"));
     const entry = "dist/index.js";
-    const palette = `themes/${theme}.json`;
     assert.equal(pkg.name, name);
-    assert.deepEqual(pkg.pi, { extensions: [`./${entry}`], themes: [`./${palette}`] });
-    assert.deepEqual(pkg.files, [entry, palette]);
-    for (const file of pkg.files) assertSafePublishedPath(file);
-    assert.equal(typeof (await import(pathToFileURL(join(dir, entry)).href)).default, "function");
-    assert.equal(JSON.parse(await readFile(join(dir, palette), "utf8")).name, theme);
-    console.log(`Verified ${name} entry and ${theme} theme.`);
+    if (theme === null) {
+      assert.deepEqual(pkg.pi, { extensions: [`./${entry}`] });
+      assert.deepEqual(pkg.files, [entry]);
+      for (const file of pkg.files) assertSafePublishedPath(file);
+      assert.equal(typeof (await import(pathToFileURL(join(dir, entry)).href)).default, "function");
+      console.log(`Verified ${name} extension entry (theme-less).`);
+    } else {
+      const palette = `themes/${theme}.json`;
+      assert.deepEqual(pkg.pi, { extensions: [`./${entry}`], themes: [`./${palette}`] });
+      assert.deepEqual(pkg.files, [entry, palette]);
+      for (const file of pkg.files) assertSafePublishedPath(file);
+      assert.equal(typeof (await import(pathToFileURL(join(dir, entry)).href)).default, "function");
+      assert.equal(JSON.parse(await readFile(join(dir, palette), "utf8")).name, theme);
+      console.log(`Verified ${name} entry and ${theme} theme.`);
+    }
   }
 }
 

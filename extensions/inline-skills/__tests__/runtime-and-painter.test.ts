@@ -1,0 +1,440 @@
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { fauxAssistantMessage, fauxProvider, type Message } from "@earendil-works/pi-ai";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  type ExtensionFactory,
+  type Theme,
+} from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { withEnv } from "../../../test-support/env.js";
+import {
+  paintEditorFrameMentions,
+  paintLineSpans,
+  resolveMentionPaintSequences,
+  type ComposerStyle,
+  type InlineSkillsHandle,
+} from "../../../shared/ui/skill-mentions.js";
+import { createActiveSkillsBarComponent } from "../src/bar.js";
+import inlineSkillsExtension from "../src/index.js";
+import { ACTIVATION_ENTRY_TYPE, registerInlineSkillsRuntime, type ActivationEntryV1 } from "../src/runtime.js";
+import { StockInlineSkillsEditor } from "../src/stock-editor.js";
+import { registerInlineSkillsTranscript } from "../src/transcript.js";
+import { SkillCatalog } from "../src/catalog.js";
+
+const tempDirs: string[] = [];
+
+function createTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeSkill(root: string, name: string, body: string, extraFrontmatter = ""): string {
+  const dir = join(root, name);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "SKILL.md");
+  writeFileSync(
+    file,
+    `---\nname: ${name}\ndescription: Description for ${name}\n${extraFrontmatter}---\n\n${body}\n`,
+    "utf8",
+  );
+  return file;
+}
+
+function extractText(msg: Message | undefined): string {
+  if (!msg) return "";
+  if (typeof msg.content === "string") return msg.content;
+  if (!Array.isArray(msg.content)) return "";
+  return msg.content
+    .filter((p): p is { type: "text"; text: string } => p.type === "text")
+    .map((p) => p.text)
+    .join("\n");
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("inline-skills runtime with real Pi AgentSession", () => {
+  test("injects deduplicated multi-skill blocks with dirname(path) baseDir and keeps stored user text clean", async () => {
+    const root = createTempDir("pi-inline-runtime-");
+    const skillsDir = join(root, "skills");
+    const sessionDir = join(root, "sessions");
+    mkdirSync(sessionDir, { recursive: true });
+    writeSkill(skillsDir, "log-analyzer", "Analyze logs carefully.");
+    writeSkill(skillsDir, "report-gen", "Write report cleanly.");
+
+    const seenRequests: Message[][] = [];
+    const faux = fauxProvider({
+      api: "inline-test-api",
+      provider: "inline-test",
+      models: [{ id: "test-model" }],
+    });
+    faux.setResponses(
+      Array.from({ length: 10 }, () => async (context) => {
+        seenRequests.push(context.messages);
+        return fauxAssistantMessage("OK");
+      }),
+    );
+
+    const registerFaux: ExtensionFactory = (pi) => {
+      pi.registerProvider(faux.provider);
+    };
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noSkills: true,
+      noThemes: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      additionalSkillPaths: [skillsDir],
+      extensionFactories: [registerFaux, inlineSkillsExtension],
+    });
+    await resourceLoader.reload();
+
+    const sessionManager = SessionManager.create(root, sessionDir);
+    const { session } = await createAgentSession({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      model: faux.getModel(),
+      thinkingLevel: "off",
+      resourceLoader,
+      sessionManager,
+      settingsManager: SettingsManager.inMemory(),
+      noTools: "all",
+    });
+
+    const promptText = "先用 $log-analyzer 分析，再用 $report-gen 总结，最后核对 $log-analyzer";
+    await session.prompt(promptText);
+
+    expect(seenRequests.length).toBe(1);
+    const deliveredUser = extractText(seenRequests[0]!.find((m) => m.role === "user"));
+    expect(deliveredUser).toContain(`<skill name="log-analyzer" location="${join(skillsDir, "log-analyzer", "SKILL.md")}">`);
+    expect(deliveredUser).toContain(`References are relative to ${join(skillsDir, "log-analyzer")}.`);
+    expect(deliveredUser).toContain("Analyze logs carefully.");
+    expect(deliveredUser).toContain(`<skill name="report-gen" location="${join(skillsDir, "report-gen", "SKILL.md")}">`);
+    expect(deliveredUser).toContain(`References are relative to ${join(skillsDir, "report-gen")}.`);
+    expect(deliveredUser).toContain("Write report cleanly.");
+    // Deduplicated: log-analyzer appears only once as a skill block
+    expect(deliveredUser.match(/<skill name="log-analyzer"/g)?.length).toBe(1);
+    expect(deliveredUser.endsWith(promptText)).toBe(true);
+
+    // Persisted user message stays clean raw text, and activation entry precedes it
+    const branch = sessionManager.getBranch();
+    const activationIdx = branch.findIndex((e) => e.type === "custom" && e.customType === "inline-skills/activation");
+    const userIdx = branch.findIndex((e) => e.type === "message" && e.message.role === "user");
+    expect(activationIdx).toBeGreaterThanOrEqual(0);
+    expect(userIdx).toBeGreaterThan(activationIdx);
+    const storedUser = branch[userIdx]!;
+    if (storedUser.type === "message" && storedUser.message.role === "user") {
+      expect(extractText(storedUser.message)).toBe(promptText);
+    }
+
+    // Fork and delete original SKILL.md on disk -> fresh process/session rebuilds index from JSONL
+    // and still injects the self-contained snapshot on the next turn.
+    const leafId = sessionManager.getLeafId()!;
+    const forkedPath = sessionManager.createBranchedSession(leafId);
+    expect(forkedPath).toBeDefined();
+    unlinkSync(join(skillsDir, "report-gen", "SKILL.md"));
+
+    const resumedLoader = new DefaultResourceLoader({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noSkills: true,
+      noThemes: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      additionalSkillPaths: [skillsDir],
+      extensionFactories: [registerFaux, inlineSkillsExtension],
+    });
+    await resumedLoader.reload();
+
+    const resumedManager = SessionManager.open(forkedPath!, sessionDir);
+    const { session: resumedSession } = await createAgentSession({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      model: faux.getModel(),
+      thinkingLevel: "off",
+      resourceLoader: resumedLoader,
+      sessionManager: resumedManager,
+      settingsManager: SettingsManager.inMemory(),
+      noTools: "all",
+    });
+    await resumedSession.prompt("follow-up without new skills");
+    const secondReq = seenRequests[1]!;
+    const firstUserOnResume = extractText(secondReq.find((m) => m.role === "user"));
+    expect(firstUserOnResume).toContain("Write report cleanly.");
+
+    session.dispose();
+    resumedSession.dispose();
+  });
+
+  test("handles mixed /skill: + queued steer/followUp and duplicate extension installs cleanly", async () => {
+    const root = createTempDir("pi-inline-steer-");
+    const skillsDir = join(root, "skills");
+    writeSkill(skillsDir, "log-analyzer", "Log body.");
+    writeSkill(skillsDir, "report-gen", "Report body.");
+
+    const seenRequests: Message[][] = [];
+    let releaseFirstTurn: (() => void) | undefined;
+    const firstTurnStarted = new Promise<void>((resolve) => {
+      releaseFirstTurn = resolve;
+    });
+    let allowFinishFirstTurn: (() => void) | undefined;
+    const waitFinishFirstTurn = new Promise<void>((resolve) => {
+      allowFinishFirstTurn = resolve;
+    });
+
+    const faux = fauxProvider({
+      api: "inline-steer-api",
+      provider: "inline-steer",
+      models: [{ id: "steer-model" }],
+    });
+    let callIndex = 0;
+    faux.setResponses(
+      Array.from({ length: 10 }, () => async (context) => {
+        seenRequests.push(context.messages);
+        const current = callIndex++;
+        if (current === 0) {
+          releaseFirstTurn?.();
+          await waitFinishFirstTurn;
+        }
+        return fauxAssistantMessage(`reply-${current}`);
+      }),
+    );
+
+    const registerFaux: ExtensionFactory = (pi) => {
+      pi.registerProvider(faux.provider);
+    };
+
+    const resourceLoader = new DefaultResourceLoader({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noSkills: true,
+      noThemes: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      additionalSkillPaths: [skillsDir],
+      // Deliberately load TWO copies to verify owner election deduplication!
+      extensionFactories: [registerFaux, inlineSkillsExtension, inlineSkillsExtension],
+    });
+    await resourceLoader.reload();
+
+    const { session } = await createAgentSession({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      model: faux.getModel(),
+      thinkingLevel: "off",
+      resourceLoader,
+      sessionManager: SessionManager.inMemory(root),
+      settingsManager: SettingsManager.inMemory(),
+      noTools: "all",
+    });
+
+    const firstPromise = session.prompt("start turn");
+    await firstTurnStarted;
+
+    // Queue a steer message mixing native /skill:log-analyzer with inline $report-gen and duplicate $log-analyzer
+    await session.steer("/skill:log-analyzer 后续再用 $report-gen 和 $log-analyzer");
+    allowFinishFirstTurn?.();
+    await firstPromise;
+
+    expect(seenRequests.length).toBeGreaterThanOrEqual(2);
+    const steerUsers = seenRequests[1]!.filter((m) => m.role === "user").map(extractText);
+    const steerDelivered = steerUsers.at(-1)!;
+    expect(steerDelivered).toContain("Log body.");
+    expect(steerDelivered).toContain("Report body.");
+    // Must not duplicate either skill despite loading two extension instances and mentioning log-analyzer twice
+    expect(steerDelivered.match(/<skill name="log-analyzer"/g)?.length).toBe(1);
+    expect(steerDelivered.match(/<skill name="report-gen"/g)?.length).toBe(1);
+
+    session.dispose();
+  });
+});
+
+describe("composer zero-width mention painter", () => {
+  const mockTheme = {
+    name: "dark",
+    getFgAnsi: (color: string) => (color === "mdCode" ? "\x1b[38;2;99;168;248m" : ""),
+    getBgAnsi: (bg: string) => (bg === "selectedBg" ? "\x1b[48;2;38;56;80m" : ""),
+    fg: (_color: string, text: string) => text,
+    bg: (_color: string, text: string) => text,
+    bold: (text: string) => text,
+  } as unknown as Theme;
+
+  test("preserves visibleWidth, stripped text, and cursor APC markers while restoring Codex band bg", () => {
+    const rawLine = "  先用 $log-\x1b_pi:c\x07\x1b_pi:fc\x07a\x1b_pi:/fc\x07nalyzer 分析  ";
+    const style: ComposerStyle = { paint: "chip", cjkAutoTrigger: true, showBar: true };
+    const seq = withEnv({ NO_COLOR: undefined }, () =>
+      resolveMentionPaintSequences(mockTheme, style, {
+        themeName: "codex-pi",
+        mentionFg: "mdCode",
+        chipBg: "selectedBg",
+        restoreBg: () => "\x1b[48;2;51;51;54m",
+        barPrefix: "◆",
+        card: "codex",
+      }),
+    );
+    expect(seq).toBeDefined();
+
+    const painted = paintLineSpans(rawLine, [{ start: 5, end: 18, open: seq!.open, close: seq!.close }]);
+    expect(visibleWidth(painted)).toBe(visibleWidth(rawLine));
+    expect(stripTerminalSequences(painted)).toBe(stripTerminalSequences(rawLine));
+    // Fake-cursor APC pair must stay atomic with zero SGR injected inside it
+    expect(painted).toContain("\x1b_pi:c\x07\x1b_pi:fc\x07a\x1b_pi:/fc\x07");
+    // Chip close restores Codex surface bg instead of emitting \x1b[0m
+    expect(painted).toContain("\x1b[39m\x1b[48;2;51;51;54m");
+    expect(painted).not.toContain("\x1b[0m");
+  });
+
+  test("emits zero SGR when NO_COLOR is set and skips rows whose visual slice mismatches", () => {
+    const style: ComposerStyle = { paint: "fg", cjkAutoTrigger: true, showBar: true };
+    const seqNoColor = withEnv({ NO_COLOR: "1" }, () => resolveMentionPaintSequences(mockTheme, style));
+    expect(seqNoColor).toBeUndefined();
+
+    const seqColor = withEnv({ NO_COLOR: undefined }, () => resolveMentionPaintSequences(mockTheme, style));
+    const untouched = paintEditorFrameMentions({
+      lines: ["top", "  mismatch text  ", "bottom"],
+      bottomBorderIndex: 2,
+      hiddenAbove: 0,
+      paddingX: 2,
+      logicalLines: ["$log-analyzer"],
+      visualLines: [{ logicalLine: 0, startCol: 0, length: 13 }],
+      mentions: [{ start: 0, end: 13, name: "log-analyzer", manualOnly: false }],
+      paintSeq: seqColor,
+    });
+    expect(untouched[1]).toBe("  mismatch text  ");
+  });
+
+  test("suppresses orphan activation card after /fork rewrite and protects deleted skill in persisted markdown", () => {
+    const handlers: Record<string, (...args: any[]) => any> = {};
+    let entryRenderer: ((entry: any, options: any, theme: any) => any) | undefined;
+    let mdTransformer: ((md: string, ctx: any) => string) | undefined;
+
+    const fakePi = {
+      on: (event: string, fn: (...args: any[]) => any) => {
+        handlers[event] = fn;
+        return () => {};
+      },
+      appendEntry: () => {},
+      registerEntryRenderer: (_type: string, fn: any) => {
+        entryRenderer = fn;
+      },
+      registerMarkdownTransformer: (fn: any) => {
+        mdTransformer = fn;
+      },
+    } as any;
+
+    const emptyCatalog = new SkillCatalog(() => []);
+    const runtime = registerInlineSkillsRuntime(fakePi, emptyCatalog, {
+      onSkillActivated: () => {},
+      onUserMessageStarted: () => {},
+    });
+    registerInlineSkillsTranscript(fakePi, emptyCatalog, () => undefined, runtime);
+
+    const activationData: ActivationEntryV1 = {
+      v: 1,
+      messageTimestamp: 12345,
+      textHash: "deadbeef",
+      skills: [
+        {
+          name: "log-analyzer",
+          location: "/deleted/log-analyzer/SKILL.md",
+          baseDir: "/deleted/log-analyzer",
+          bytes: 42,
+          manualOnly: false,
+          status: "loaded",
+          body: "body",
+        },
+      ],
+    };
+
+    // Orphan fork branch: activation entry followed by rewritten user prompt ("Never mind")
+    runtime.setActiveContext({
+      sessionManager: {
+        getBranch: () => [
+          { id: "act-1", type: "custom", customType: ACTIVATION_ENTRY_TYPE, data: activationData },
+          { id: "msg-2", type: "message", message: { role: "user", content: "Never mind", timestamp: 99999 } },
+        ],
+      },
+    } as any);
+    expect(entryRenderer!({ id: "act-1", type: "custom", customType: ACTIVATION_ENTRY_TYPE, data: activationData }, { expanded: false, keyText: () => "ctrl+o" }, mockTheme)).toBeUndefined();
+
+    // Matching persisted user message whose skill was later deleted from disk:
+    // card renders AND markdown transformer still wraps $log-analyzer from persisted snapshot
+    const promptText = "Use $log-analyzer and **bold**";
+    const matchedData: ActivationEntryV1 = {
+      ...activationData,
+      textHash: (() => {
+        let h = 0x811c9dc5;
+        for (let i = 0; i < promptText.length; i++) {
+          h ^= promptText.charCodeAt(i);
+          h = Math.imul(h, 0x01000193);
+        }
+        return (h >>> 0).toString(16).padStart(8, "0");
+      })(),
+    };
+    runtime.setActiveContext({
+      sessionManager: {
+        getBranch: () => [
+          { id: "act-1", type: "custom", customType: ACTIVATION_ENTRY_TYPE, data: matchedData },
+          { id: "msg-1", type: "message", message: { role: "user", content: promptText, timestamp: 12345 } },
+        ],
+      },
+    } as any);
+    expect(entryRenderer!({ id: "act-1", type: "custom", customType: ACTIVATION_ENTRY_TYPE, data: matchedData }, { expanded: false, keyText: () => "ctrl+o" }, mockTheme)).toBeDefined();
+    expect(mdTransformer!(promptText, { messageId: "msg-1", messageType: "user", isStreaming: false, availableWidth: 80 })).toBe(
+      "Use `$log-analyzer` and **bold**",
+    );
+  });
+
+  test("StockInlineSkillsEditor preserves embedWorkingStatus and active bar clears on invalidate after empty draft", () => {
+    const stubHandle: InlineSkillsHandle = {
+      protocol: 1,
+      version: "0.1.0",
+      findMentions: () => [],
+      isCjkTriggerContext: () => false,
+      notifyAutocompleteEscape: () => {},
+      getStyle: () => ({ paint: "fg", cjkAutoTrigger: true, showBar: true }),
+      onStyleChange: () => () => {},
+      registerSkin: () => () => {},
+    };
+    const editor = new StockInlineSkillsEditor(
+      { requestRender: () => {}, terminal: { rows: 24 } } as any,
+      { borderColor: (t: string) => t, selectList: {} as any },
+      { matches: () => false } as any,
+      () => mockTheme,
+      stubHandle,
+    );
+    expect(editor.embedWorkingStatus).toBe(true);
+
+    let draft = "$log-analyzer";
+    const bar = createActiveSkillsBarComponent({
+      ctx: { ui: { getEditorText: () => draft } } as any,
+      theme: { name: "dark", fg: (_c: string, t: string) => t } as any,
+      getStyle: () => ({ paint: "fg", cjkAutoTrigger: true, showBar: true }),
+      findMentions: (text) => (text.includes("$log-analyzer") ? [{ start: 0, end: 13, name: "log-analyzer", manualOnly: false }] : []),
+      getSkin: () => undefined,
+    });
+    expect(bar.render(80).length).toBe(1);
+    draft = "";
+    bar.invalidate();
+    expect(bar.render(80)).toEqual([]);
+  });
+});

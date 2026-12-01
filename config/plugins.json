@@ -6,5 +6,9 @@
   {
     "name": "claude-code-ui",
     "theme": "claude-code"
+  },
+  {
+    "name": "inline-skills",
+    "theme": null
   }
 ]

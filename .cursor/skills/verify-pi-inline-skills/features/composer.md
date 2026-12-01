@@ -1,0 +1,30 @@
+# Composer and autocomplete
+
+用户在输入框任意位置输入 `$`（或全角 `＄`、中文输入法下的 `￥`）即可选择 Skill，并在同一条消息里组合多个 Skill。原版 Pi 上由 `StockInlineSkillsEditor` 着色；安装主题插件时由主题编辑器通过共享桥接着色（见 [Theme bridge and duplicates](theme-bridge.md)）。
+
+## Sub-features
+
+| Feature ID | Required observations |
+| --- | --- |
+| `inline-autocomplete` | 在 `alpha␣␣omega` 两个空格之间输入 `$rep` 弹出 `$report-gen` 菜单，Enter 原地插入为 `alpha $report-gen omega`，faux provider 的请求数不变（未提交）。`＄lo`、`￥lo` 弹出同一菜单，接受后草稿为 ASCII `$log-analyzer`。`disable-model-invocation: true` 的 `$release-check` 在菜单描述中带 `manual` 标记。 |
+| `inline-composer` | 原版 Pi 草稿中的 `$log-analyzer` 使用主题 `mdCode` 前景色（与展开卡片中的 `$log-analyzer` 同色），其余草稿文字不变色。编辑器下方显示 `skills: report-gen, log-analyzer`，顺序与草稿出现顺序一致；手动 Skill 显示为 `release-check (manual)`。 |
+| `inline-cjk` | 逐字输入 `先用$lo` 直接弹出菜单；完整输入 `先用$log-analyzer`（唯一精确匹配）不弹出；Backspace 成 `先用$log-analyze` 重新弹出；Esc 关闭后再 Backspace 不会重新弹出。 |
+| `inline-false-positive` | 草稿 `echo $PATH costs $100`、`https://x.com/中$log-analyzer`、`` `$log-analyzer` ``、`\$log-analyzer`、`!echo $log-analyzer` 及粘贴的 fenced code block 均无 bar、无着色、无菜单。把这些写法合成一条消息提交后，会话中不新增激活记录，模型收到的用户消息不含 `<skill`。 |
+
+## How to get to it (user POV)
+
+安装 `extensions/inline-skills` 后启动 Pi，把 Skill 放在 `<agent-dir>/skills/<name>/SKILL.md`。在输入框任意位置输入 `$` 加 Skill 名前缀，用 Enter 或 Tab 接受补全，再继续书写或提交。
+
+## Driving it with PTY
+
+```bash
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --case stock --mode regular
+```
+
+`stock` case 用真实按键驱动：`LEFT` 移动光标、逐字发送 CJK 文本以触发每次按键的自动补全、`ESC` 关闭菜单、bracketed paste 输入多行 fenced block。颜色断言读取 pyte 单元格的 `fg`/`bg`，CJK 宽字符通过 `line_text_cols` 映射到真实列。
+
+## Gotchas
+
+- 菜单行以 `[user]` 作用域标签识别；判定“未弹出”前至少 settle 0.6–1 秒，因为补全建议是异步计算的。
+- 提交前若仍有菜单，驱动先按 Esc 再按 Enter，避免 Enter 被菜单吞掉；`doubleEscapeAction` 设为 `none`，防止空草稿双击 Esc 打开会话树。
+- 原版 `dark` 主题的 `mdCode` 是 `okhsl` 计算色，驱动从展开卡片中采样同一 token 的颜色作为基准，而不是硬编码十六进制。

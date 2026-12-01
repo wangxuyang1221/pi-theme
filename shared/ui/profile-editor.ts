@@ -8,6 +8,13 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import {
+  paintEditorFrameMentions,
+  resolveMentionPaintSequences,
+  type InlineSkillsHandle,
+  type InlineSkillsSkin,
+  type VisualLineSlice,
+} from "./skill-mentions.js";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
@@ -26,6 +33,8 @@ export function tintFakeCursor(line: string, paint: (text: string) => string): s
 export interface ProfileEditorOptions {
   paddingX?: number;
   getThinkingLevel?: () => string;
+  getInlineSkillsHandle?: () => InlineSkillsHandle | undefined;
+  inlineSkillsSkin?: InlineSkillsSkin;
 }
 
 export abstract class ProfileEditor extends CustomEditor {
@@ -36,6 +45,8 @@ export abstract class ProfileEditor extends CustomEditor {
   private lastBottomBorderIndex = 0;
   private bashDraft = false;
   private readonly readThinkingLevel: (() => string) | undefined;
+  private readonly getInlineSkillsHandle: (() => InlineSkillsHandle | undefined) | undefined;
+  private readonly inlineSkillsSkin: InlineSkillsSkin | undefined;
 
   constructor(
     tui: TUI,
@@ -48,6 +59,8 @@ export abstract class ProfileEditor extends CustomEditor {
   ) {
     super(tui, editorTheme, hostKeybindings, { paddingX: editorOptions?.paddingX ?? 1 });
     this.readThinkingLevel = editorOptions?.getThinkingLevel;
+    this.getInlineSkillsHandle = editorOptions?.getInlineSkillsHandle;
+    this.inlineSkillsSkin = editorOptions?.inlineSkillsSkin;
   }
 
   protected getThinkingLevel(): string {
@@ -123,6 +136,31 @@ export abstract class ProfileEditor extends CustomEditor {
     return super.renderBottomBorder(width, hiddenLineCount);
   }
 
+  private getGuardedEditorState(): {
+    lines: string[];
+    cursorLine: number;
+    cursorCol: number;
+    lastWidth: number;
+    tryTriggerAutocomplete?: () => void;
+    buildVisualLineMap?: (width: number) => VisualLineSlice[];
+  } {
+    const raw = this as unknown as {
+      state?: { lines: string[]; cursorLine: number; cursorCol: number };
+      lastWidth?: number;
+      tryTriggerAutocomplete?: () => void;
+      buildVisualLineMap?: (width: number) => VisualLineSlice[];
+    };
+    const cursor = this.getCursor();
+    return {
+      lines: raw.state?.lines ?? this.getLines(),
+      cursorLine: raw.state?.cursorLine ?? cursor.line,
+      cursorCol: raw.state?.cursorCol ?? cursor.col,
+      lastWidth: typeof raw.lastWidth === "number" ? raw.lastWidth : 80,
+      tryTriggerAutocomplete: typeof raw.tryTriggerAutocomplete === "function" ? () => raw.tryTriggerAutocomplete!.call(this) : undefined,
+      buildVisualLineMap: typeof raw.buildVisualLineMap === "function" ? (w) => raw.buildVisualLineMap!.call(this, w) : undefined,
+    };
+  }
+
   handleInput(data: string): void {
     const previousKeys = getKeybindings();
     setKeybindings(this.hostKeybindings);
@@ -131,8 +169,21 @@ export abstract class ProfileEditor extends CustomEditor {
       if (text === "/copy" && this.onCopy) this.onCopy();
       else submit?.(text);
     };
+    const handle = this.getInlineSkillsHandle?.();
+    const wasShowingAutocomplete = this.isShowingAutocomplete();
+    const isEsc = getKeybindings().matches(data, "tui.select.cancel");
     try {
+      if (handle && wasShowingAutocomplete && isEsc) {
+        const state = this.getGuardedEditorState();
+        handle.notifyAutocompleteEscape(state.lines, state.cursorLine, state.cursorCol);
+      }
       super.handleInput(data);
+      if (handle && !isEsc && !this.isShowingAutocomplete()) {
+        const state = this.getGuardedEditorState();
+        if (handle.isCjkTriggerContext(state.lines, state.cursorLine, state.cursorCol)) {
+          state.tryTriggerAutocomplete?.();
+        }
+      }
     } finally {
       this.onSubmit = submit;
       setKeybindings(previousKeys);
@@ -159,6 +210,32 @@ export abstract class ProfileEditor extends CustomEditor {
     const markerIndex = lines.lastIndexOf(BOTTOM_BORDER_SENTINEL);
     const bottomBorderIndex = markerIndex >= 0 ? markerIndex : lines.length - 1;
     const menuHeight = Math.max(0, lines.length - 1 - bottomBorderIndex);
+
+    const handle = this.getInlineSkillsHandle?.();
+    if (handle && bottomBorderIndex > 1) {
+      const style = handle.getStyle();
+      const paintSeq = resolveMentionPaintSequences(this.getTheme(), style, this.inlineSkillsSkin);
+      if (paintSeq) {
+        const state = this.getGuardedEditorState();
+        const mentions = handle.findMentions(state.lines.join("\n"));
+        if (mentions.length > 0) {
+          const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
+          const effectivePaddingX = Math.min(this.getEditorPaddingX(1), maxPadding);
+          const visualLines = state.buildVisualLineMap?.(state.lastWidth);
+          lines = paintEditorFrameMentions({
+            lines,
+            bottomBorderIndex,
+            hiddenAbove: this.capturedHiddenAbove,
+            paddingX: effectivePaddingX,
+            logicalLines: state.lines,
+            visualLines,
+            mentions,
+            paintSeq,
+          });
+        }
+      }
+    }
+
     return {
       lines,
       bottomBorderIndex,

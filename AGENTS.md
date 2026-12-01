@@ -1,8 +1,8 @@
 # AGENTS.md
 
-- `extensions/codex-ui/` 与 `extensions/claude-code-ui/` 是可独立安装的 Pi 插件。各自在 `src/`、`themes/` 和 `__tests__/` 维护自己的界面、主题与测试。`dist/` 是构建产物。
-- 两个插件复用的宿主生命周期、数据模型和工具执行放在 `shared/ui/`。每个发布包在构建时打入所需的共享代码。
-- 改动某个插件的用户行为，运行对应的 [Codex UI 验收](.cursor/skills/verify-pi-codex-ui/SKILL.md) 或 [Claude Code UI 验收](.cursor/skills/verify-pi-claude-code-ui/SKILL.md)。改动共享行为时覆盖两个插件。
+- `extensions/codex-ui/`、`extensions/claude-code-ui/` 与 `extensions/inline-skills/` 是可独立安装的 Pi 插件。UI 主题插件各自在 `src/`、`themes/` 和 `__tests__/` 维护自己的界面、主题与测试；`extensions/inline-skills/` 为无主题功能插件，提供行内 `$skill` 多技能激活，并通过被动桥接与两套主题编辑器协作。`dist/` 是构建产物。
+- 多个插件复用的宿主生命周期、数据模型、工具执行与行内技能着色桥接放在 `shared/ui/`。每个发布包在构建时打入所需的共享代码。
+- 改动某个插件的用户行为，运行对应的 [Codex UI 验收](.cursor/skills/verify-pi-codex-ui/SKILL.md)、[Claude Code UI 验收](.cursor/skills/verify-pi-claude-code-ui/SKILL.md) 或 [Inline Skills 验收](.cursor/skills/verify-pi-inline-skills/SKILL.md)。改动共享行为时覆盖受影响的插件。
 - Node.js 和 pnpm 版本分别以 `package.json` 的 `engines.node`、`packageManager` 为准。使用 `pnpm install --frozen-lockfile --ignore-scripts` 安装依赖，使用锁定的原版 Pi 宿主。
 - 仓库基础设施统一使用 pnpm。添加或修改脚本、文档和 CI 时使用 `pnpm` 或 `pnpm exec`；Vitest 测试通过 `pnpm test` 运行，以使用仓库的配置与凭据隔离入口。
 - 首次检出并安装依赖后，运行 `pnpm run hooks:install` 和 `pnpm run hooks:check`。提交门禁及误报处理见 [测试说明](docs/testing.md#commit-gates)。
@@ -21,6 +21,7 @@
 | 实时 `events.jsonl` 必须经由 `live_event_records.read_records` 读取 | [live_event_records.py](test-support/terminal/live_event_records.py) + [test_event_records.py](.cursor/skills/verify-pi-codex-ui/scripts/test_event_records.py) |
 | 修改工具渲染缓存时，须保证主题依赖完整（只替换一种相关配色比较已挂载视图与新建视图） | [syntax-palette.ts](shared/ui/syntax-palette.ts) + [codemode-diff-theme.test.ts](extensions/codex-ui/__tests__/codemode-diff-theme.test.ts) |
 | 修改终端任务状态时，须将生命周期事件与完整绘制帧配对并覆盖双插件普通和全屏模式 | [working-pty.py](scripts/working-pty.py) + [working_journey.py](test-support/fixtures/working/working_journey.py) |
+| 行内 `$skill` 语法解析与零宽光标安全着色不得在主题插件复制实现，须保持单源语法、不向光标 APC 标记内写入 SGR 且不改写用户消息原文 | [grammar.ts](extensions/inline-skills/src/grammar.ts) + [skill-mentions.ts](shared/ui/skill-mentions.ts) + [grammar-and-provider.test.ts](extensions/inline-skills/__tests__/grammar-and-provider.test.ts) + [runtime-and-painter.test.ts](extensions/inline-skills/__tests__/runtime-and-painter.test.ts) |
 
 ### Repository language policy
 

@@ -16,6 +16,9 @@ try {
     APPDATA: join(directory, "config"), LOCALAPPDATA: join(directory, "cache"),
     TMPDIR: directory, TMP: directory, TEMP: directory, PI_OFFLINE: "1" });
   const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const { Editor } = await import("@earendil-works/pi-tui");
+  assert.equal(typeof Editor.prototype.buildVisualLineMap, "function", "Expected pi-tui Editor.prototype.buildVisualLineMap");
+  assert.equal(typeof Editor.prototype.tryTriggerAutocomplete, "function", "Expected pi-tui Editor.prototype.tryTriggerAutocomplete");
   const { builtInExtensions } = await import(pathToFileURL(join(host.root, "dist/extensions/index.js")).href);
   for (const { name: plugin } of loadPluginRegistry()) {
     const root = resolve("extensions", plugin);

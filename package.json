@@ -41,8 +41,10 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "repository:check": "node ./scripts/check-repository.mjs",
     "build:claude-code-ui": "pnpm --filter claude-code-ui run build",
+    "build:inline-skills": "pnpm --filter inline-skills run build",
     "test:codex-ui": "pnpm test extensions/codex-ui/__tests__",
-    "test:claude-code-ui": "pnpm test extensions/claude-code-ui/__tests__"
+    "test:claude-code-ui": "pnpm test extensions/claude-code-ui/__tests__",
+    "test:inline-skills": "pnpm test extensions/inline-skills/__tests__"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",
