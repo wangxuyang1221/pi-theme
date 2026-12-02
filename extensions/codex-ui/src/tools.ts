@@ -162,22 +162,38 @@ function formatDiffStats(stats: { added: number; removed: number }, theme: Theme
   return `${theme.fg("text", "(")}${theme.fg("success", `+${stats.added}`)} ${theme.fg("error", `-${stats.removed}`)}${theme.fg("text", ")")}`;
 }
 
-const ASCII_PRINTABLE_RE = /^[\x20-\x7e]*$/u;
+const ASCII_SPACE = 0x20;
+const ASCII_TILDE = 0x7e;
+
+/**
+ * Classify `text` in one pass: 0 = contains a char outside printable ASCII (0x20..0x7E),
+ * 1 = printable ASCII containing at least one space, 2 = printable ASCII without spaces.
+ */
+function classifyPrintableAscii(text: string): 0 | 1 | 2 {
+  let hasSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < ASCII_SPACE || code > ASCII_TILDE) return 0;
+    if (code === ASCII_SPACE) hasSpace = true;
+  }
+  return hasSpace ? 1 : 2;
+}
+
+/** Visual rows `wrapTextWithAnsi(text, codeRoom)` would produce, without allocating segments when provably equal. */
+function countWrappedTextRows(text: string, codeRoom: number): number {
+  const kind = classifyPrintableAscii(text);
+  if (kind !== 0 && text.length <= codeRoom) return 1;
+  // A single unbroken printable-ASCII token is hard-broken every `codeRoom` columns (one column per char).
+  if (kind === 2) return Math.ceil(text.length / codeRoom);
+  const wrapped = wrapTextWithAnsi(text, codeRoom);
+  return wrapped.length > 0 ? wrapped.length : 1;
+}
 
 function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): VisualRowCount {
   let total = 0;
   for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i]!;
-    if (line.kind === "hunk" || !line.text) {
-      total += 1;
-      continue;
-    }
-    if (line.text.length <= codeRoom && ASCII_PRINTABLE_RE.test(line.text)) {
-      total += 1;
-      continue;
-    }
-    const wrapped = wrapTextWithAnsi(line.text, codeRoom);
-    total += wrapped.length > 0 ? wrapped.length : 1;
+    total += line.kind === "hunk" || !line.text ? 1 : countWrappedTextRows(line.text, codeRoom);
   }
   return total as VisualRowCount;
 }
