@@ -136,36 +136,32 @@ test("workingFrameKey only changes when the rendered Working row can change in e
     { name: "256color", theme: theme256, env: { NO_COLOR: undefined } },
     { name: "NO_COLOR", theme: themeTrue, env: { NO_COLOR: "1" } },
   ] as const;
-  const transitions: Record<string, { themed: number; themeless: number }> = {};
+  const transitions: Record<string, number> = {};
   for (const scenario of scenarios) {
     withEnv({ CODEX_REDUCED_MOTION: undefined, REDUCED_MOTION: undefined, ...scenario.env }, () => {
       let now = 0;
       const activity = new WorkingActivity(() => now); activity.start();
       const working = new Working(activity, () => scenario.theme, defaultInterruptKey);
-      const counts = { themed: 0, themeless: 0 };
-      let prev: { themed: string; themeless: string; frame: string } | undefined;
+      let count = 0;
+      let prev: { key: string; frame: string } | undefined;
       for (let t = 0; t <= 10_000; t += CODEX_WORKING_FRAME_MS) {
         now = t;
         const frame = working.render(120)[0]!;
-        const themed = workingFrameKey(t, scenario.theme);
-        const themeless = workingFrameKey(t);
-        assert.equal(themed.split(":").length, 4, `${scenario.name} key shape at ${t}ms`);
+        const key = workingFrameKey(t);
+        assert.equal(key.split(":").length, 4, `${scenario.name} key shape at ${t}ms`);
         if (prev) {
-          if (themed === prev.themed) assert.equal(frame, prev.frame, `${scenario.name} themed key hid a change at ${t}ms`);
-          else counts.themed++;
-          if (themeless === prev.themeless) assert.equal(frame, prev.frame, `${scenario.name} themeless key hid a change at ${t}ms`);
-          else counts.themeless++;
+          if (key === prev.key) assert.equal(frame, prev.frame, `${scenario.name} key hid a change at ${t}ms`);
+          else count++;
         }
-        prev = { themed, themeless, frame };
+        prev = { key, frame };
       }
-      transitions[scenario.name] = counts;
+      transitions[scenario.name] = count;
     });
   }
-  assert.ok(transitions.truecolor!.themed <= 115, `truecolor transitions ${transitions.truecolor!.themed}`);
-  assert.ok(transitions["256color"]!.themed < transitions.truecolor!.themed);
-  assert.ok(transitions.NO_COLOR!.themed < transitions.truecolor!.themed);
+  assert.ok(transitions.truecolor! <= 115, `truecolor transitions ${transitions.truecolor}`);
+  assert.ok(transitions.NO_COLOR! < transitions.truecolor!, `NO_COLOR transitions ${transitions.NO_COLOR}`);
   // Blink still drives repaints outside truecolor.
-  assert.notEqual(workingFrameKey(0, theme256), workingFrameKey(600, theme256));
+  assert.notEqual(workingFrameKey(0), workingFrameKey(600));
 });
 
 test("working follows remapped, multi-key, unbound, and missing interrupt bindings without overflow", () => {

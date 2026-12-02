@@ -9,6 +9,7 @@ import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
+import { loadAllHighlightLanguages } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/syntax-highlight.js";
 
 const spies = vi.hoisted(() => ({ highlight: 0, footer: 0 }));
 
@@ -233,6 +234,19 @@ describe("renderClaudeReadGroup render cache", () => {
     assert.notDeepEqual(after, before);
     const expected = makeGroup(new ToolRenderCache(), [{ path: FIXTURES.running!.path, content: text(TS_SOURCE) }]);
     assert.deepEqual(after, renderClaudeReadGroup(expected, true, theme, 100));
+  });
+
+  test("lazy grammar loading invalidates unhighlighted read fallback for sql files", async () => {
+    const theme = activateTheme({}, "truecolor");
+    const cache = new ToolRenderCache();
+    const sqlSpec = { path: "query.sql", content: text("SELECT 1;") };
+    const member = makeGroup(cache, [sqlSpec]);
+    const before = renderClaudeReadGroup(member, true, theme, 100);
+    await loadAllHighlightLanguages();
+    const after = renderClaudeReadGroup(member, true, theme, 100);
+    const fresh = renderClaudeReadGroup(makeGroup(new ToolRenderCache(), [sqlSpec]), true, theme, 100);
+    assert.deepEqual(after, fresh);
+    assert.notDeepEqual(after, before, "mounted sql read must pick up colors once the sql grammar loads");
   });
 
   // Every color renderClaudeReadGroup paints directly or through Pi's syntax highlighter.

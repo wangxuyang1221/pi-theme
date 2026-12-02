@@ -249,6 +249,30 @@ test("repetitive template files with head and tail edits stay as small hunks", (
   assert.ok(shiftedResult.stats.hunks <= 3, JSON.stringify(shiftedResult.stats));
 });
 
+test("repetitive JSON array changing one field per object matches host diff counts", () => {
+  const makeObjects = (enabled: boolean) =>
+    "[\n"
+    + Array.from({ length: 40 }, (_, i) => [
+      "  {",
+      "    \"kind\": \"feature\",",
+      "    \"owner\": \"ui\",",
+      "    \"priority\": 1,",
+      `    "enabled": ${enabled},`,
+      "    \"notes\": \"shared\"",
+      `  }${i < 39 ? "," : ""}`,
+    ].join("\n")).join("\n")
+    + "\n]\n";
+  const oldJson = makeObjects(true);
+  const newJson = makeObjects(false);
+  const hostParsed = parseUnifiedPatch(generateUnifiedPatch("config.json", oldJson, newJson));
+  const hostAdded = hostParsed.filter(l => l.kind === "added").length;
+  const hostRemoved = hostParsed.filter(l => l.kind === "removed").length;
+  const result = verify(oldJson, newJson);
+  assert.deepEqual(result.stats, { added: 40, removed: 40, hunks: result.stats.hunks });
+  assert.equal(result.stats.added, hostAdded);
+  assert.equal(result.stats.removed, hostRemoved);
+});
+
 test("randomized large edits always produce strictly valid patches", () => {
   let seed = 0x2f6e2b1;
   const random = (limit: number): number => {

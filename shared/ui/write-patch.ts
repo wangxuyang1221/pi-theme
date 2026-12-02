@@ -155,14 +155,30 @@ class LineDiffer {
       this.lcs(oLo, oHi, nLo, nHi);
       return;
     }
-    if (this.boundedMyers(oLo, oHi, nLo, nHi)) return;
+    if (this.hasNoCommonLines(oLo, oHi, nLo, nHi)) {
+      this.script.remove(oLen);
+      this.script.add(nLen);
+      return;
+    }
+    if (this.boundedMyers(oLo, oHi, nLo, nHi, MYERS_MAX_EDITS, MYERS_WORK_BUDGET)) return;
     if (depth < MAX_DEPTH) {
       if (this.patience(oLo, oHi, nLo, nHi, depth)) return;
       if (oLen + nLen > HISTOGRAM_MIN_SPAN && oLen * nLen > HISTOGRAM_MIN_AREA
         && this.histogram(oLo, oHi, nLo, nHi, depth)) return;
     }
-    this.script.remove(oLen);
-    this.script.add(nLen);
+    // Common lines still exist beyond anchors/fast budget: align exactly so unchanged lines are never inflated.
+    this.boundedMyers(oLo, oHi, nLo, nHi, oLen + nLen, Number.POSITIVE_INFINITY);
+  }
+
+  /** Return true when old[oLo..oHi) and new[nLo..nHi) share zero line IDs. */
+  private hasNoCommonLines(oLo: number, oHi: number, nLo: number, nHi: number): boolean {
+    const { a, b } = this;
+    const oldSet = new Set<number>();
+    for (let i = oLo; i < oHi; i++) oldSet.add(a[i]!);
+    for (let j = nLo; j < nHi; j++) {
+      if (oldSet.has(b[j]!)) return false;
+    }
+    return true;
   }
 
   /** Exact LCS for small gaps, preferring removals before additions. */
@@ -200,16 +216,24 @@ class LineDiffer {
     this.script.add(columns - j);
   }
 
-  /** Greedy Myers diff that gives up beyond a small edit distance or the shared work budget. */
-  private boundedMyers(oLo: number, oHi: number, nLo: number, nHi: number): boolean {
+  /** Myers shortest-edit-script pass, optionally capped by edit distance and shared work budget. */
+  private boundedMyers(
+    oLo: number,
+    oHi: number,
+    nLo: number,
+    nHi: number,
+    editCap: number,
+    workBudget: number,
+  ): boolean {
     const { a, b } = this;
     const n = oHi - oLo;
     const m = nHi - nLo;
-    const maxEdits = Math.min(MYERS_MAX_EDITS, n + m);
-    if (Math.abs(n - m) > maxEdits || this.myersWork >= MYERS_WORK_BUDGET) return false;
+    const maxEdits = Math.min(editCap, n + m);
+    if (Math.abs(n - m) > maxEdits || this.myersWork >= workBudget) return false;
     const offset = maxEdits + 1;
     // frontier[offset + k] is the furthest old index on diagonal k, or -1 when unreachable.
     const frontier = new Int32Array(2 * maxEdits + 3).fill(-1);
+    // Store only the active diagonal band [-d..d] per step to keep exact fallback memory small.
     const trace: Int32Array[] = [];
     for (let d = 0; d <= maxEdits; d++) {
       for (let k = -d; k <= d; k += 2) {
@@ -232,27 +256,28 @@ class LineDiffer {
         this.myersWork += x - start + 1;
         frontier[offset + k] = x;
         if (x >= n && y >= m) {
-          trace.push(frontier.slice());
-          this.emitMyersPath(trace, offset, n, m);
+          trace.push(frontier.slice(offset - d, offset + d + 1));
+          this.emitMyersPath(trace, n, m);
           return true;
         }
       }
-      trace.push(frontier.slice());
-      if (this.myersWork >= MYERS_WORK_BUDGET) return false;
+      trace.push(frontier.slice(offset - d, offset + d + 1));
+      if (this.myersWork >= workBudget) return false;
     }
     return false;
   }
 
-  private emitMyersPath(trace: readonly Int32Array[], offset: number, n: number, m: number): void {
+  private emitMyersPath(trace: readonly Int32Array[], n: number, m: number): void {
     const steps: PartKind[] = [];
     let x = n;
     let y = m;
     for (let d = trace.length - 1; d > 0; d--) {
       const previous = trace[d - 1]!;
+      const prevOffset = d - 1;
       const k = x - y;
-      const { down } = chooseMyersMove(previous, offset, k, d, n, m)!;
+      const { down } = chooseMyersMove(previous, prevOffset, k, d, n, m)!;
       const previousK = down ? k + 1 : k - 1;
-      const previousX = previous[offset + previousK]!;
+      const previousX = previous[prevOffset + previousK]!;
       const previousY = previousX - previousK;
       const middleX = down ? previousX : previousX + 1;
       while (x > middleX) {

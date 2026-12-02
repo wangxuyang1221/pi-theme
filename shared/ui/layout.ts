@@ -82,19 +82,19 @@ function isHostCsiFinalByte(code: number): boolean {
  * sequences are parsed exactly like the host, so a non-negative result always equals the width the
  * host `truncateToWidth` measures. Callers fall back to the host for -1.
  */
-function fastAnsiWidth(text: string): number {
+function fastAnsiWidth(text: string, maxWidth: number): number {
   let width = 0;
   let i = 0;
   const length = text.length;
   while (i < length) {
     const code = text.charCodeAt(i);
     if (code >= 0x20 && code <= 0x7e) {
-      width++;
+      if (++width > maxWidth) return -1;
       i++;
       continue;
     }
     if ((code >= 0x2500 && code <= 0x257f) || isSingleCellUiGlyph(code)) {
-      width++;
+      if (++width > maxWidth) return -1;
       i++;
       continue;
     }
@@ -151,8 +151,8 @@ export function fitToWidth(
   if (safeWidth === 0) return "";
 
   // Lines that already fit return exactly what the host would, without grapheme segmentation.
-  const fastWidth = fastAnsiWidth(text);
-  if (fastWidth >= 0 && fastWidth <= safeWidth) {
+  const fastWidth = fastAnsiWidth(text, safeWidth);
+  if (fastWidth >= 0) {
     return options.pad && fastWidth < safeWidth
       ? text + " ".repeat(safeWidth - fastWidth)
       : text;

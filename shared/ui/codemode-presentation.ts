@@ -31,7 +31,7 @@ export const hintsKey = (hints: HostKeybindingHints): string =>
   `${hints.keyText("app.tools.expand")}\0${hints.keyHint("app.tools.expand", "\u0001")}`;
 
 export const themeKey = (theme: Theme, includesDiff = true): string => {
-  const fg = (["text", "dim", "accent", "muted", "toolTitle", "toolOutput", "success", "warning", "error", "borderMuted"] as const)
+  const fg = (["text", "dim", "accent", "muted", "toolTitle", "toolOutput", "success", "warning", "error", "thinkingHigh", "borderMuted"] as const)
     .map(name => theme.fg(name, "x")).join("");
   const diffFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("toolDiffContext") : "";
   const diffBg = typeof theme.getBgAnsi === "function"
@@ -74,7 +74,7 @@ export class CodemodePresentation {
   }
   child(call: CodemodeCall, width: number, theme: Theme, cwd: string, hints: HostKeybindingHints = defaultHints, hintKey = hintsKey(hints)): string[] {
     const captured = this.store.results.get(call.id);
-    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write" || call.name === "bash"), hintKey].join("\0");
+    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write" || call.name === "bash" || call.name === "read"), hintKey].join("\0");
     return this.scope.lines(key, () => {
       const heading = theme.fg(statusColor(call.status), `${callLabel(call)} · ${call.status}${call.durationMs === undefined ? "" : ` · ${duration(call.durationMs)}`}`);
       const fallback = () => {
