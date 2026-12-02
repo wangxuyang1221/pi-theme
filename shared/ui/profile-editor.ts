@@ -30,6 +30,18 @@ export function tintFakeCursor(line: string, paint: (text: string) => string): s
   );
 }
 
+/**
+ * Equivalent to `lines.join("\n").trimStart().startsWith("!")` without building the joined draft.
+ * `\S` excludes exactly the WhiteSpace/LineTerminator set that `trimStart` removes.
+ */
+export function draftLinesStartWithBang(lines: readonly string[]): boolean {
+  for (const line of lines) {
+    const first = line.search(/\S/);
+    if (first !== -1) return line.charCodeAt(first) === 0x21;
+  }
+  return false;
+}
+
 export interface ProfileEditorOptions {
   paddingX?: number;
   getThinkingLevel?: () => string;
@@ -72,7 +84,8 @@ export abstract class ProfileEditor extends CustomEditor {
   }
 
   private syncBashDraft(notify: boolean): boolean {
-    const next = this.getText().trimStart().startsWith("!");
+    const raw = this as unknown as { state?: { lines: readonly string[] } };
+    const next = draftLinesStartWithBang(raw.state?.lines ?? this.getLines());
     const changed = next !== this.bashDraft;
     this.bashDraft = next;
     if (notify && changed) this.onBashModeChange?.(next);

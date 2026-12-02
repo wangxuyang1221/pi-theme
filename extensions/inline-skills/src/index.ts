@@ -10,7 +10,7 @@ import {
 } from "../../../shared/ui/skill-mentions.js";
 import { createActiveSkillsBarComponent } from "./bar.js";
 import { SkillCatalog } from "./catalog.js";
-import { findMentions } from "./grammar.js";
+import { findMentions, hasMentionSigil } from "./grammar.js";
 import { createAutocompleteController } from "./provider.js";
 import { registerInlineSkillsRuntime } from "./runtime.js";
 import { StockInlineSkillsEditor } from "./stock-editor.js";
@@ -57,7 +57,8 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
   const handle: InlineSkillsHandle = {
     protocol: 1,
     version: EXTENSION_VERSION,
-    findMentions: (text: string) => findMentions(text, catalog.snapshot()),
+    // Skip the catalog snapshot (per-skill statSync) for drafts that cannot hold a mention.
+    findMentions: (text: string) => (hasMentionSigil(text) ? findMentions(text, catalog.snapshot()) : []),
     isCjkTriggerContext: (lines, cursorLine, cursorCol) =>
       autocomplete.shouldSupplementTrigger(lines, cursorLine, cursorCol, style.cjkAutoTrigger),
     notifyAutocompleteEscape: (lines, cursorLine, cursorCol) => autocomplete.notifyEscape(lines, cursorLine, cursorCol),
