@@ -70,6 +70,7 @@ afterAll(() => {
 
 beforeEach(() => {
   spies.highlight = 0;
+  spies.highlightByLang = {};
   spies.footer = 0;
 });
 
