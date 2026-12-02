@@ -259,13 +259,18 @@ export function registerCodexTools(pi: ExtensionAPI, factories?: ToolFactories, 
 // Generic Exploring & PowerShell Tool Renderers (grep, find, ls, powershell)
 // ============================================================================
 
-function updateLines(lastComponent: Component | undefined, render: (width: number) => string[]): ResponsiveLinesComponent {
-  if (lastComponent instanceof ResponsiveLinesComponent) {
-    lastComponent.setRenderer(render);
-    return lastComponent;
-  }
-  const component = new ResponsiveLinesComponent();
-  component.setRenderer(render);
+/** Renderers fit each row to the inner width before adding the left output padding. */
+function updateFittedLines(
+  lastComponent: Component | undefined,
+  outputPad: number,
+  render: (innerWidth: number) => string[],
+): ResponsiveLinesComponent {
+  const component = lastComponent instanceof ResponsiveLinesComponent ? lastComponent : new ResponsiveLinesComponent();
+  component.setRenderer((width) => {
+    const pad = resolveOutputPad(width, outputPad);
+    const lines = render(width - pad * 2);
+    return pad === 0 ? lines : padOutputLines(lines, width, pad);
+  }, { linesAlreadyFit: true });
   return component;
 }
 
@@ -282,11 +287,7 @@ function createExploreToolRenderer(
     renderCall(args: unknown, theme: Theme, context) {
       const record = asRecord(args);
       const outputPad = normalizeOutputPad(context.outputPad);
-      return updateLines(context.lastComponent, (width) => {
-        const safeWidth = normalizeWidth(width);
-        if (!safeWidth) return [];
-        const pad = resolveOutputPad(safeWidth, outputPad);
-        const inner = safeWidth - pad * 2;
+      return updateFittedLines(context.lastComponent, outputPad, (inner) => {
         const status = resolveExploreCallStatus({
           isPartial: context.isPartial,
           isError: Boolean(context.isError),
@@ -300,59 +301,51 @@ function createExploreToolRenderer(
           { ellipsis: "…" },
         );
         const detail = formatExploreDetail(kind, record, theme, inner);
-        return padOutputLines([heading, detail], safeWidth, pad);
+        return [heading, detail];
       });
     },
     renderResult(result, { expanded, isPartial }, theme: Theme, context) {
       const outputPad = normalizeOutputPad(context.outputPad);
       const expandKeys = hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeybindings()).keyText("app.tools.expand");
-      return updateLines(context.lastComponent, (width) => {
-        const safeWidth = normalizeWidth(width);
-        if (!safeWidth || isPartial) return [];
-        const pad = resolveOutputPad(safeWidth, outputPad);
-        const inner = safeWidth - pad * 2;
-        const indent = inner >= 8 ? "    " : "";
-        const contentWidth = Math.max(1, inner - indent.length);
-        const raw = extractResultText(result.content);
-        if (context.isError) {
-          const status = fileFailureStatus(result.content);
-          const color = status === "interrupted" ? "warning" : "error";
+      if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => []);
+      // Width-independent parsing runs once per result update, not on every resize.
+      const raw = extractResultText(result.content);
+      if (context.isError) {
+        const status = fileFailureStatus(result.content);
+        const color = status === "interrupted" ? "warning" : "error";
+        const first = cleanInlineText(raw.split("\n", 1)[0] ?? "") || `${kind} failed`;
+        const errLines = raw ? raw.replace(/\r\n/gu, "\n").split("\n") : [`${kind} failed`];
+        return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+          const indent = inner >= 8 ? "    " : "";
           if (!expanded) {
-            const first = cleanInlineText(raw.split("\n", 1)[0] ?? "") || `${kind} failed`;
-            return padOutputLines([fitToWidth(`${indent}${theme.fg(color, first)}`, inner, { ellipsis: "…" })], safeWidth, pad);
+            return [fitToWidth(`${indent}${theme.fg(color, first)}`, inner, { ellipsis: "…" })];
           }
-          const errLines = raw ? raw.replace(/\r\n/gu, "\n").split("\n") : [`${kind} failed`];
+          const contentWidth = Math.max(1, inner - indent.length);
           const out = wrapExpandedLines(errLines, contentWidth, (segment) =>
             fitToWidth(`${indent}${theme.fg(color, segment)}`, inner, { ellipsis: "…" }),
           );
-          return padOutputLines(out, safeWidth, pad);
-        }
-        const parsed = parseExploreOutput(kind, raw, result.details, asRecord(context.args));
+          return out;
+        });
+      }
+      const parsed = parseExploreOutput(kind, raw, result.details, asRecord(context.args));
+      const summary = parsed.itemCount > 0 ? formatExploreSummary(kind, parsed, expandKeys) : undefined;
+      return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+        const indent = inner >= 8 ? "    " : "";
+        const contentWidth = Math.max(1, inner - indent.length);
         if (parsed.emptySentinel) {
-          return padOutputLines(
-            [fitToWidth(`${indent}${theme.fg("dim", parsed.emptySentinel)}`, inner, { ellipsis: "…" })],
-            safeWidth,
-            pad,
-          );
+          return [fitToWidth(`${indent}${theme.fg("dim", parsed.emptySentinel)}`, inner, { ellipsis: "…" })];
         }
         if (!expanded) {
           const out: string[] = [];
-          if (parsed.itemCount > 0) {
-            const noun = kind === "grep"
-              ? (parsed.hasGrepContext
-                ? (parsed.itemCount === 1 ? "line" : "lines")
-                : (parsed.itemCount === 1 ? "match" : "matches"))
-              : kind === "find" ? (parsed.itemCount === 1 ? "file" : "files")
-                : (parsed.itemCount === 1 ? "entry" : "entries");
-            const hint = expandKeys ? ` (${expandKeys} to expand)` : "";
-            out.push(fitToWidth(`${indent}${theme.fg("dim", `${parsed.itemCount} ${noun}${hint}`)}`, inner, { ellipsis: "…" }));
+          if (summary) {
+            out.push(fitToWidth(`${indent}${theme.fg("dim", summary)}`, inner, { ellipsis: "…" }));
           }
           for (const notice of parsed.notices) {
             for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
               out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }
-          return out.length > 0 ? padOutputLines(out, safeWidth, pad) : [];
+          return out;
         }
         const out = wrapExpandedLines(parsed.bodyLines, contentWidth, (segment) =>
           fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
@@ -362,10 +355,25 @@ function createExploreToolRenderer(
             out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
           }
         }
-        return padOutputLines(out, safeWidth, pad);
+        return out;
       });
     },
   };
+}
+
+function formatExploreSummary(
+  kind: ExploreToolKind,
+  parsed: { itemCount: number; hasGrepContext: boolean },
+  expandKeys: string,
+): string {
+  const noun = kind === "grep"
+    ? (parsed.hasGrepContext
+      ? (parsed.itemCount === 1 ? "line" : "lines")
+      : (parsed.itemCount === 1 ? "match" : "matches"))
+    : kind === "find" ? (parsed.itemCount === 1 ? "file" : "files")
+      : (parsed.itemCount === 1 ? "entry" : "entries");
+  const hint = expandKeys ? ` (${expandKeys} to expand)` : "";
+  return `${parsed.itemCount} ${noun}${hint}`;
 }
 
 function formatExploreDetail(kind: ExploreToolKind, args: Record<string, unknown>, theme: Theme, width: number): string {
@@ -388,67 +396,66 @@ function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager |
     renderCall(args: unknown, theme: Theme, context) {
       const record = asRecord(args);
       const outputPad = normalizeOutputPad(context.outputPad);
-      return updateLines(context.lastComponent, (width) => {
-        const safeWidth = normalizeWidth(width);
-        if (!safeWidth) return [];
-        const pad = resolveOutputPad(safeWidth, outputPad);
-        const inner = safeWidth - pad * 2;
-        const status = resolveExploreCallStatus({
-          isPartial: context.isPartial,
-          isError: Boolean(context.isError),
-          executionStarted: Boolean(context.executionStarted),
-        });
-        const settled = status !== "running" && status !== "pending";
-        const marker = codexToolMarker(theme, status, "bash");
-        const verb = !settled ? "Running" : context.isError ? "Failed" : "Ran";
-        const cmd = typeof record.command === "string" ? cleanInlineText(record.command) : "…";
-        let styledCmd = theme.fg("text", cmd);
-        try {
-          const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
-          const first = highlightCode(cmd, "powershell")[0] ?? cmd;
-          styledCmd = textFg ? paintForeground(first, textFg) : first;
-        } catch {
-          // Keep plain command text on unsupported grammar.
-        }
-        return padOutputLines(
-          [fitToWidth(`${marker} ${theme.bold(theme.fg("toolTitle", verb))} ${styledCmd}`, inner, { ellipsis: "…" })],
-          safeWidth,
-          pad,
-        );
+      // The host re-invokes renderCall on invalidate (including theme changes), so the
+      // highlighted heading is rebuilt with the active theme while resizes reuse it.
+      const status = resolveExploreCallStatus({
+        isPartial: context.isPartial,
+        isError: Boolean(context.isError),
+        executionStarted: Boolean(context.executionStarted),
+      });
+      const settled = status !== "running" && status !== "pending";
+      const marker = codexToolMarker(theme, status, "bash");
+      const verb = !settled ? "Running" : context.isError ? "Failed" : "Ran";
+      const cmd = typeof record.command === "string" ? cleanInlineText(record.command) : "…";
+      let styledCmd = theme.fg("text", cmd);
+      try {
+        const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
+        const first = highlightCode(cmd, "powershell")[0] ?? cmd;
+        styledCmd = textFg ? paintForeground(first, textFg) : first;
+      } catch {
+        // Keep plain command text on unsupported grammar.
+      }
+      const heading = `${marker} ${theme.bold(theme.fg("toolTitle", verb))} ${styledCmd}`;
+      return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+        return [fitToWidth(heading, inner, { ellipsis: "…" })];
       });
     },
     renderResult(result, { expanded, isPartial }, theme: Theme, context) {
       const outputPad = normalizeOutputPad(context.outputPad);
       const expandKeys = hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeybindings()).keyText("app.tools.expand");
-      return updateLines(context.lastComponent, (width) => {
-        const safeWidth = normalizeWidth(width);
-        if (!safeWidth) return [];
-        const pad = resolveOutputPad(safeWidth, outputPad);
-        const inner = safeWidth - pad * 2;
-        const raw = extractResultText(result.content);
-        if (raw.length === 0) {
-          if (isPartial) return [];
-          return padOutputLines([fitToWidth(`${theme.fg("dim", "  └ (no output)")}`, inner, { ellipsis: "…" })], safeWidth, pad);
-        }
-        const normalizedLines = raw.replace(/\r\n/gu, "\n").split("\n");
+      // Width-independent text extraction and line selection run once per result update.
+      const raw = extractResultText(result.content);
+      if (raw.length === 0) {
+        if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => []);
+        return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+          return [fitToWidth(`${theme.fg("dim", "  └ (no output)")}`, inner, { ellipsis: "…" })];
+        });
+      }
+      const normalizedLines = raw.replace(/\r\n/gu, "\n").split("\n");
+      if (expanded) {
+        return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+          const elbow = inner >= 6 ? "  └ " : "";
+          const contIndent = inner >= 6 ? "    " : "";
+          const contentWidth = Math.max(1, inner - contIndent.length);
+          const out = wrapExpandedLines(normalizedLines, contentWidth, (segment, isFirst) =>
+            fitToWidth(`${theme.fg("dim", isFirst ? elbow : contIndent)}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
+          );
+          return out;
+        });
+      }
+      const nonBlank = normalizedLines.filter(line => line.trim().length > 0);
+      const compactLines = nonBlank.length > 0 ? nonBlank : normalizedLines;
+      const shown = compactLines.slice(-3).map(line => theme.fg("dim", cleanTerminalText(line)));
+      const hidden = compactLines.length - shown.length;
+      const hiddenNotice = hidden > 0
+        ? theme.fg("dim", `… +${hidden} earlier ${hidden === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`)
+        : undefined;
+      return updateFittedLines(context.lastComponent, outputPad, (inner) => {
         const elbow = inner >= 6 ? "  └ " : "";
         const contIndent = inner >= 6 ? "    " : "";
-        const contentWidth = Math.max(1, inner - contIndent.length);
-        if (!expanded) {
-          const nonBlank = normalizedLines.filter(line => line.trim().length > 0);
-          const compactLines = nonBlank.length > 0 ? nonBlank : normalizedLines;
-          const shown = compactLines.slice(-3);
-          const out = shown.map((line, i) => fitToWidth(`${theme.fg("dim", i === 0 ? elbow : contIndent)}${theme.fg("dim", cleanTerminalText(line))}`, inner, { ellipsis: "…" }));
-          if (compactLines.length > 3) {
-            const hidden = compactLines.length - 3;
-            out.push(fitToWidth(`${contIndent}${theme.fg("dim", `… +${hidden} earlier ${hidden === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, inner, { ellipsis: "…" }));
-          }
-          return padOutputLines(out, safeWidth, pad);
-        }
-        const out = wrapExpandedLines(normalizedLines, contentWidth, (segment, isFirst) =>
-          fitToWidth(`${theme.fg("dim", isFirst ? elbow : contIndent)}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
-        );
-        return padOutputLines(out, safeWidth, pad);
+        const out = shown.map((line, i) => fitToWidth(`${theme.fg("dim", i === 0 ? elbow : contIndent)}${line}`, inner, { ellipsis: "…" }));
+        if (hiddenNotice) out.push(fitToWidth(`${contIndent}${hiddenNotice}`, inner, { ellipsis: "…" }));
+        return out;
       });
     },
   };
