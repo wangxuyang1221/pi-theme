@@ -2,9 +2,9 @@ import { constants } from "node:fs";
 import { mkdir, open, stat, writeFile } from "node:fs/promises";
 import {
   createWriteToolDefinition,
-  generateUnifiedPatch,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { buildWriteUnifiedPatch } from "./write-patch.js";
 
 type WriteDefinition = ReturnType<typeof createWriteToolDefinition>;
 
@@ -106,7 +106,7 @@ export function createObservedWriteDefinition(cwd: string): ToolDefinition<Write
             const encodedContent = typeof wellFormed === "function"
               ? wellFormed.call(writtenContent)
               : Buffer.from(writtenContent, "utf8").toString("utf8");
-            const patch = generateUnifiedPatch(displayPath, oldContent, encodedContent);
+            const patch = buildWriteUnifiedPatch(displayPath, oldContent, encodedContent);
             if (patch.length <= MAX_PATCH_BYTES && Buffer.byteLength(patch, "utf8") <= MAX_PATCH_BYTES) change.patch = patch;
           }
         } catch {
