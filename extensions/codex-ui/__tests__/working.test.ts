@@ -128,6 +128,46 @@ test("workingFrameKey tracks exact shimmer boundaries and elapsed time formats o
   assert.match(stripTerminalSequences(working.render(40)[0]!), /esc to interrupt/u);
 });
 
+test("workingFrameKey only changes when the rendered Working row can change in every color mode", () => {
+  const themeTrue = Object.assign(Object.create(theme), { getColorMode: () => "truecolor" }) as typeof theme;
+  const theme256 = Object.assign(Object.create(theme), { getColorMode: () => "256color" }) as typeof theme;
+  const scenarios = [
+    { name: "truecolor", theme: themeTrue, env: { NO_COLOR: undefined } },
+    { name: "256color", theme: theme256, env: { NO_COLOR: undefined } },
+    { name: "NO_COLOR", theme: themeTrue, env: { NO_COLOR: "1" } },
+  ] as const;
+  const transitions: Record<string, { themed: number; themeless: number }> = {};
+  for (const scenario of scenarios) {
+    withEnv({ CODEX_REDUCED_MOTION: undefined, REDUCED_MOTION: undefined, ...scenario.env }, () => {
+      let now = 0;
+      const activity = new WorkingActivity(() => now); activity.start();
+      const working = new Working(activity, () => scenario.theme, defaultInterruptKey);
+      const counts = { themed: 0, themeless: 0 };
+      let prev: { themed: string; themeless: string; frame: string } | undefined;
+      for (let t = 0; t <= 10_000; t += CODEX_WORKING_FRAME_MS) {
+        now = t;
+        const frame = working.render(120)[0]!;
+        const themed = workingFrameKey(t, scenario.theme);
+        const themeless = workingFrameKey(t);
+        assert.equal(themed.split(":").length, 4, `${scenario.name} key shape at ${t}ms`);
+        if (prev) {
+          if (themed === prev.themed) assert.equal(frame, prev.frame, `${scenario.name} themed key hid a change at ${t}ms`);
+          else counts.themed++;
+          if (themeless === prev.themeless) assert.equal(frame, prev.frame, `${scenario.name} themeless key hid a change at ${t}ms`);
+          else counts.themeless++;
+        }
+        prev = { themed, themeless, frame };
+      }
+      transitions[scenario.name] = counts;
+    });
+  }
+  assert.ok(transitions.truecolor!.themed <= 115, `truecolor transitions ${transitions.truecolor!.themed}`);
+  assert.ok(transitions["256color"]!.themed < transitions.truecolor!.themed);
+  assert.ok(transitions.NO_COLOR!.themed < transitions.truecolor!.themed);
+  // Blink still drives repaints outside truecolor.
+  assert.notEqual(workingFrameKey(0, theme256), workingFrameKey(600, theme256));
+});
+
 test("working follows remapped, multi-key, unbound, and missing interrupt bindings without overflow", () => {
   let now = 0;
   const activity = new WorkingActivity(() => now);

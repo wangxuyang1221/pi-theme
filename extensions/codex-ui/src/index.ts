@@ -19,7 +19,8 @@ export default function codexUiExtension(pi: ExtensionAPI, options: UiOptions = 
     working: {
       widgetKey: "codex-ui-working",
       Working,
-      frameKey: workingFrameKey,
+      // The session passes stream tokens as the second argument; keep it away from the theme slot.
+      frameKey: elapsed => workingFrameKey(elapsed),
       frameMs: CODEX_WORKING_FRAME_MS,
     },
     registerToolRenderers: registerCodexGenericToolRenderers,
