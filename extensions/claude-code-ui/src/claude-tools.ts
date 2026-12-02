@@ -278,7 +278,8 @@ function dedent(lines: readonly string[]): string[] {
   return shared > 0 && Number.isFinite(shared) ? lines.map(line => line.slice(shared)) : [...lines];
 }
 
-function analyzeClaudeBash(member: BashMember): {
+/** Split a Bash result into body rows, the trailing status line and the truncation warning. */
+export function analyzeClaudeBash(member: BashMember): {
   body: string[];
   errorLine?: { text: string; color: "error" | "warning" };
   warning?: string;
@@ -326,6 +327,111 @@ function analyzeClaudeBash(member: BashMember): {
   return { body, errorLine, warning };
 }
 
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/u;
+const NON_SPACE_ASCII_RE = /^[\x21-\x7e]+$/u;
+const BASH_COLLAPSE_LIMIT = BASH_HEAD + BASH_TAIL + 1;
+/** Every theme token a Bash member can paint: heading dot/name/args, body rows, error line and warning. */
+const BASH_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "muted", "toolOutput"] as const;
+
+type BashRowColor = "toolOutput" | "dim" | "error" | "warning";
+
+/**
+ * Visual rows of one physical line, equal to `wrapTextWithAnsi(line, width)`.
+ * Non-space printable ASCII wider than `width` is hard-broken into exact `width`-column chunks,
+ * so rows are addressed by index without wrapping the whole line.
+ */
+class WrappedLine {
+  private wrapped?: string[];
+  private readonly chunked: boolean;
+  readonly count: number;
+
+  constructor(private readonly line: string, private readonly width: number) {
+    if (!line || (line.length <= width && PRINTABLE_ASCII_RE.test(line))) {
+      this.chunked = false;
+      this.count = 1;
+    } else if (NON_SPACE_ASCII_RE.test(line)) {
+      this.chunked = true;
+      this.count = Math.ceil(line.length / width);
+    } else {
+      this.chunked = false;
+      this.wrapped = wrapTextWithAnsi(line, width);
+      this.count = this.wrapped.length;
+    }
+  }
+
+  row(index: number): string {
+    if (this.chunked) return this.line.slice(index * this.width, (index + 1) * this.width);
+    return this.wrapped ? this.wrapped[index]! : this.line;
+  }
+}
+
+/** Collapsed rows chosen exactly as from `body.flatMap(l => wrapTextWithAnsi(l, width))`, without materializing hidden rows. */
+function collapsedBashRows(body: readonly string[], width: number, expandKeys: string): Array<{ text: string; color: BashRowColor }> {
+  const lines = body.map(line => new WrappedLine(line, width));
+  let total = 0;
+  for (const line of lines) total += line.count;
+  const output = (text: string) => ({ text, color: "toolOutput" as const });
+  if (total <= BASH_COLLAPSE_LIMIT) {
+    const rows: Array<{ text: string; color: BashRowColor }> = [];
+    for (const line of lines) for (let index = 0; index < line.count; index++) rows.push(output(line.row(index)));
+    return rows;
+  }
+  const head: string[] = [];
+  for (let at = 0; at < lines.length && head.length < BASH_HEAD; at++) {
+    const line = lines[at]!;
+    for (let index = 0; index < line.count && head.length < BASH_HEAD; index++) head.push(line.row(index));
+  }
+  const tail: string[] = [];
+  for (let at = lines.length - 1; at >= 0 && tail.length < BASH_TAIL; at--) {
+    const line = lines[at]!;
+    for (let index = line.count - 1; index >= 0 && tail.length < BASH_TAIL; index--) tail.unshift(line.row(index));
+  }
+  const hidden = total - head.length - tail.length;
+  return [
+    ...head.map(output),
+    { text: `… +${hidden} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`, color: "dim" },
+    ...tail.map(output),
+  ];
+}
+
+function renderClaudeBashMember(
+  member: BashMember,
+  expanded: boolean,
+  theme: Theme,
+  safeWidth: number,
+  expandKeys: string,
+): string[] {
+  const out: string[] = [];
+  const { body, errorLine, warning } = analyzeClaudeBash(member);
+  const status: ToolStatus = errorLine?.color === "warning" ? "interrupted" : member.status;
+  const cmd = clean(member.command || "…").replace(/\n/gu, " ");
+  out.push(claudeCallHeading(theme, status, "Bash", cmd, safeWidth));
+
+  const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
+  let rows: Array<{ text: string; color: BashRowColor }>;
+
+  if (!body.length) {
+    rows = [{ text: member.status === "running" ? "Running…" : "(No output)", color: "dim" }];
+  } else if (expanded) {
+    rows = body.flatMap(l => wrapTextWithAnsi(l, contentWidth)).map(text => ({ text, color: "toolOutput" }));
+  } else {
+    rows = collapsedBashRows(body, contentWidth, expandKeys);
+  }
+
+  if (errorLine) rows.push({ text: errorLine.text, color: errorLine.color });
+
+  rows.forEach((row, idx) => {
+    const lead = idx === 0 ? CONNECTOR : CONT_INDENT;
+    out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg(row.color, row.text)}`, safeWidth, { ellipsis: "…" }));
+  });
+  if (warning) {
+    for (const wrapped of wrapTextWithAnsi(warning, contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
+    }
+  }
+  return out;
+}
+
 export function renderClaudeBashGroup(
   group: BashGroup,
   expanded: boolean,
@@ -336,46 +442,32 @@ export function renderClaudeBashGroup(
   const safeWidth = normalizeWidth(availableWidth);
   if (!safeWidth) return [];
   const out: string[] = [];
+  let themeKey: string | undefined;
 
   for (const member of group.members) {
     if (member.status === "pending") continue;
     if (out.length) out.push("");
 
-    const { body, errorLine, warning } = analyzeClaudeBash(member);
-    const status: ToolStatus = errorLine?.color === "warning" ? "interrupted" : member.status;
-    const cmd = clean(member.command || "…").replace(/\n/gu, " ");
-    out.push(claudeCallHeading(theme, status, "Bash", cmd, safeWidth));
-
-    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-    const visual = body.flatMap(l => wrapTextWithAnsi(l, contentWidth));
-    let rows: Array<{ text: string; color: "toolOutput" | "dim" | "error" | "warning" }>;
-
-    if (!visual.length) {
-      rows = [{ text: member.status === "running" ? "Running…" : "(No output)", color: "dim" }];
-    } else if (expanded || visual.length <= BASH_HEAD + BASH_TAIL + 1) {
-      rows = visual.map(text => ({ text, color: "toolOutput" }));
-    } else {
-      const head = visual.slice(0, BASH_HEAD);
-      const tail = visual.slice(-BASH_TAIL);
-      const hidden = visual.length - head.length - tail.length;
-      rows = [
-        ...head.map(text => ({ text, color: "toolOutput" as const })),
-        { text: `… +${hidden} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`, color: "dim" },
-        ...tail.map(text => ({ text, color: "toolOutput" as const })),
-      ];
-    }
-
-    if (errorLine) rows.push({ text: errorLine.text, color: errorLine.color });
-
-    rows.forEach((row, idx) => {
-      const lead = idx === 0 ? CONNECTOR : CONT_INDENT;
-      out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg(row.color, row.text)}`, safeWidth, { ellipsis: "…" }));
-    });
-    if (warning) {
-      for (const wrapped of wrapTextWithAnsi(warning, contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
-      }
-    }
+    const cache = member.cache;
+    themeKey ??= [theme.getColorMode(), theme.bold("x"), ...BASH_THEME_TOKENS.map(token => theme.fg(token, "x"))].join("\0");
+    const key = [
+      "claude-bash",
+      cache.identity(member),
+      member.outputRevision,
+      member.content ? cache.identity(member.content) : -1,
+      member.details ? cache.identity(member.details) : -1,
+      member.status,
+      member.command,
+      expanded,
+      safeWidth,
+      expandKeys,
+      themeKey,
+    ].join("\0");
+    const compute = () => renderClaudeBashMember(member, expanded, theme, safeWidth, expandKeys);
+    const lines = cache.linesForRevision
+      ? cache.linesForRevision(`claude-bash\0${cache.identity(member)}`, member.outputRevision, key, compute)
+      : cache.lines(key, compute);
+    for (const line of lines) out.push(line);
   }
   return out;
 }
