@@ -21,6 +21,15 @@ type ToolRenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2]
 
 const defaultHints = hostKeybindingHints({});
 
+/**
+ * Value fingerprint of the hints that codemode rows and nested renderers can show. Nested
+ * renderers (codemode children, native read/bash/edit/write) only query `app.tools.expand`, via
+ * keyText or keyHint with their own description; the probe captures the host's hint formatting.
+ * Hosts pass a fresh hints wrapper on every update, so object identity is not a usable key.
+ */
+export const hintsKey = (hints: HostKeybindingHints): string =>
+  `${hints.keyText("app.tools.expand")}\0${hints.keyHint("app.tools.expand", "\u0001")}`;
+
 export const themeKey = (theme: Theme, includesDiff = true): string => {
   const fg = (["text", "dim", "accent", "muted", "toolTitle", "toolOutput", "success", "warning", "error", "borderMuted"] as const)
     .map(name => theme.fg(name, "x")).join("");
@@ -41,6 +50,7 @@ export class CodemodePresentation {
   stats() { return this.cache.stats(); }
   tree(row: CodemodeRow, theme: Theme, width: number, expanded: boolean, cwd: string, expandHint: string, hints: HostKeybindingHints = defaultHints): string[] {
     // Result cache eviction can make an earlier child's body unavailable without changing its status.
+    const hintKey = hintsKey(hints);
     const key = [
       "tree",
       this.scope.identity(row),
@@ -52,20 +62,19 @@ export class CodemodePresentation {
       cwd,
       expandHint,
       themeKey(theme, expanded),
-      this.scope.identity(hints),
+      hintKey,
     ].join("\0");
     return this.scope.lines(key, () => renderCodemodeTree(row, {
       theme,
       width,
       expanded,
       expandHint,
-      child: (call, available, colors) => this.child(call, available, colors, cwd, hints),
+      child: (call, available, colors) => this.child(call, available, colors, cwd, hints, hintKey),
     }));
   }
-  child(call: CodemodeCall, width: number, theme: Theme, cwd: string, hints: HostKeybindingHints = defaultHints): string[] {
+  child(call: CodemodeCall, width: number, theme: Theme, cwd: string, hints: HostKeybindingHints = defaultHints, hintKey = hintsKey(hints)): string[] {
     const captured = this.store.results.get(call.id);
-    const expandKey = hints.keyText("app.tools.expand");
-    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write" || call.name === "bash"), expandKey, this.scope.identity(hints)].join("\0");
+    const key = ["child", this.scope.identity(call), call.revision, captured?.revision ?? "missing", width, themeKey(theme, call.name === "edit" || call.name === "write" || call.name === "bash"), hintKey].join("\0");
     return this.scope.lines(key, () => {
       const heading = theme.fg(statusColor(call.status), `${callLabel(call)} · ${call.status}${call.durationMs === undefined ? "" : ` · ${duration(call.durationMs)}`}`);
       const fallback = () => {
@@ -114,8 +123,8 @@ export class CodemodePresentation {
     const call = row.calls[state.selected];
     const captured = call && this.store.results.get(call.id);
     const includesDiff = state.tab === "Calls" && (call?.name === "edit" || call?.name === "write" || call?.name === "bash");
-    const expandKey = hints.keyText("app.tools.expand");
-    const key = ["inspect", this.scope.identity(row), state.tab, state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision, width, themeKey(theme, includesDiff), expandKey, this.scope.identity(hints)].join("\0");
+    const hintKey = hintsKey(hints);
+    const key = ["inspect", this.scope.identity(row), state.tab, state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision, width, themeKey(theme, includesDiff), hintKey].join("\0");
     return this.scope.lines(key, () => {
       if (state.tab === "Script") return wrapDetail([...(row.code || "Script unavailable").split("\n"), ...(row.code.length >= 65536 ? ["Script preview limited to 64 Ki characters"] : [])], width);
       if (state.tab === "Output") return wrapDetail((row.output || "(No output)").split("\n").concat(row.output.length >= 65536 ? ["Output preview limited to 64 Ki characters"] : [], row.outputPath ? [`Full output: ${row.outputPath}`] : []), width);
@@ -124,7 +133,7 @@ export class CodemodePresentation {
         ...clean(JSON.stringify(call.args, null, 2), 8192).split("\n"), ...(!call.argsComplete ? ["Arguments incomplete or omitted"] : [])];
       const raw = captured ? captured.result.content.flatMap(block => clean(block.text, 32768).split("\n")) : ["Raw result unavailable; history or cache limit"];
       const notice = captured && !captured.complete ? ["Captured result truncated; full child result was not retained"] : [];
-      const diff = captured?.complete && ["edit", "write"].includes(call.name) ? this.child(call, width, theme, cwd, hints) : [];
+      const diff = captured?.complete && ["edit", "write"].includes(call.name) ? this.child(call, width, theme, cwd, hints, hintKey) : [];
       return [...wrapDetail(head, width), ...diff, ...wrapDetail(["Raw child output", ...raw, ...notice], width)];
     });
   }
