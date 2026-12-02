@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
 import { initTheme, loadThemeFromPath, setThemeInstance, theme } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+import { loadAllHighlightLanguages } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/syntax-highlight.js";
 import { CodemodeStore } from "../../../shared/ui/codemode-model.js";
 import { CodemodePresentation } from "../../../shared/ui/codemode-presentation.js";
 import { hostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
@@ -187,6 +188,30 @@ test("codex nested failed edit in codemode tree follows thinkingHigh changes", (
     const expected = mount()();
     for (const lines of expected) assert.ok(lines.join("\n").includes("38;2;0;255;0m"));
     assert.deepEqual(draw(), expected);
+  } finally {
+    initTheme("dark", false);
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("codemode nested sql read invalidates outer and child caches after lazy grammar loading", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "codemode-sql-lazy-"));
+  try {
+    setThemeInstance(loadThemeFromPath("extensions/claude-code-ui/themes/claude-code.json", "truecolor"));
+    const renderers = registerClaudeTools({ registerTool() {}, on() {} } as unknown as ExtensionAPI);
+    const store = new CodemodeStore();
+    store.event({ type: "tool_execution_start", toolName: "codemode", toolCallId: "p" });
+    const call = { toolName: "read", toolCallId: "p/1", parentToolCallId: "p" };
+    store.event({ ...call, type: "tool_execution_start", args: { path: "query.sql" } });
+    store.event({ ...call, type: "tool_execution_end", result: { content: [{ type: "text" as const, text: "SELECT 1;" }] } });
+    const row = store.get("p")!;
+    const mounted = new CodemodePresentation(store, renderers, claudeTools);
+    const before = mounted.tree(row, theme, 100, true, directory, "ctrl+o");
+    await loadAllHighlightLanguages();
+    const after = mounted.tree(row, theme, 100, true, directory, "ctrl+o");
+    const fresh = new CodemodePresentation(store, renderers, claudeTools).tree(row, theme, 100, true, directory, "ctrl+o");
+    assert.deepEqual(after, fresh);
+    assert.notDeepEqual(after, before, "mounted codemode sql read must pick up colors once sql loads");
   } finally {
     initTheme("dark", false);
     rmSync(directory, { recursive: true, force: true });

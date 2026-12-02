@@ -273,6 +273,22 @@ test("repetitive JSON array changing one field per object matches host diff coun
   assert.equal(result.stats.removed, hostRemoved);
 });
 
+test("asymmetric 14-vs-3986 rewrite and large repetitive fallback stay exact without quadratic trace memory", () => {
+  const oldSmall = Array.from({ length: 14 }, (_, i) => (i % 2 === 0 && i < 12 ? "" : `old_${i}`)).join("\n") + "\n";
+  const newHuge = Array.from({ length: 3986 }, (_, i) => (i % 600 === 0 && i < 3600 ? "" : `new_${i}`)).join("\n") + "\n";
+  const asym = verify(oldSmall, newHuge);
+  assert.equal(asym.stats.added, 3980);
+  assert.equal(asym.stats.removed, 8);
+
+  // Exercise linear-space Myers midpoint fallback: >80k area, D > 256, repetitive alphabet with no unique/low-freq anchors.
+  const repOld = Array.from({ length: 600 }, (_, i) => `row_${i % 10}`).join("\n") + "\n";
+  const repNew = Array.from({ length: 600 }, (_, i) => (i % 2 === 0 ? `row_${i % 10}` : `alt_${i % 10}`)).join("\n") + "\n";
+  const hostParsed = parseUnifiedPatch(generateUnifiedPatch("rep.txt", repOld, repNew));
+  const rep = verify(repOld, repNew);
+  assert.equal(rep.stats.added, hostParsed.filter(l => l.kind === "added").length);
+  assert.equal(rep.stats.removed, hostParsed.filter(l => l.kind === "removed").length);
+});
+
 test("randomized large edits always produce strictly valid patches", () => {
   let seed = 0x2f6e2b1;
   const random = (limit: number): number => {

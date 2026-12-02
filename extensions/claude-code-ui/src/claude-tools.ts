@@ -179,37 +179,18 @@ function readThemeKey(theme: Theme): string {
   ].join("\0");
 }
 
-/** Languages observed returning real syntax tokens from `highlightCode` (Pi loads non-eager grammars asynchronously). */
-const readyReadLanguages = new Set<string>();
-
-function computeHighlightedReadLines(
-  shown: readonly string[],
-  language: string,
-  theme: Theme,
-): { lines: string[]; anyColored: boolean } {
-  let anyColored = false;
-  const lines = shown.map(line => {
-    const sanitized = clean(line);
-    const clipped = sanitized.slice(0, 1024);
-    const highlighted = highlightCode(clipped, language)[0] ?? sanitized;
-    if (!anyColored && clipped.trim().length > 0 && highlighted !== theme.fg("mdCodeBlock", clipped)) {
-      anyColored = true;
-    }
-    return highlighted;
-  });
-  return { lines, anyColored };
-}
-
 function highlightedReadLines(
   row: ReadRow,
   sourceKey: string,
   shown: readonly string[],
   language: string,
-  theme: Theme,
   syntaxFingerprint: string,
 ): string[] {
   const key = [sourceKey, "highlight", language, shown.length, syntaxFingerprint].join("\0");
-  return row.cache.lines(key, () => computeHighlightedReadLines(shown, language, theme).lines);
+  return row.cache.lines(key, () => shown.map(line => {
+    const sanitized = clean(line);
+    return highlightCode(sanitized.slice(0, 1024), language)[0] ?? sanitized;
+  }));
 }
 
 function cachedReadLayout(row: ReadRow, key: string, compute: () => string[]): string[] {
@@ -227,7 +208,6 @@ function renderSingleRead(
   safeWidth: number,
   hint: string,
   syntaxFingerprint: string,
-  precomputedCode?: readonly string[],
 ): string[] {
   const path = clean(row.path).replace(/\n/gu, " ");
   const pending = row.status === "pending" || row.status === "running";
@@ -258,9 +238,9 @@ function renderSingleRead(
     const shown = source.head(EXPANDED_READ_LINES);
     const numW = String((row.offset ?? 1) + shown.length - 1).length;
     const language = getLanguageFromPath(path);
-    const code = precomputedCode ?? (language
-      ? highlightedReadLines(row, sourceKey, shown, language, theme, syntaxFingerprint)
-      : shown.map(line => clean(line)));
+    const code = language
+      ? highlightedReadLines(row, sourceKey, shown, language, syntaxFingerprint)
+      : shown.map(line => clean(line));
     const contextAnsi = theme.getFgAnsi("toolDiffContext");
     code.forEach((line, idx) => {
       const num = String((row.offset ?? 1) + idx).padStart(numW);
@@ -363,26 +343,6 @@ export function renderClaudeReadGroup(
     // Highlighting only happens in the expanded single-file view.
     const syntaxFingerprint = expanded ? getEditSyntaxFingerprint(theme) : "";
     const key = ["claude-read-single", sourceKey, row.path, expanded, safeWidth, expandKeys, themeKey, syntaxFingerprint].join("\0");
-    if (expanded && row.status !== "pending" && row.status !== "running" && row.status !== "failed") {
-      const language = getLanguageFromPath(clean(row.path).replace(/\n/gu, " "));
-      if (language && !readyReadLanguages.has(language)) {
-        const source = cachedReadSource(row, sourceKey);
-        if (source.total > 0) {
-          const shown = source.head(EXPANDED_READ_LINES);
-          const { lines: highlighted, anyColored } = computeHighlightedReadLines(shown, language, theme);
-          if (!anyColored) {
-            // Grammar may still be loading asynchronously; render without caching the plain fallback.
-            return renderSingleRead(row, sourceKey, expanded, theme, safeWidth, hint, syntaxFingerprint, highlighted);
-          }
-          readyReadLanguages.add(language);
-          const hlKey = [sourceKey, "highlight", language, shown.length, syntaxFingerprint].join("\0");
-          row.cache.lines(hlKey, () => highlighted);
-          return cachedReadLayout(row, key, () =>
-            renderSingleRead(row, sourceKey, expanded, theme, safeWidth, hint, syntaxFingerprint, highlighted),
-          ).slice();
-        }
-      }
-    }
     return cachedReadLayout(row, key, () => renderSingleRead(row, sourceKey, expanded, theme, safeWidth, hint, syntaxFingerprint)).slice();
   }
 

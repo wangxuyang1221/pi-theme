@@ -11,7 +11,7 @@ import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { loadAllHighlightLanguages } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/utils/syntax-highlight.js";
 
-const spies = vi.hoisted(() => ({ highlight: 0, footer: 0 }));
+const spies = vi.hoisted(() => ({ highlight: 0, highlightByLang: {} as Record<string, number>, footer: 0 }));
 
 vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@earendil-works/pi-coding-agent")>();
@@ -19,6 +19,8 @@ vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
     ...actual,
     highlightCode: (code: string, lang?: string) => {
       spies.highlight++;
+      const key = lang ?? "";
+      spies.highlightByLang[key] = (spies.highlightByLang[key] ?? 0) + 1;
       return actual.highlightCode(code, lang);
     },
   };
@@ -186,10 +188,10 @@ describe("renderClaudeReadGroup render cache", () => {
     const member = makeGroup(cache, [FIXTURES.ts!]);
 
     const first = renderClaudeReadGroup(member, true, theme, 120);
-    assert.equal(spies.highlight, 45, "the first expanded render highlights the 45 visible lines once");
+    assert.equal(spies.highlightByLang.typescript, 45, "the first expanded render highlights the 45 visible lines once");
     const narrow = renderClaudeReadGroup(member, true, theme, 100);
     const wide = renderClaudeReadGroup(member, true, theme, 120);
-    assert.equal(spies.highlight, 45, "width changes must reuse cached highlighted lines");
+    assert.equal(spies.highlightByLang.typescript, 45, "width changes must reuse cached highlighted lines");
     assert.deepEqual(wide, first);
 
     const stats = cache.stats().layouts;
@@ -236,17 +238,38 @@ describe("renderClaudeReadGroup render cache", () => {
     assert.deepEqual(after, renderClaudeReadGroup(expected, true, theme, 100));
   });
 
-  test("lazy grammar loading invalidates unhighlighted read fallback for sql files", async () => {
+  test("lazy grammar loading invalidates unhighlighted read fallback for sql and embedded html", async () => {
     const theme = activateTheme({}, "truecolor");
     const cache = new ToolRenderCache();
     const sqlSpec = { path: "query.sql", content: text("SELECT 1;") };
-    const member = makeGroup(cache, [sqlSpec]);
-    const before = renderClaudeReadGroup(member, true, theme, 100);
+    const jsHtmlSpec = { path: "view.js", content: text('const el = <b class="x">ok</b>;') };
+    const sqlMember = makeGroup(cache, [sqlSpec]);
+    const jsMember = makeGroup(cache, [jsHtmlSpec]);
+    const sqlBefore = renderClaudeReadGroup(sqlMember, true, theme, 100);
+    const jsBefore = renderClaudeReadGroup(jsMember, true, theme, 100);
+
     await loadAllHighlightLanguages();
-    const after = renderClaudeReadGroup(member, true, theme, 100);
-    const fresh = renderClaudeReadGroup(makeGroup(new ToolRenderCache(), [sqlSpec]), true, theme, 100);
-    assert.deepEqual(after, fresh);
-    assert.notDeepEqual(after, before, "mounted sql read must pick up colors once the sql grammar loads");
+
+    const sqlAfter = renderClaudeReadGroup(sqlMember, true, theme, 100);
+    const sqlFresh = renderClaudeReadGroup(makeGroup(new ToolRenderCache(), [sqlSpec]), true, theme, 100);
+    assert.deepEqual(sqlAfter, sqlFresh);
+    assert.notDeepEqual(sqlAfter, sqlBefore, "mounted sql read must pick up colors once the sql grammar loads");
+
+    const jsAfter = renderClaudeReadGroup(jsMember, true, theme, 100);
+    const jsFresh = renderClaudeReadGroup(makeGroup(new ToolRenderCache(), [jsHtmlSpec]), true, theme, 100);
+    assert.deepEqual(jsAfter, jsFresh);
+    assert.notDeepEqual(jsAfter, jsBefore, "mounted js embedded html must update once xml grammar loads");
+
+    // Unsupported languages (e.g. .tf / hcl) still hit layout and highlight caches across resizes.
+    const tfContent = Array.from({ length: 45 }, (_, i) => `resource "null_resource" "item_${i}" {}`).join("\n");
+    const tfMember = makeGroup(new ToolRenderCache(), [{ path: "main.tf", content: text(tfContent) }]);
+    spies.highlight = 0;
+    const tf120 = renderClaudeReadGroup(tfMember, true, theme, 120);
+    const tf100 = renderClaudeReadGroup(tfMember, true, theme, 100);
+    const tf120Again = renderClaudeReadGroup(tfMember, true, theme, 120);
+    assert.equal(spies.highlight, 45, "unsupported language fallback must still reuse cached highlights across resizes");
+    assert.deepEqual(tf120Again, tf120);
+    assert.ok(tf100.length > 0);
   });
 
   // Every color renderClaudeReadGroup paints directly or through Pi's syntax highlighter.

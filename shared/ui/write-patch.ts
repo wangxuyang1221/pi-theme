@@ -5,17 +5,16 @@ const CONTEXT_LINES = 4;
 /** Changed regions within these bounds go to the host differ for bit-for-bit output. */
 const HOST_MAX_SPAN = 300;
 const HOST_MAX_AREA = 40_000;
-/** Gaps within these bounds are aligned exactly with a dynamic-programming LCS. */
-const SMALL_GAP_SPAN = 200;
-const SMALL_GAP_AREA = 20_000;
+/** Gaps within this area bound are aligned exactly with a dynamic-programming LCS (~160 KB max). */
+const SMALL_GAP_AREA = 80_000;
 /** Gaps above both bounds may use a low-frequency histogram pivot. */
 const HISTOGRAM_MIN_SPAN = 120;
 const HISTOGRAM_MIN_AREA = 20_000;
 const HISTOGRAM_MAX_OCCURRENCES = 4;
-/** Recursion depth for anchor and pivot refinement before falling back to a replace block. */
+/** Recursion depth for anchor and pivot refinement before falling back to linear-space Myers. */
 const MAX_DEPTH = 6;
-/** Edit-distance cap and total work budget for the bounded Myers pass. */
-const MYERS_MAX_EDITS = 64;
+/** Edit-distance cap and total work budget for the fast bounded Myers pass (~256 KB peak trace). */
+const MYERS_MAX_EDITS = 256;
 const MYERS_WORK_BUDGET = 1_000_000;
 
 const EQUAL = 0;
@@ -151,7 +150,7 @@ class LineDiffer {
       this.script.add(nLen);
       return;
     }
-    if (oLen + nLen <= SMALL_GAP_SPAN && oLen * nLen <= SMALL_GAP_AREA) {
+    if (oLen * nLen <= SMALL_GAP_AREA) {
       this.lcs(oLo, oHi, nLo, nHi);
       return;
     }
@@ -160,14 +159,14 @@ class LineDiffer {
       this.script.add(nLen);
       return;
     }
-    if (this.boundedMyers(oLo, oHi, nLo, nHi, MYERS_MAX_EDITS, MYERS_WORK_BUDGET)) return;
+    if (this.boundedMyers(oLo, oHi, nLo, nHi)) return;
     if (depth < MAX_DEPTH) {
       if (this.patience(oLo, oHi, nLo, nHi, depth)) return;
       if (oLen + nLen > HISTOGRAM_MIN_SPAN && oLen * nLen > HISTOGRAM_MIN_AREA
         && this.histogram(oLo, oHi, nLo, nHi, depth)) return;
     }
-    // Common lines still exist beyond anchors/fast budget: align exactly so unchanged lines are never inflated.
-    this.boundedMyers(oLo, oHi, nLo, nHi, oLen + nLen, Number.POSITIVE_INFINITY);
+    // Common lines still exist beyond anchors/fast budget: align exactly in O(N+M) linear space.
+    this.myersLinearSpace(oLo, oHi, nLo, nHi);
   }
 
   /** Return true when old[oLo..oHi) and new[nLo..nHi) share zero line IDs. */
@@ -216,24 +215,16 @@ class LineDiffer {
     this.script.add(columns - j);
   }
 
-  /** Myers shortest-edit-script pass, optionally capped by edit distance and shared work budget. */
-  private boundedMyers(
-    oLo: number,
-    oHi: number,
-    nLo: number,
-    nHi: number,
-    editCap: number,
-    workBudget: number,
-  ): boolean {
+  /** Greedy Myers shortest-edit-script pass capped by MYERS_MAX_EDITS and shared work budget. */
+  private boundedMyers(oLo: number, oHi: number, nLo: number, nHi: number): boolean {
     const { a, b } = this;
     const n = oHi - oLo;
     const m = nHi - nLo;
-    const maxEdits = Math.min(editCap, n + m);
-    if (Math.abs(n - m) > maxEdits || this.myersWork >= workBudget) return false;
+    const maxEdits = Math.min(MYERS_MAX_EDITS, n + m);
+    if (Math.abs(n - m) > maxEdits || this.myersWork >= MYERS_WORK_BUDGET) return false;
     const offset = maxEdits + 1;
     // frontier[offset + k] is the furthest old index on diagonal k, or -1 when unreachable.
     const frontier = new Int32Array(2 * maxEdits + 3).fill(-1);
-    // Store only the active diagonal band [-d..d] per step to keep exact fallback memory small.
     const trace: Int32Array[] = [];
     for (let d = 0; d <= maxEdits; d++) {
       for (let k = -d; k <= d; k += 2) {
@@ -262,9 +253,113 @@ class LineDiffer {
         }
       }
       trace.push(frontier.slice(offset - d, offset + d + 1));
-      if (this.myersWork >= workBudget) return false;
+      if (this.myersWork >= MYERS_WORK_BUDGET) return false;
     }
     return false;
+  }
+
+  /**
+   * Exact linear-space Myers divide-and-conquer (Myers 1986 §4b) using O(N + M) scratch arrays.
+   * Invoked only when shared lines survive anchors and edit distance exceeds MYERS_MAX_EDITS.
+   */
+  private myersLinearSpace(oLo: number, oHi: number, nLo: number, nHi: number): void {
+    const { a, b } = this;
+    const n = oHi - oLo;
+    const m = nHi - nLo;
+    const delta = n - m;
+    const odd = (delta & 1) !== 0;
+    const maxD = Math.ceil((n + m) / 2);
+    const offset = maxD + 1;
+    const size = 2 * maxD + 3;
+    const vf = new Int32Array(size).fill(-1);
+    const vb = new Int32Array(size).fill(-1);
+
+    for (let d = 0; d <= maxD; d++) {
+      // Forward pass on diagonals k = x - y
+      for (let k = -d; k <= d; k += 2) {
+        let down = false;
+        let prevX = 0;
+        let prevY = 0;
+        let x0 = 0;
+        if (d > 0) {
+          const move = chooseMyersMove(vf, offset, k, d, n, m);
+          if (move === undefined) {
+            vf[offset + k] = -1;
+            continue;
+          }
+          down = move.down;
+          x0 = move.x;
+          prevX = down ? x0 : x0 - 1;
+          prevY = down ? x0 - k - 1 : x0 - k;
+        }
+        let x = x0;
+        let y = x - k;
+        while (x < n && y < m && a[oLo + x] === b[nLo + y]) {
+          x++;
+          y++;
+        }
+        vf[offset + k] = x;
+        if (odd) {
+          const rk = delta - k;
+          if (rk >= -(d - 1) && rk <= d - 1) {
+            const revU = vb[offset + rk]!;
+            if (revU >= 0 && x + revU >= n) {
+              this.diffRange(oLo, oLo + prevX, nLo, nLo + prevY, MAX_DEPTH);
+              if (d > 0) {
+                if (down) this.script.add(1);
+                else this.script.remove(1);
+              }
+              this.script.equal(x - x0);
+              this.diffRange(oLo + x, oHi, nLo + y, nHi, MAX_DEPTH);
+              return;
+            }
+          }
+        }
+      }
+      // Backward pass in reverse coordinates u = n - x, v = m - y, rk = u - v
+      for (let rk = -d; rk <= d; rk += 2) {
+        let down = false;
+        let prevU = 0;
+        let prevV = 0;
+        let u0 = 0;
+        if (d > 0) {
+          const move = chooseMyersMove(vb, offset, rk, d, n, m);
+          if (move === undefined) {
+            vb[offset + rk] = -1;
+            continue;
+          }
+          down = move.down;
+          u0 = move.x;
+          prevU = down ? u0 : u0 - 1;
+          prevV = down ? u0 - rk - 1 : u0 - rk;
+        }
+        let u = u0;
+        let v = u - rk;
+        while (u < n && v < m && a[oHi - 1 - u] === b[nHi - 1 - v]) {
+          u++;
+          v++;
+        }
+        vb[offset + rk] = u;
+        if (!odd) {
+          const k = delta - rk;
+          if (k >= -d && k <= d) {
+            const fwdX = vf[offset + k]!;
+            if (fwdX >= 0 && fwdX + u >= n) {
+              this.diffRange(oLo, oLo + (n - u), nLo, nLo + (m - v), MAX_DEPTH);
+              this.script.equal(u - u0);
+              if (d > 0) {
+                if (down) this.script.add(1);
+                else this.script.remove(1);
+              }
+              this.diffRange(oLo + (n - prevU), oHi, nLo + (m - prevV), nHi, MAX_DEPTH);
+              return;
+            }
+          }
+        }
+      }
+    }
+    this.script.remove(n);
+    this.script.add(m);
   }
 
   private emitMyersPath(trace: readonly Int32Array[], n: number, m: number): void {
