@@ -68,8 +68,10 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
       const row = store.ensure(context.toolCallId, record(context.args)?.code);
       let hintContext = context;
       let hintKeys = services.getKeybindings?.();
+      // Steady frames reuse the padded array while the cached tree, width and pad are unchanged.
+      let paddedSource: readonly string[] | undefined, paddedWidth = 0, paddedPad = 0, padded: string[] = [];
       view = { row, generation: store.generation, theme, expanded: context.expanded, cwd: context.cwd, outputPad: normalizeOutputPad(context.outputPad), context, hints: hostKeybindingHints(context as RenderContext & Partial<HostKeybindingHints>, hintKeys),
-        invalidate() {}, render(width) {
+        invalidate() { paddedSource = undefined; }, render(width) {
           const keys = services.getKeybindings?.();
           if (hintContext !== this.context || hintKeys !== keys) {
             hintContext = this.context; hintKeys = keys;
@@ -79,11 +81,12 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           const pad = resolveOutputPad(width, this.outputPad);
           const expandKey = this.hints.keyText("app.tools.expand");
           const expandHint = expandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
-          return padOutputLines(
-            presentation.tree(current, this.theme, width - pad * 2, this.expanded, this.cwd, expandHint, this.hints),
-            width,
-            pad,
-          );
+          const tree = presentation.tree(current, this.theme, width - pad * 2, this.expanded, this.cwd, expandHint, this.hints);
+          if (tree !== paddedSource || width !== paddedWidth || pad !== paddedPad) {
+            padded = padOutputLines(tree, width, pad);
+            paddedSource = tree; paddedWidth = width; paddedPad = pad;
+          }
+          return padded;
         } };
       state.codemodeView = view;
     } else if (view.generation === store.generation && !view.row.evicted) store.ensure(context.toolCallId, record(context.args)?.code);

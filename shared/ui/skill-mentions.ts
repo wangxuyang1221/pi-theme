@@ -243,16 +243,9 @@ export function paintEditorFrameMentions(options: {
     const lineBase = lineOffsets[vl.logicalLine]!;
     const sliceStart = lineBase + vl.startCol;
     const sliceEnd = sliceStart + vl.length;
-    const expectedText = logicalLine.slice(vl.startCol, vl.startCol + vl.length);
 
-    const rendered = out[row]!;
-    const visible = stripTerminalSequences(
-      rendered.replace(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g, "$1").replace(/\x1b_pi:c\x07/g, ""),
-    );
-    if (visible.slice(paddingX, paddingX + expectedText.length) !== expectedText) {
-      continue;
-    }
-
+    // Resolve intersecting spans before any string work so rows without mentions stay byte-identical
+    // and skip the strip/verify pass entirely.
     const rowSpans: PaintSpan[] = [];
     for (const m of mentions) {
       if (m.end <= sliceStart || m.start >= sliceEnd) continue;
@@ -266,9 +259,18 @@ export function paintEditorFrameMentions(options: {
         close: paintSeq.close,
       });
     }
-    if (rowSpans.length > 0) {
-      out[row] = paintLineSpans(rendered, rowSpans);
+    if (rowSpans.length === 0) continue;
+
+    const expectedText = logicalLine.slice(vl.startCol, vl.startCol + vl.length);
+    const rendered = out[row]!;
+    const visible = stripTerminalSequences(
+      rendered.replace(/\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g, "$1").replace(/\x1b_pi:c\x07/g, ""),
+    );
+    if (visible.slice(paddingX, paddingX + expectedText.length) !== expectedText) {
+      continue;
     }
+
+    out[row] = paintLineSpans(rendered, rowSpans);
   }
   return out;
 }

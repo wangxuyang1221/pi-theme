@@ -6,6 +6,13 @@ export const clean = (value: unknown, limit = 4096): string => stripTerminalSequ
   .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "").replace(/\t/gu, "  ");
 export const inline = (value: unknown, limit = 512): string => clean(value, limit).replace(/\s+/gu, " ").trim();
 const SECRET = /api[-_]?key|access[-_]?token|authorization|password|passwd|secret|cookie/i;
+/** Clipped prefixes shorter than their source by at least this many code units are copied out. */
+const DETACH_MIN_DROPPED = 1024;
+/**
+ * Copy into an independent flat string. A plain slice may keep the whole source string alive;
+ * the UTF-16LE round trip preserves every code unit, including lone surrogates.
+ */
+const detach = (text: string): string => Buffer.from(text, "utf16le").toString("utf16le");
 
 /** Bounded work and allocation, including arbitrarily wide or cyclic extension results. */
 export function snapshot(value: unknown, maxChars: number, redact = false): { value: unknown; complete: boolean; chars: number } {
@@ -15,7 +22,10 @@ export function snapshot(value: unknown, maxChars: number, redact = false): { va
     if (left <= 0 || ++nodes > 2048 || depth > 12) { complete = false; return undefined; }
     if (typeof input === "string") {
       const out = input.slice(0, left); left -= out.length;
-      if (out.length < input.length) complete = false;
+      if (out.length < input.length) {
+        complete = false;
+        if (out.length > 0 && input.length - out.length >= DETACH_MIN_DROPPED) return detach(out);
+      }
       return out;
     }
     left -= 16;

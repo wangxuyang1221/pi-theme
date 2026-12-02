@@ -52,6 +52,96 @@ export function padOutputLines(
   return lines.map((line) => (line.length > 0 ? `${left}${line}` : ""));
 }
 
+/** Single-cell UI glyphs outside the box-drawing block that themes draw on most rows. */
+function isSingleCellUiGlyph(code: number): boolean {
+  return (
+    code === 0x23bf || // ⎿
+    code === 0x2022 || // •
+    code === 0x25cf || // ●
+    code === 0x203a || // ›
+    code === 0x276f || // ❯
+    code === 0x00b7 || // ·
+    code === 0x2026 || // …
+    code === 0x22ee || // ⋮
+    code === 0x2718 || // ✘
+    code === 0x2234 || // ∴
+    code === 0x25e6 // ◦
+  );
+}
+
+/** CSI final bytes that the host `truncateToWidth` recognizes as the end of a sequence. */
+function isHostCsiFinalByte(code: number): boolean {
+  return code === 0x6d || code === 0x47 || code === 0x4b || code === 0x48 || code === 0x4a;
+}
+
+/**
+ * Visible width of a line made only of printable ASCII, box-drawing and known single-cell UI
+ * glyphs, SGR-style CSI sequences and APC sequences; -1 for anything else.
+ *
+ * Every accepted unit forms its own grapheme cluster with a fixed width of one cell, and escape
+ * sequences are parsed exactly like the host, so a non-negative result always equals the width the
+ * host `truncateToWidth` measures. Callers fall back to the host for -1.
+ */
+function fastAnsiWidth(text: string, maxWidth: number): number {
+  let width = 0;
+  let i = 0;
+  const length = text.length;
+  while (i < length) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code <= 0x7e) {
+      if (++width > maxWidth) return -1;
+      i++;
+      continue;
+    }
+    if ((code >= 0x2500 && code <= 0x257f) || isSingleCellUiGlyph(code)) {
+      if (++width > maxWidth) return -1;
+      i++;
+      continue;
+    }
+    if (code !== 0x1b || i + 1 >= length) return -1;
+
+    const introducer = text.charCodeAt(i + 1);
+    if (introducer === 0x5b) {
+      // CSI: parameter/intermediate bytes, then a final byte the host also stops at.
+      let j = i + 2;
+      while (j < length) {
+        const byte = text.charCodeAt(j);
+        if (byte >= 0x20 && byte <= 0x3f) {
+          j++;
+          continue;
+        }
+        if (byte >= 0x40 && byte <= 0x7e && isHostCsiFinalByte(byte)) break;
+        return -1;
+      }
+      if (j >= length) return -1;
+      i = j + 1;
+      continue;
+    }
+    if (introducer === 0x5f) {
+      // APC: terminated by BEL or ST; unclosed sequences go to the host.
+      let j = i + 2;
+      let end = -1;
+      while (j < length) {
+        const byte = text.charCodeAt(j);
+        if (byte === 0x07) {
+          end = j + 1;
+          break;
+        }
+        if (byte === 0x1b && j + 1 < length && text.charCodeAt(j + 1) === 0x5c) {
+          end = j + 2;
+          break;
+        }
+        j++;
+      }
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    return -1;
+  }
+  return width;
+}
+
 export function fitToWidth(
   text: string,
   width: number,
@@ -59,6 +149,14 @@ export function fitToWidth(
 ): string {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
+
+  // Lines that already fit return exactly what the host would, without grapheme segmentation.
+  const fastWidth = fastAnsiWidth(text, safeWidth);
+  if (fastWidth >= 0) {
+    return options.pad && fastWidth < safeWidth
+      ? text + " ".repeat(safeWidth - fastWidth)
+      : text;
+  }
 
   return truncateToWidth(text, safeWidth, options.ellipsis ?? "", options.pad ?? false);
 }

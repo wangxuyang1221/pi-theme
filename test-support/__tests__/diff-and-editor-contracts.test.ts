@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import {
   collapseVisualDiffRows,
@@ -15,7 +15,7 @@ import {
 } from "../../shared/ui/native-tools.js";
 import { middleEllipsis } from "../../shared/ui/layout.js";
 import { elapsedLabel } from "../../shared/ui/working-session.js";
-import { renderDiffTruncationFooter } from "../../extensions/codex-ui/src/tools.js";
+import { codexTools, renderDiffTruncationFooter } from "../../extensions/codex-ui/src/tools.js";
 import { renderClaudeDiffTruncation } from "../../extensions/claude-code-ui/src/claude-tools.js";
 import { renderClaudeFooter } from "../../extensions/claude-code-ui/src/claude-components.js";
 
@@ -59,6 +59,55 @@ test("DiffView omits bare remaining and diff truncation renderers reject mismatc
     renderClaudeDiffTruncation(hiddenVisual, theme, 80, "ctrl+o");
   };
   assert.equal(typeof checkTypes, "function");
+});
+
+test("Codex folded diff hidden-row footer matches wrapTextWithAnsi row counts across widths and content kinds", () => {
+  const theme = themeModule.loadThemeFromPath(resolve("extensions/codex-ui/themes/codex-pi.json"), "truecolor");
+  // 16-digit line numbers widen the gutter (4 indent + 16 digits + space + sign = 22 columns) so the footer
+  // stays readable even when codeRoom is 1.
+  const firstLineNumber = 1_000_000_000_000_000;
+  const gutter = 22;
+  const identifier = "a_very_long_identifier_".repeat(12).slice(0, 270);
+  for (const codeRoom of [1, 2, 22, 81, 120]) {
+    const samples = [
+      identifier,
+      "x".repeat(codeRoom),
+      "y".repeat(codeRoom + 1),
+      "z".repeat(codeRoom * 3),
+      "q".repeat(codeRoom * 3 + 1),
+      "const value = computeSomething(alpha, beta, gamma) + another_term * factor; ".repeat(4),
+      "word ".repeat(codeRoom + 3),
+      "混合CJK文本withASCII标识符_and_更多中文字符".repeat(4),
+      "\tindented_with_tab\tand_more_tabs_here_to_wrap".repeat(3),
+      "\x1b[31mred_ansi_token_without_spaces\x1b[39m".repeat(5),
+      "emoji🚀rocket_and_text".repeat(6),
+    ];
+    for (const text of samples) {
+      const allLines: DisplayDiffLine[] = [
+        { kind: "added", lineNumber: firstLineNumber, text: "h" },
+        { kind: "added", lineNumber: firstLineNumber + 1, text },
+      ];
+      const rendered = codexTools.diff({
+        tool: "edit",
+        path: "",
+        visible: allLines.slice(0, 1),
+        allLines,
+        collapsedLimit: 3,
+        highlighted: ["h"],
+        stats: { added: 2, removed: 0 },
+        pureAddition: true,
+        expanded: false,
+        theme,
+        width: codeRoom + gutter,
+        expandKeys: "",
+      });
+      const expected = wrapTextWithAnsi(text, codeRoom).length;
+      const footer = stripTerminalSequences(rendered.at(-1) ?? "");
+      const match = /\+(\d+) lines?/.exec(footer);
+      assert.ok(match, `codeRoom=${codeRoom} missing footer for ${JSON.stringify(text.slice(0, 24))}: ${footer}`);
+      assert.equal(Number(match[1]), expected, `codeRoom=${codeRoom} row mismatch for ${JSON.stringify(text.slice(0, 24))}`);
+    }
+  }
 });
 
 test("shared middleEllipsis, elapsedLabel, and ClaudeFooter narrow layouts stay within width bounds", () => {

@@ -2,7 +2,7 @@ import type { CustomEntry, EntryRenderOptions, ExtensionAPI, Theme } from "@eare
 import { Box, Container, Text } from "@earendil-works/pi-tui";
 import type { InlineSkillsSkin } from "../../../shared/ui/skill-mentions.js";
 import type { SkillCatalog } from "./catalog.js";
-import { wrapMentionsAsInlineCode } from "./grammar.js";
+import { hasMentionSigil, wrapMentionsAsInlineCode } from "./grammar.js";
 import {
   ACTIVATION_ENTRY_TYPE,
   formatBytes,
@@ -140,6 +140,7 @@ export function registerInlineSkillsTranscript(
 
   pi.registerMarkdownTransformer(
     (markdown, context) => {
+      if (!hasMentionSigil(markdown)) return markdown;
       const effectiveCatalog = context.messageId
         ? runtime.getPersistedCatalogForMessageId(context.messageId)
         : catalog.snapshot();

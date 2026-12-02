@@ -254,11 +254,20 @@ function findExcludedCodeRanges(text: string): OffsetRange[] {
 }
 
 /**
+ * Report whether `text` contains a sigil that can start a committed mention (`$` or `＄`).
+ * `￥` only opens autocomplete and never yields a `MentionSpan`, so callers may skip the
+ * catalog snapshot and `findMentions` entirely when this returns false.
+ */
+export function hasMentionSigil(text: string): boolean {
+  return text.includes("$") || text.includes("＄");
+}
+
+/**
  * Single source of truth for inline `$skill` mention detection across composer highlighting,
  * active-skill bar, runtime activation, and user-message Markdown transformation.
  */
 export function findMentions(text: string, catalog: ReadonlyMap<string, SkillRecord>): MentionSpan[] {
-  if (!text || catalog.size === 0 || text.trimStart().startsWith("!")) return [];
+  if (!text || catalog.size === 0 || !hasMentionSigil(text) || text.trimStart().startsWith("!")) return [];
   const excluded = findExcludedCodeRanges(text);
   const spans: MentionSpan[] = [];
 
@@ -326,6 +335,17 @@ export function getActiveTriggerContext(
   cursorCol: number,
 ): ActiveTriggerContext | null {
   if (lines.length === 0) return null;
+  const line = lines[cursorLine] ?? "";
+  const before = line.slice(0, cursorCol);
+
+  // Cheap per-line sigil probe first: every later check only narrows to null, so the
+  // full-draft join and code-range scan run only when a sigil sits right before the query.
+  let idx = before.length - 1;
+  while (idx >= 0 && SKILL_CHAR_RE.test(before[idx]!)) idx--;
+  if (idx < 0) return null;
+  const sigil = before[idx]!;
+  if (sigil !== "$" && sigil !== "＄" && sigil !== "￥") return null;
+
   const fullText = lines.join("\n");
   if (fullText.trimStart().startsWith("!")) return null;
 
@@ -333,14 +353,6 @@ export function getActiveTriggerContext(
   for (let i = 0; i < cursorLine && i < lines.length; i++) {
     lineStartOffset += lines[i]!.length + 1;
   }
-  const line = lines[cursorLine] ?? "";
-  const before = line.slice(0, cursorCol);
-
-  let idx = before.length - 1;
-  while (idx >= 0 && SKILL_CHAR_RE.test(before[idx]!)) idx--;
-  if (idx < 0) return null;
-  const sigil = before[idx]!;
-  if (sigil !== "$" && sigil !== "＄" && sigil !== "￥") return null;
 
   const excluded = findExcludedCodeRanges(fullText);
   const absSigil = lineStartOffset + idx;

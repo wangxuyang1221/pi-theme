@@ -34,6 +34,7 @@ import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
 import { fileFailureStatus, toolStatusColor, type ToolStatus } from "../../../shared/ui/tool-status.js";
 import type { DisplayDiffLine, SourceLineCount } from "../../../shared/ui/native-tools.js";
+import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
 import { CLAUDE_RGB, fgRgb } from "./claude-palette.js";
 
 const EXPANDED_READ_LINES = 45;
@@ -127,6 +128,202 @@ function readImageWarning(member: ReadRow): string {
   return raw ? `[${raw} does not support images; it saw a placeholder instead]` : "";
 }
 
+const READ_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "muted", "toolOutput"] as const;
+
+interface CachedReadSource {
+  readonly total: number;
+  readonly notice: string;
+  readonly lineCount: number;
+  first(): string | undefined;
+  head(count: number): string[];
+}
+
+/** Every field `readSourceLines` reads; the revision covers in-place record updates. */
+function readSourceKey(row: ReadRow): string {
+  const cache = row.cache;
+  return [
+    "claude-read-source",
+    cache.identity(row),
+    row.revision,
+    row.status,
+    row.offset,
+    row.limit,
+    row.content ? cache.identity(row.content) : -1,
+    row.details ? cache.identity(row.details) : -1,
+  ].join("\0");
+}
+
+function cachedReadSource(row: ReadRow, sourceKey: string): CachedReadSource {
+  // Packed as [notice, lineCount, ...lines] so one budgeted entry holds the whole split body.
+  const packed = row.cache.lines(sourceKey, () => {
+    const { lines, notice, lineCount } = readSourceLines(row);
+    return [notice, String(lineCount), ...lines];
+  });
+  return {
+    total: Math.max(0, packed.length - 2),
+    notice: packed[0] ?? "",
+    lineCount: Number(packed[1] ?? 0),
+    first: () => packed[2],
+    head: count => packed.slice(2, 2 + Math.max(0, count)),
+  };
+}
+
+const EMPTY_READ_SOURCE: CachedReadSource = { total: 0, notice: "", lineCount: 0, first: () => undefined, head: () => [] };
+
+function readThemeKey(theme: Theme): string {
+  return [
+    theme.getColorMode(),
+    theme.bold("x"),
+    ...READ_THEME_TOKENS.map(token => theme.fg(token, "x")),
+    theme.getFgAnsi("toolDiffContext"),
+  ].join("\0");
+}
+
+function highlightedReadLines(
+  row: ReadRow,
+  sourceKey: string,
+  shown: readonly string[],
+  language: string,
+  syntaxFingerprint: string,
+): string[] {
+  const key = [sourceKey, "highlight", language, shown.length, syntaxFingerprint].join("\0");
+  return row.cache.lines(key, () => shown.map(line => {
+    const sanitized = clean(line);
+    return highlightCode(sanitized.slice(0, 1024), language)[0] ?? sanitized;
+  }));
+}
+
+function cachedReadLayout(row: ReadRow, key: string, compute: () => string[]): string[] {
+  const cache = row.cache;
+  return cache.linesForRevision
+    ? cache.linesForRevision(`claude-read\0${cache.identity(row)}`, row.revision, key, compute)
+    : cache.lines(key, compute);
+}
+
+function renderSingleRead(
+  row: ReadRow,
+  sourceKey: string,
+  expanded: boolean,
+  theme: Theme,
+  safeWidth: number,
+  hint: string,
+  syntaxFingerprint: string,
+): string[] {
+  const path = clean(row.path).replace(/\n/gu, " ");
+  const pending = row.status === "pending" || row.status === "running";
+  const failed = row.status === "failed";
+  const status: ToolStatus = failed ? fileFailureStatus(row.content) : row.status;
+  const image = row.content?.some(b => b.type === "image");
+  const source = pending ? EMPTY_READ_SOURCE : cachedReadSource(row, sourceKey);
+  const { notice, lineCount } = source;
+  const out: string[] = [claudeCallHeading(theme, status, "Read", path || "(unknown)", safeWidth)];
+
+  if (pending) {
+    out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("dim", "Reading…")}`, safeWidth));
+    return out;
+  }
+  if (failed) {
+    const err = clean(source.first() ?? "Read failed");
+    out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
+    return out;
+  }
+  let summary = image ? "Image loaded" : `Read ${plural(lineCount, "line", "lines")}`;
+  if (!image && lineCount > 0 && (row.offset !== undefined || row.limit !== undefined)) {
+    summary = `L${row.offset ?? 1}–${(row.offset ?? 1) + lineCount - 1} · ${summary}`;
+  }
+  if (row.details?.truncation?.truncated) summary += " · truncated";
+  out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("muted", summary)}${expanded || image ? "" : hint}`, safeWidth));
+
+  if (expanded && source.total > 0) {
+    const shown = source.head(EXPANDED_READ_LINES);
+    const numW = String((row.offset ?? 1) + shown.length - 1).length;
+    const language = getLanguageFromPath(path);
+    const code = language
+      ? highlightedReadLines(row, sourceKey, shown, language, syntaxFingerprint)
+      : shown.map(line => clean(line));
+    const contextAnsi = theme.getFgAnsi("toolDiffContext");
+    code.forEach((line, idx) => {
+      const num = String((row.offset ?? 1) + idx).padStart(numW);
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", `${num}  `)}${paintForeground(line, contextAnsi)}`, safeWidth, { ellipsis: "…" }));
+    });
+    if (lineCount > shown.length) {
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, safeWidth));
+    }
+  }
+  if (notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
+    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
+    for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
+    }
+  }
+  const imageWarning = readImageWarning(row);
+  if (imageWarning) {
+    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
+    for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
+    }
+  }
+  return out;
+}
+
+function renderGroupedRead(
+  row: ReadRow,
+  sourceKey: string,
+  first: boolean,
+  expanded: boolean,
+  theme: Theme,
+  safeWidth: number,
+): string[] {
+  const out: string[] = [];
+  const path = clean(row.path).replace(/\n/gu, " ");
+  const dir = dirname(path) === "." ? "" : `${dirname(path)}/`;
+  const file = basename(path) || "(unknown)";
+  const pending = row.status === "pending" || row.status === "running";
+  const failed = row.status === "failed";
+  const status: ToolStatus = failed ? fileFailureStatus(row.content) : row.status;
+  const image = row.content?.some(b => b.type === "image");
+  const source = pending ? EMPTY_READ_SOURCE : cachedReadSource(row, sourceKey);
+  const { notice, lineCount } = source;
+  const lead = first ? CONNECTOR : CONT_INDENT;
+  const meta = pending
+    ? theme.fg("dim", " · reading…")
+    : failed
+      ? theme.fg(toolStatusColor(status), " · failed")
+      : image
+        ? theme.fg("dim", " · image loaded")
+        : theme.fg("dim", ` · ${plural(lineCount, "line", "lines")}`);
+  out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg("dim", dir)}${theme.fg("text", file)}${meta}`, safeWidth, { ellipsis: "…" }));
+
+  if (failed) {
+    const err = clean(source.first() ?? "Read failed");
+    out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
+  } else if (expanded && !pending && source.total > 0) {
+    const shown = source.head(12);
+    const numW = String((row.offset ?? 1) + shown.length - 1).length;
+    shown.forEach((line, i) => {
+      const num = String((row.offset ?? 1) + i).padStart(numW);
+      out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", `${num}  `)}${theme.fg("toolOutput", clean(line))}`, safeWidth, { ellipsis: "…" }));
+    });
+    if (lineCount > shown.length) {
+      out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, safeWidth));
+    }
+  }
+  if (!pending && !failed && notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
+    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
+    for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
+    }
+  }
+  const imageWarning = !pending && !failed ? readImageWarning(row) : "";
+  if (imageWarning) {
+    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
+    for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("warning", wrapped)}`, safeWidth));
+    }
+  }
+  return out;
+}
+
 export function renderClaudeReadGroup(
   member: ReadMember,
   expanded: boolean,
@@ -138,61 +335,15 @@ export function renderClaudeReadGroup(
   if (!safeWidth || member.group.members[0] !== member) return [];
   const members = member.group.members;
   const hint = expandKeys ? theme.fg("dim", ` (${expandKeys} to expand)`) : "";
+  const themeKey = readThemeKey(theme);
 
   if (members.length === 1) {
     const row = members[0]!;
-    const path = clean(row.path).replace(/\n/gu, " ");
-    const pending = row.status === "pending" || row.status === "running";
-    const failed = row.status === "failed";
-    const status: ToolStatus = failed ? fileFailureStatus(row.content) : row.status;
-    const image = row.content?.some(b => b.type === "image");
-    const { lines, notice, lineCount } = pending ? { lines: [], notice: "", lineCount: 0 } : readSourceLines(row);
-    const out: string[] = [claudeCallHeading(theme, status, "Read", path || "(unknown)", safeWidth)];
-
-    if (pending) {
-      out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("dim", "Reading…")}`, safeWidth));
-      return out;
-    }
-    if (failed) {
-      const err = clean(lines[0] ?? "Read failed");
-      out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
-      return out;
-    }
-    let summary = image ? "Image loaded" : `Read ${plural(lineCount, "line", "lines")}`;
-    if (!image && lineCount > 0 && (row.offset !== undefined || row.limit !== undefined)) {
-      summary = `L${row.offset ?? 1}–${(row.offset ?? 1) + lineCount - 1} · ${summary}`;
-    }
-    if (row.details?.truncation?.truncated) summary += " · truncated";
-    out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("muted", summary)}${expanded || image ? "" : hint}`, safeWidth));
-
-    if (expanded && lines.length > 0) {
-      const shown = lines.slice(0, EXPANDED_READ_LINES);
-      const numW = String((row.offset ?? 1) + shown.length - 1).length;
-      const language = getLanguageFromPath(path);
-      shown.forEach((line, idx) => {
-        const num = String((row.offset ?? 1) + idx).padStart(numW);
-        const sanitized = clean(line);
-        const code = language ? (highlightCode(sanitized.slice(0, 1024), language)[0] ?? sanitized) : sanitized;
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", `${num}  `)}${paintForeground(code, theme.getFgAnsi("toolDiffContext"))}`, safeWidth, { ellipsis: "…" }));
-      });
-      if (lineCount > shown.length) {
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, safeWidth));
-      }
-    }
-    if (notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
-      const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-      for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
-      }
-    }
-    const imageWarning = readImageWarning(row);
-    if (imageWarning) {
-      const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-      for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
-      }
-    }
-    return out;
+    const sourceKey = readSourceKey(row);
+    // Highlighting only happens in the expanded single-file view.
+    const syntaxFingerprint = expanded ? getEditSyntaxFingerprint(theme) : "";
+    const key = ["claude-read-single", sourceKey, row.path, expanded, safeWidth, expandKeys, themeKey, syntaxFingerprint].join("\0");
+    return cachedReadLayout(row, key, () => renderSingleRead(row, sourceKey, expanded, theme, safeWidth, hint, syntaxFingerprint)).slice();
   }
 
   const anyRunning = members.some(m => m.status === "pending" || m.status === "running");
@@ -206,50 +357,11 @@ export function renderClaudeReadGroup(
   const out = [heading];
 
   members.forEach((row, index) => {
-    const path = clean(row.path).replace(/\n/gu, " ");
-    const dir = dirname(path) === "." ? "" : `${dirname(path)}/`;
-    const file = basename(path) || "(unknown)";
-    const pending = row.status === "pending" || row.status === "running";
-    const failed = row.status === "failed";
-    const status: ToolStatus = failed ? fileFailureStatus(row.content) : row.status;
-    const image = row.content?.some(b => b.type === "image");
-    const { lines, notice, lineCount } = pending ? { lines: [], notice: "", lineCount: 0 } : readSourceLines(row);
-    const lead = index === 0 ? CONNECTOR : CONT_INDENT;
-    const meta = pending
-      ? theme.fg("dim", " · reading…")
-      : failed
-        ? theme.fg(toolStatusColor(status), " · failed")
-        : image
-          ? theme.fg("dim", " · image loaded")
-          : theme.fg("dim", ` · ${plural(lineCount, "line", "lines")}`);
-    out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg("dim", dir)}${theme.fg("text", file)}${meta}`, safeWidth, { ellipsis: "…" }));
-
-    if (failed) {
-      const err = clean(lines[0] ?? "Read failed");
-      out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
-    } else if (expanded && !pending && lines.length > 0) {
-      const shown = lines.slice(0, 12);
-      const numW = String((row.offset ?? 1) + shown.length - 1).length;
-      shown.forEach((line, i) => {
-        const num = String((row.offset ?? 1) + i).padStart(numW);
-        out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", `${num}  `)}${theme.fg("toolOutput", clean(line))}`, safeWidth, { ellipsis: "…" }));
-      });
-      if (lineCount > shown.length) {
-        out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, safeWidth));
-      }
-    }
-    if (!pending && !failed && notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
-      const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
-      for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
-      }
-    }
-    const imageWarning = !pending && !failed ? readImageWarning(row) : "";
-    if (imageWarning) {
-      const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
-      for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("warning", wrapped)}`, safeWidth));
-      }
+    const sourceKey = readSourceKey(row);
+    const first = index === 0;
+    const key = ["claude-read-grouped", sourceKey, row.path, first, expanded, safeWidth, themeKey].join("\0");
+    for (const line of cachedReadLayout(row, key, () => renderGroupedRead(row, sourceKey, first, expanded, theme, safeWidth))) {
+      out.push(line);
     }
   });
 
@@ -278,7 +390,8 @@ function dedent(lines: readonly string[]): string[] {
   return shared > 0 && Number.isFinite(shared) ? lines.map(line => line.slice(shared)) : [...lines];
 }
 
-function analyzeClaudeBash(member: BashMember): {
+/** Split a Bash result into body rows, the trailing status line and the truncation warning. */
+export function analyzeClaudeBash(member: BashMember): {
   body: string[];
   errorLine?: { text: string; color: "error" | "warning" };
   warning?: string;
@@ -326,6 +439,111 @@ function analyzeClaudeBash(member: BashMember): {
   return { body, errorLine, warning };
 }
 
+const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/u;
+const NON_SPACE_ASCII_RE = /^[\x21-\x7e]+$/u;
+const BASH_COLLAPSE_LIMIT = BASH_HEAD + BASH_TAIL + 1;
+/** Every theme token a Bash member can paint: heading dot/name/args, body rows, error line and warning. */
+const BASH_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "muted", "toolOutput"] as const;
+
+type BashRowColor = "toolOutput" | "dim" | "error" | "warning";
+
+/**
+ * Visual rows of one physical line, equal to `wrapTextWithAnsi(line, width)`.
+ * Non-space printable ASCII wider than `width` is hard-broken into exact `width`-column chunks,
+ * so rows are addressed by index without wrapping the whole line.
+ */
+class WrappedLine {
+  private wrapped?: string[];
+  private readonly chunked: boolean;
+  readonly count: number;
+
+  constructor(private readonly line: string, private readonly width: number) {
+    if (!line || (line.length <= width && PRINTABLE_ASCII_RE.test(line))) {
+      this.chunked = false;
+      this.count = 1;
+    } else if (NON_SPACE_ASCII_RE.test(line)) {
+      this.chunked = true;
+      this.count = Math.ceil(line.length / width);
+    } else {
+      this.chunked = false;
+      this.wrapped = wrapTextWithAnsi(line, width);
+      this.count = this.wrapped.length;
+    }
+  }
+
+  row(index: number): string {
+    if (this.chunked) return this.line.slice(index * this.width, (index + 1) * this.width);
+    return this.wrapped ? this.wrapped[index]! : this.line;
+  }
+}
+
+/** Collapsed rows chosen exactly as from `body.flatMap(l => wrapTextWithAnsi(l, width))`, without materializing hidden rows. */
+function collapsedBashRows(body: readonly string[], width: number, expandKeys: string): Array<{ text: string; color: BashRowColor }> {
+  const lines = body.map(line => new WrappedLine(line, width));
+  let total = 0;
+  for (const line of lines) total += line.count;
+  const output = (text: string) => ({ text, color: "toolOutput" as const });
+  if (total <= BASH_COLLAPSE_LIMIT) {
+    const rows: Array<{ text: string; color: BashRowColor }> = [];
+    for (const line of lines) for (let index = 0; index < line.count; index++) rows.push(output(line.row(index)));
+    return rows;
+  }
+  const head: string[] = [];
+  for (let at = 0; at < lines.length && head.length < BASH_HEAD; at++) {
+    const line = lines[at]!;
+    for (let index = 0; index < line.count && head.length < BASH_HEAD; index++) head.push(line.row(index));
+  }
+  const tail: string[] = [];
+  for (let at = lines.length - 1; at >= 0 && tail.length < BASH_TAIL; at--) {
+    const line = lines[at]!;
+    for (let index = line.count - 1; index >= 0 && tail.length < BASH_TAIL; index--) tail.unshift(line.row(index));
+  }
+  const hidden = total - head.length - tail.length;
+  return [
+    ...head.map(output),
+    { text: `… +${hidden} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`, color: "dim" },
+    ...tail.map(output),
+  ];
+}
+
+function renderClaudeBashMember(
+  member: BashMember,
+  expanded: boolean,
+  theme: Theme,
+  safeWidth: number,
+  expandKeys: string,
+): string[] {
+  const out: string[] = [];
+  const { body, errorLine, warning } = analyzeClaudeBash(member);
+  const status: ToolStatus = errorLine?.color === "warning" ? "interrupted" : member.status;
+  const cmd = clean(member.command || "…").replace(/\n/gu, " ");
+  out.push(claudeCallHeading(theme, status, "Bash", cmd, safeWidth));
+
+  const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
+  let rows: Array<{ text: string; color: BashRowColor }>;
+
+  if (!body.length) {
+    rows = [{ text: member.status === "running" ? "Running…" : "(No output)", color: "dim" }];
+  } else if (expanded) {
+    rows = body.flatMap(l => wrapTextWithAnsi(l, contentWidth)).map(text => ({ text, color: "toolOutput" }));
+  } else {
+    rows = collapsedBashRows(body, contentWidth, expandKeys);
+  }
+
+  if (errorLine) rows.push({ text: errorLine.text, color: errorLine.color });
+
+  rows.forEach((row, idx) => {
+    const lead = idx === 0 ? CONNECTOR : CONT_INDENT;
+    out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg(row.color, row.text)}`, safeWidth, { ellipsis: "…" }));
+  });
+  if (warning) {
+    for (const wrapped of wrapTextWithAnsi(warning, contentWidth)) {
+      out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
+    }
+  }
+  return out;
+}
+
 export function renderClaudeBashGroup(
   group: BashGroup,
   expanded: boolean,
@@ -336,46 +554,32 @@ export function renderClaudeBashGroup(
   const safeWidth = normalizeWidth(availableWidth);
   if (!safeWidth) return [];
   const out: string[] = [];
+  let themeKey: string | undefined;
 
   for (const member of group.members) {
     if (member.status === "pending") continue;
     if (out.length) out.push("");
 
-    const { body, errorLine, warning } = analyzeClaudeBash(member);
-    const status: ToolStatus = errorLine?.color === "warning" ? "interrupted" : member.status;
-    const cmd = clean(member.command || "…").replace(/\n/gu, " ");
-    out.push(claudeCallHeading(theme, status, "Bash", cmd, safeWidth));
-
-    const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-    const visual = body.flatMap(l => wrapTextWithAnsi(l, contentWidth));
-    let rows: Array<{ text: string; color: "toolOutput" | "dim" | "error" | "warning" }>;
-
-    if (!visual.length) {
-      rows = [{ text: member.status === "running" ? "Running…" : "(No output)", color: "dim" }];
-    } else if (expanded || visual.length <= BASH_HEAD + BASH_TAIL + 1) {
-      rows = visual.map(text => ({ text, color: "toolOutput" }));
-    } else {
-      const head = visual.slice(0, BASH_HEAD);
-      const tail = visual.slice(-BASH_TAIL);
-      const hidden = visual.length - head.length - tail.length;
-      rows = [
-        ...head.map(text => ({ text, color: "toolOutput" as const })),
-        { text: `… +${hidden} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`, color: "dim" },
-        ...tail.map(text => ({ text, color: "toolOutput" as const })),
-      ];
-    }
-
-    if (errorLine) rows.push({ text: errorLine.text, color: errorLine.color });
-
-    rows.forEach((row, idx) => {
-      const lead = idx === 0 ? CONNECTOR : CONT_INDENT;
-      out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg(row.color, row.text)}`, safeWidth, { ellipsis: "…" }));
-    });
-    if (warning) {
-      for (const wrapped of wrapTextWithAnsi(warning, contentWidth)) {
-        out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
-      }
-    }
+    const cache = member.cache;
+    themeKey ??= [theme.getColorMode(), theme.bold("x"), ...BASH_THEME_TOKENS.map(token => theme.fg(token, "x"))].join("\0");
+    const key = [
+      "claude-bash",
+      cache.identity(member),
+      member.outputRevision,
+      member.content ? cache.identity(member.content) : -1,
+      member.details ? cache.identity(member.details) : -1,
+      member.status,
+      member.command,
+      expanded,
+      safeWidth,
+      expandKeys,
+      themeKey,
+    ].join("\0");
+    const compute = () => renderClaudeBashMember(member, expanded, theme, safeWidth, expandKeys);
+    const lines = cache.linesForRevision
+      ? cache.linesForRevision(`claude-bash\0${cache.identity(member)}`, member.outputRevision, key, compute)
+      : cache.lines(key, compute);
+    for (const line of lines) out.push(line);
   }
   return out;
 }

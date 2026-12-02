@@ -6,7 +6,7 @@ import {
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import type { SkillCatalog, SkillRecord } from "./catalog.js";
-import { findMentions } from "./grammar.js";
+import { findMentions, hasMentionSigil } from "./grammar.js";
 
 export const ACTIVATION_ENTRY_TYPE = "inline-skills/activation";
 export const MAX_INJECT_BYTES = 128 * 1024;
@@ -112,6 +112,7 @@ export function registerInlineSkillsRuntime(
 
     const native = parseSkillBlock(fullText);
     const scanText = native ? (native.userMessage ?? "") : fullText;
+    if (!hasMentionSigil(scanText)) return;
     const skillsMap = catalog.snapshot();
     const mentions = findMentions(scanText, skillsMap);
     const seen = new Set<string>();
