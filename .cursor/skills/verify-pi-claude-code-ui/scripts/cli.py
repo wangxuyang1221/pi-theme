@@ -8,6 +8,7 @@ REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from pty_journey import PtyJourney
 from pi_170_journey import verify_pi_170
+from write_rewrite_journey import verify_write_rewrite
 from package_health import doctor
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else 'regular'
@@ -223,6 +224,8 @@ def claude_code_case():
             and foreground('-', r'-\s+ORIGINAL-LINE') == color('red'), 'Expanded grouped Read and red/green Edit diff are visible')
     keys(b'\x0f', 'Ctrl+O collapses Read and diff'); settle(); snap('recollapsed Read and diff')
     observe('tools', 'GROUP-READ-PROOF' not in view(), 'Ctrl+O hides the grouped Read body again')
+    verify_write_rewrite(journey, summary='⎿  Added 320 lines, removed 320 lines',
+                         removed_color=palette['red'].lstrip('#'), added_color=palette['green'].lstrip('#'))
 
     (workspace / 'capture.log').write_text('界' * 18000 + '\nBASH-FIRST\nBASH-SECOND\nBASH-MIDDLE\nBASH-NEXT\nBASH-PREV\nBASH-LAST\n')
     shell = 'cat capture.log; exit 7'

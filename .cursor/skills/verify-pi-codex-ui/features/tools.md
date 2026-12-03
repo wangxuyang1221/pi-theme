@@ -28,7 +28,7 @@
 
 1. 运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run tool-status`。保存返回的 evidence 路径并核对退出码。
 2. 需要交互补充时，在工具 PTY 中运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，按上面的真实入口输入命令或按键。该会话使用离线 faux provider；仅支持配置和明示的 WRITE_PROOF 工具场景。需要特定模型响应、历史或网络的步骤按下方 Gotchas 报告前置条件，不把 faux 回复当该功能成功。
-3. 运行工具状态 PTY 的 regular/fullscreen/restart 场景，覆盖 Read 分组、状态和颜色显示。再按 [正式旅程](../scripts/README.md#run) 运行 `cli.py regular/fullscreen`，检查命令清单保留 `/inspect`、输入 `/inspec` 按 Tab 能补全、输入 `/lowp` 按 Tab 不补全已删除命令；reload/new/fork/resume 后重复检查。工具旅程覆盖实际新建/覆盖/Edit、4002 行导致 Diff unavailable、控制字符磁盘原字节、长/多行/截断 Bash、Ctrl+O 和独立 Bash 的真实 Esc。取消必须在宿主报告本次 Bash 的 BEGIN-CANCEL 输出后发生，且延后标记文件不存在。
+3. 运行工具状态 PTY 的 regular/fullscreen/restart 场景，覆盖 Read 分组、状态和颜色显示。再按 [正式旅程](../scripts/README.md#run) 运行 `cli.py regular/fullscreen`，检查命令清单保留 `/inspect`、输入 `/inspec` 按 Tab 能补全、输入 `/lowp` 按 Tab 不补全已删除命令；reload/new/fork/resume 后重复检查。工具旅程覆盖实际新建/覆盖/Edit。覆盖 360 行文件时保留 40 行，核对折叠标题的 `(+320 -320)`、红绿预览与 Ctrl+O 切换后末行的显隐，再用 `git apply -p0` 将工具结束事件中的补丁应用到原文件副本，逐字节比对写入结果。另验 4002 行导致 Diff unavailable、控制字符磁盘原字节、长/多行/截断 Bash、Ctrl+O 和独立 Bash 的真实 Esc。取消必须在宿主报告本次 Bash 的 BEGIN-CANCEL 输出后发生，且延后标记文件不存在。
 4. `ui-interrupted` 的 Write/Edit 分支按 [文件修改取消边界](../scripts/README.md#file-mutation-cancellation) 记录。宿主执行短时异步文件操作，没有阶段进度；Writing/Editing 标题不能用于判断写入前取消时机。已开始的文件操作可在 signal 取消后完成，已写内容不回滚。执行层测试和真实 Esc 命中该阶段是不同证据；本 skill 没有可靠的人工步骤保证后者。
 5. 按 [Pi compatibility 旅程](../scripts/README.md#pi-compatibility) 在普通和全屏 TUI 执行真实图片 Read、展开、TypeScript Edit/Write 和 Bash 截断。核对当前命令或 codemode 子调用的结束事件、对应工具卡片，以及临时目录恢复后保存的完整字节。以下已有定向测试补充步骤 3 的工具执行边界。
 

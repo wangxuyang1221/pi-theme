@@ -8,6 +8,7 @@ REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from pty_journey import PtyJourney
 from pi_170_journey import verify_pi_170
+from write_rewrite_journey import verify_write_rewrite
 from package_health import doctor
 
 def tone(name):
@@ -512,6 +513,8 @@ def run():
     request('Full thinking',{'thinking':'FULL-THINKING-FIRST\n'+'all reasoning is preserved. '*20+'\nFULL-THINKING-LAST','reply':'THINKING-PAIR-DONE'})
     check('FULL-THINKING-LAST' in view(),'Full Thinking remains visible')
     command('/new');settle(1)
+    verify_write_rewrite(journey, summary='• Edited rewrite.txt (+320 -320)',
+                         removed_color=tone('toolDiffRemoved'), added_color=tone('toolDiffAdded'))
     # Large and control-character writes must keep disk bytes while reporting display limits.
     (ROOT/'workspace/large.txt').write_text('old\n'*4002)
     result=request('Large diff unavailable',{'calls':[tool('write',path='large.txt',content='new\n'*4002)]})
