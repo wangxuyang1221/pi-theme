@@ -64,6 +64,7 @@ class EventRecordsTest(unittest.TestCase):
         paths = [
             *SCRIPTS.glob("*.py"),
             *(REPO / ".cursor/skills/verify-pi-claude-code-ui/scripts").glob("*.py"),
+            *(REPO / ".cursor/skills/verify-pi-inline-skills/scripts").glob("*.py"),
             *(REPO / "test-support/terminal").glob("*.py"),
             *WORKING_FIXTURE.glob("*.py"),
             REPO / "scripts/working-pty.py",
