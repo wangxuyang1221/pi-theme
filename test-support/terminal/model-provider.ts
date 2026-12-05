@@ -24,6 +24,22 @@ export default function (pi: ExtensionAPI) {
     return fauxAssistantMessage(plan.reply || 'AUDIT-DONE');
   }));
   pi.registerProvider(faux.provider);
+  pi.on('session_before_tree', ({ type, preparation }) => {
+    const { targetId, oldLeafId, commonAncestorId, entriesToSummarize } = preparation;
+    record(type, { targetId, oldLeafId, commonAncestorId, entriesToSummarize: entriesToSummarize.map(entry => entry.id) });
+  });
+  pi.on('session_tree', ({ type, oldLeafId, newLeafId }) => record(type, { oldLeafId, newLeafId }));
+  pi.registerCommand('audit-append-usage', {
+    description: 'Append a synthetic usage record for the terminal redraw check',
+    async handler(_args, ctx) {
+      pi.appendUsage({
+        kind: 'cache_warm', provider: 'faux', model: 'audit', note: 'audit redraw',
+        usage: { input: 10, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 10,
+          cost: { input: 0.125, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.125 } },
+      });
+      record('audit_usage', ctx.sessionManager.getLeafEntry());
+    },
+  });
   pi.on('session_start', (event, ctx) => {
     record('commands', pi.getCommands());
     if (ctx.hasUI) record('themes', ctx.ui.getAllThemes().filter(theme => theme.path));
@@ -37,7 +53,8 @@ export default function (pi: ExtensionAPI) {
         const { command, excludeFromContext, output } = entry.message;
         return [{ command, excluded: excludeFromContext === true, length: output.length }];
       });
-      record('audit_context', { usage: ctx.getContextUsage(), sessionId: ctx.sessionManager.getSessionId(), bash });
+      record('audit_context', { usage: ctx.getContextUsage(), sessionId: ctx.sessionManager.getSessionId(),
+        sessionFile: ctx.sessionManager.getSessionFile(), bash });
     },
   });
   pi.on('resources_discover', event => record(event.type, event));

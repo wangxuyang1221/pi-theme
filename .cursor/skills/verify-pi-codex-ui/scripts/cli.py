@@ -7,9 +7,11 @@ BASE = Path(__file__).resolve().parent
 REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from pty_journey import PtyJourney
-from pi_170_journey import verify_pi_170
+from pi_host_journey import verify_pi_host
 from write_rewrite_journey import verify_write_rewrite
 from package_health import doctor
+
+PI_VERSION = json.loads((REPO / 'package.json').read_text())['devDependencies']['@earendil-works/pi-coding-agent']
 
 def tone(name):
     theme = json.loads((REPO / 'extensions/codex-ui/themes/codex-pi.json').read_text()); value = theme['colors'][name]
@@ -113,7 +115,7 @@ def locate(text, *, starts=False):
     raise AssertionError(f'Missing terminal text {text!r}\n{view()}')
 
 def check_startup_layout():
-    title = '  >_ pi (v1.7.0)'
+    title = f'  >_ pi (v{PI_VERSION})'
     row, _ = locate(title)
     # The always-on fullscreen scrollbar occupies the last transcript column.
     transcript_width = journey.screen.columns - int(PI_COMPAT and MODE == 'fullscreen')
@@ -457,7 +459,7 @@ def run():
         return True
     if PI_COMPAT:
         pi_compat_case(); stop()
-        verify_pi_170(journey, '>_ pi (v1.7.0)')
+        verify_pi_host(journey, f'>_ pi (v{PI_VERSION})')
         return True
     command_availability('startup')
     footer = next((line for line in journey.screen.display if 'Context' in line and 'workspace' in line), '')

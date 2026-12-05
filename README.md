@@ -8,8 +8,9 @@
 
 - Linux 或 macOS。原生 Windows 不在支持范围内。
 - Node.js `>=22.19.0`，pnpm `11.9.0`。
-- Pi `1.7.0`。开发依赖与 peer dependencies 均固定为此版本，其他版本需另行验证。
-- 建议使用支持 24-bit color 的终端。
+- Pi `1.8.0`。开发依赖与 peer dependencies 均固定为此版本，其他版本需另行验证。通过本地目录安装时请同时用 `pi --version` 核对实际启动的宿主版本。
+- 建议使用支持 24-bit color 的终端。在 GNU `screen` 下，Pi `1.8.0` 默认回退到 256 色；如需启用真彩色，请显式设置 `PI_TRUE_COLOR=1` 或 `terminal.trueColor`。
+- 若用户在 `models.json` 中手写了 OpenRouter chat-completions 图片模型，升级 Pi `1.8.0` 时须按上游说明将 `"api": "openrouter-images"` 改为 `"openrouter-chat-images"`（`openrouter-images` 现指向 `POST /images`）。
 
 ## Install
 

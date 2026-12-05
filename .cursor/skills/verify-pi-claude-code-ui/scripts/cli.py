@@ -7,9 +7,11 @@ BASE = Path(__file__).resolve().parent
 REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from pty_journey import PtyJourney
-from pi_170_journey import verify_pi_170
+from pi_host_journey import verify_pi_host
 from write_rewrite_journey import verify_write_rewrite
 from package_health import doctor
+
+PI_VERSION = json.loads((REPO / 'package.json').read_text())['devDependencies']['@earendil-works/pi-coding-agent']
 
 MODE = sys.argv[1] if len(sys.argv) > 1 else 'regular'
 package = REPO/'extensions/claude-code-ui'
@@ -367,7 +369,7 @@ passed = False
 try:
     claude_code_case()
     keybinding_case()
-    verify_pi_170(journey, 'Claude Code v')
+    verify_pi_host(journey, f'Claude Code v{PI_VERSION}')
     passed = all(assertion['passed'] for assertion in assertions)
 except Exception:
     (EVIDENCE/'failure.txt').write_text(traceback.format_exc())

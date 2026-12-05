@@ -17,12 +17,21 @@ try {
     TMPDIR: directory, TMP: directory, TEMP: directory, PI_OFFLINE: "1" });
   const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   const { Editor } = await import("@earendil-works/pi-tui");
-  assert.equal(typeof Editor.prototype.buildVisualLineMap, "function", "Expected pi-tui Editor.prototype.buildVisualLineMap");
-  assert.equal(typeof Editor.prototype.tryTriggerAutocomplete, "function", "Expected pi-tui Editor.prototype.tryTriggerAutocomplete");
+  for (const method of ["buildVisualLineMap", "tryTriggerAutocomplete", "renderTopBorder", "renderBottomBorder"]) {
+    assert.equal(typeof Editor.prototype[method], "function", `Expected pi-tui Editor.prototype.${method}`);
+  }
+  const expectedPeerVersion = host.versions["pi-coding-agent"];
+  const rootManifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
+  for (const pkgName of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
+    assert.equal(rootManifest.devDependencies?.[pkgName], expectedPeerVersion, `Root devDependencies.${pkgName} must pin ${expectedPeerVersion}`);
+  }
   const { builtInExtensions } = await import(pathToFileURL(join(host.root, "dist/extensions/index.js")).href);
   for (const { name: plugin } of loadPluginRegistry()) {
     const root = resolve("extensions", plugin);
     const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+    for (const pkgName of ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
+      assert.equal(manifest.peerDependencies?.[pkgName], expectedPeerVersion, `${plugin} peerDependencies.${pkgName} must pin ${expectedPeerVersion}`);
+    }
     assert.equal(manifest.pi.extensions.length, 1);
     for (const variant of ["source", "dist"]) {
       const paths = manifest.pi.extensions.map(entry => resolve(root, variant === "source"

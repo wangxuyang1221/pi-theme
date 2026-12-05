@@ -75,7 +75,7 @@ const theme = createTheme();
 
 test("header uses borderless 2-line Codex v0.172.0 layout with Pi branding", () => {
   const header = new CodexHeader({
-    version: "1.7.0",
+    version: "1.8.0",
     cwd: "/Users/pi/Code/app",
     home: "/Users/pi",
     getModelId: () => "gpt-test",
@@ -87,19 +87,19 @@ test("header uses borderless 2-line Codex v0.172.0 layout with Pi branding", () 
   const plain = lines.map(stripTerminalSequences);
 
   assert.deepEqual(plain, [
-    "  >_ pi (v1.7.0)",
+    "  >_ pi (v1.8.0)",
     "     ~/Code/app",
   ]);
   assert.ok(lines[0]!.includes(theme.fg("accent", ">_ ")));
   assert.ok(lines[0]!.includes(theme.bold(theme.fg("text", "pi"))));
-  assert.ok(lines[0]!.includes(theme.fg("dim", " (v1.7.0)")));
+  assert.ok(lines[0]!.includes(theme.fg("dim", " (v1.8.0)")));
   assert.ok(lines[1]!.includes(theme.fg("dim", "~/Code/app")));
   assert.ok(lines.every((line) => visibleWidth(line) <= 56));
 });
 
 test("header elides the middle of a long directory and keeps its most specific tail", () => {
   const header = (cwd: string) => new CodexHeader({
-    version: "1.7.0", cwd, home: "/Users/pi",
+    version: "1.8.0", cwd, home: "/Users/pi",
     getModelId: () => "gpt-test", getThinkingLevel: () => "high", getTheme: () => theme,
   });
   const long = header("/Users/pi/Code/t3code/pi-ext/.tmp/wt-codex-ui-polish/prototypes/workspace");
@@ -116,7 +116,7 @@ test("header elides the middle of a long directory and keeps its most specific t
 
 test("header path elision keeps the end of a single long segment by display width", () => {
   const header = (cwd: string) => new CodexHeader({
-    version: "1.7.0", cwd, home: "/Users/pi",
+    version: "1.8.0", cwd, home: "/Users/pi",
     getModelId: () => "gpt-test", getThinkingLevel: () => "high", getTheme: () => theme,
   });
   const cjk = header(`/Users/pi/项目/${"很长的目录名字".repeat(6)}尾`);
@@ -410,7 +410,7 @@ test("header caches rendered output per width and theme until invalidated", () =
     },
   } as Theme;
   const header = new CodexHeader({
-    version: "1.7.0",
+    version: "1.8.0",
     cwd: "/Users/pi/Code/app",
     home: "/Users/pi",
     getModelId: () => "gpt-test",

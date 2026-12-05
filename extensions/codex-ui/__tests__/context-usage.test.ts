@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { SessionManager, type ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { SessionManager, sessionEntryToContextMessages, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { fauxProvider } from "@earendil-works/pi-ai";
 import { createContextUsageReader } from "../../../shared/ui/context-usage.js";
 
@@ -21,9 +21,15 @@ test("animation reads reuse persisted context until the branch or model limits c
   assert.equal(read()?.tokens, 3);
   manager.branch(id); assert.equal(read()?.tokens, 4);
   manager.appendCompaction("summary", id, 100); assert.equal(read()?.tokens, 5);
-  model = { ...model }; assert.equal(read()?.tokens, 6);
-  model.contextWindow = 12345; assert.equal(read()?.tokens, 7);
-  const replacement = createContextUsageReader(ctx); assert.equal(replacement()?.tokens, 8);
+  const usageEntry = manager.appendUsage("subagent", "faux", "faux-model", {
+    input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  }, "explorer");
+  assert.equal(read()?.tokens, 6);
+  assert.deepEqual(sessionEntryToContextMessages(usageEntry), []);
+  model = { ...model }; assert.equal(read()?.tokens, 7);
+  model.contextWindow = 12345; assert.equal(read()?.tokens, 8);
+  const replacement = createContextUsageReader(ctx); assert.equal(replacement()?.tokens, 9);
 });
 
 test("virtual routing and hosts without the revision accessor always read current context", () => {
