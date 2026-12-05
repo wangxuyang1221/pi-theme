@@ -12,7 +12,7 @@
 - `ui-settings-reload`：修复后 reload 更新快照。
 - `ui-headless`：print/RPC 也应用工具覆盖。
 
-- `ui-pi-host` 覆盖 Pi 1.7.0 配置目录优先级、恢复报文、模型配置告警、用户 Bash 上下文和跟进输入。运行[两个 compatibility 入口](../scripts/README.md#pi-170-host-boundary)。
+- `ui-pi-host` 覆盖 Pi 1.8.0 配置目录优先级、恢复报文、模型配置告警、用户 Bash 上下文和跟进输入；记录删除键改绑、以连字符开头的文件补全、引用列表配色、会话树回填与合成用量重绘。运行[两个 compatibility 入口](../scripts/README.md#pi-host-boundary)。
 
 ## How to get to it (user POV)
 

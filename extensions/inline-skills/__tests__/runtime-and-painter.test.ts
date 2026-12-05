@@ -437,4 +437,61 @@ describe("composer zero-width mention painter", () => {
     bar.invalidate();
     expect(bar.render(80)).toEqual([]);
   });
+
+  test("preserves Pi 1.8.0 SessionManager.open default vs explicit sessionDir semantics", async () => {
+    const root = createTempDir("pi-inline-180-");
+    const workspace = join(root, "workspace");
+    const customSessionDir = join(root, "custom-sessions");
+    const skillsDir = join(root, "skills");
+    mkdirSync(workspace, { recursive: true });
+    mkdirSync(customSessionDir, { recursive: true });
+    writeSkill(skillsDir, "log-analyzer", "Analyze logs thoroughly.");
+
+    const faux = fauxProvider();
+    faux.setResponses([fauxAssistantMessage("Turn 1 complete.")]);
+    const registerFaux: ExtensionFactory = (pi) => {
+      pi.registerProvider(faux.provider);
+    };
+
+    const loader = new DefaultResourceLoader({
+      cwd: workspace,
+      agentDir: join(root, "agent"),
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noSkills: true,
+      noThemes: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      additionalSkillPaths: [skillsDir],
+      extensionFactories: [registerFaux, inlineSkillsExtension],
+    });
+    await loader.reload();
+
+    const sessionManager = SessionManager.create(workspace, customSessionDir);
+    const { session } = await createAgentSession({
+      cwd: workspace,
+      agentDir: join(root, "agent"),
+      model: faux.getModel(),
+      thinkingLevel: "off",
+      resourceLoader: loader,
+      sessionManager,
+      settingsManager: SettingsManager.inMemory(),
+      noTools: "all",
+    });
+
+    await session.prompt("Check $log-analyzer now");
+    const sessionFile = sessionManager.getSessionFile()!;
+
+    const openedExplicit = SessionManager.open(sessionFile, customSessionDir);
+    expect(openedExplicit.getCustomSessionDir()).toBe(customSessionDir);
+    expect(openedExplicit.usesDefaultSessionDir()).toBe(false);
+    expect(openedExplicit.getSessionDir()).toBe(customSessionDir);
+
+    const openedDefault = SessionManager.open(sessionFile);
+    expect(openedDefault.getCustomSessionDir()).toBeUndefined();
+    expect(openedDefault.usesDefaultSessionDir()).toBe(true);
+    expect(openedDefault.getSessionDir()).not.toBe(customSessionDir);
+
+    session.dispose();
+  });
 });

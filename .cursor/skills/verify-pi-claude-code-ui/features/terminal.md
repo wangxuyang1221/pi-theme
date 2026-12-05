@@ -13,7 +13,7 @@
 | `claude-tools` | 执行真实工具并对照工具结束事件、文件字节和终端帧。核对独立与分组 Read、Bash 失败及截断、Write 行数、Update 增删行数与红绿 diff，以及 grep/find/ls 的 Search/Glob/List 标题和连接符。Ctrl+O 展开并再次折叠，同一工具结果的内容显隐随之变化。覆盖 360 行文件时，折叠预览显示红绿符号及增删各 320 行，展开后可见末行 `new-359`。用 `git apply -p0` 将结束事件中的补丁应用到原文件副本，逐字节比对写入结果。 |
 | `claude-lifecycle` | 安装记录只包含 Claude 包，主题发现只有该包主题。重启同一配置，并结合 `session_start` 的原因、设置文件、header 和 composer，核对 `/reload`、`/fork`、`/new`、`/resume` 后的界面。 |
 | `claude-keybindings` | 默认、改键和解除绑定三种配置。按新键循环思考、隐藏思考、展开搜索结果和中断活动流。修改磁盘配置后执行 `/reload`，对照同一条历史中的折叠思考与三类工具摘要，以及欢迎卡和宽底栏；解除绑定时检查空括号和残余按键短语。 |
-| `claude-pi-host` | 在独立安装包执行[宿主边界旅程](../../verify-pi-codex-ui/scripts/README.md#pi-170-host-boundary)，保存会话、令牌协议和跟进输入的证据。 |
+| `claude-pi-host` | 在独立安装包执行[宿主边界旅程](../../verify-pi-codex-ui/scripts/README.md#pi-host-boundary)，比对删除键改绑前后、`@-` 补全及引用列表配色。用量记录触发重绘后，核对自定义页脚和下一轮 Working。在会话树选中当前用户叶子，核对回填、父节点和编辑重提。 |
 
 ## How to get to it (user POV)
 

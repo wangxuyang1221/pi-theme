@@ -1,5 +1,5 @@
 #!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.7.0.
+"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.8.0.
 
 Only the model boundary is substituted (fauxProvider via test-support/terminal/model-provider.ts);
 packaging, installation, skill discovery, editor, transcript, session storage and resume are real.
@@ -7,12 +7,14 @@ packaging, installation, skill discovery, editor, transcript, session storage an
 import argparse
 import json
 import re
+import shutil
 import sys
 import time
 import traceback
 
 from inline_journey import (ALT_ENTER, BACKSPACE, CTRL_O, ENTER, ESC, EVIDENCE_ROOT, LEFT, PACKAGES, SKILLS, TAB,
                             InlineJourney)
+from pi_host_journey import verify_editor_inputs, verify_tree_leaf
 
 THEMES = {
     'codex-ui': {'theme': 'codex-pi', 'prompt': '›', 'mdCodeHex': '63a8f8', 'bar': '◆ will load', 'sep': ' · '},
@@ -108,6 +110,8 @@ def stock_case(j):
     themes = [e['data'] for e in j.records() if e['type'] == 'themes'][-1]
     external = [t for t in themes if t['name'] not in ('dark', 'light')]
     j.observe('inline-lifecycle', external == [], f'inline-skills ships no theme; only built-in themes are discovered ({external})')
+
+    verify_editor_inputs(j, '')
 
     # -- autocomplete at an arbitrary cursor position; Enter inserts without submitting --
     baseline = len(j.requests())
@@ -388,6 +392,9 @@ def stock_case(j):
               and j.expected_injection(['temp-guide'], '$temp-guide 记住这个') in texts,
               'Forked session keeps the deleted skill snapshot in model context')
     j.stop()
+    j.start()
+    verify_tree_leaf(j, '$log-analyzer tree-leaf-180', '', 'LOG-ANALYZER-BODY')
+    j.stop()
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +563,8 @@ def main():
     parser.add_argument('--case', action='append', choices=[*CASES, 'all'], default=None)
     args = parser.parse_args()
     cases = list(CASES) if not args.case or 'all' in args.case else args.case
+    if 'stock' in cases and not (shutil.which('fd') or shutil.which('fdfind')):
+        parser.error("The stock case requires 'fd' or 'fdfind' on PATH for @- file completion.")
     modes = ['regular', 'fullscreen'] if args.mode == 'both' else [args.mode]
     results = [run_case(name, mode) for mode in modes for name in cases]
     EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)

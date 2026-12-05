@@ -217,8 +217,13 @@ try:
         settle(1)
         screens['play-stopped'] = view()
     history_tool = 'read'
+    before_history = len(output)
     command(f'/batch {history_tool} mixed')
-    wait(lambda: 'Fixture finished.' in view().split(f'Batch fixture: {history_tool} / mixed')[-1], 'production history fixture')
+    wait(
+        lambda: b'Fixture finished.' in bytes(output[before_history:])
+        and 'Fixture finished.' in view().split(f'Batch fixture: {history_tool} / mixed')[-1],
+        'production history fixture',
+    )
     settle()
     expected_err = tone('error')
     assert color_at('Fixture failure') == expected_err

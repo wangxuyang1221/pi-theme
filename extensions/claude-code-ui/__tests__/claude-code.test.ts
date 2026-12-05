@@ -77,7 +77,7 @@ test("package publishes its own valid claude-code theme", async () => {
 test("ClaudeHeader renders 2-column Clawd welcome box on wide widths and 1-column on narrow widths", () => {
   const theme = loadClaudeTheme();
   const header = new ClaudeHeader({
-    version: "1.7.0",
+    version: "1.8.0",
     cwd: "/Users/demo/project",
     home: "/Users/demo",
     userName: "demo",
@@ -92,7 +92,7 @@ test("ClaudeHeader renders 2-column Clawd welcome box on wide widths and 1-colum
   });
 
   const wide = header.render(112).map(stripTerminalSequences).join("\n");
-  assert.match(wide, /Claude Code v1\.7\.0/);
+  assert.match(wide, /Claude Code v1\.8\.0/);
   assert.match(wide, /Welcome back demo!/);
   assert.match(wide, /▐▛███▜▌/);
   assert.match(wide, /Tips for getting started/);
@@ -101,16 +101,16 @@ test("ClaudeHeader renders 2-column Clawd welcome box on wide widths and 1-colum
   assert.match(wide, / main/);
 
   const boundaryTwoCol = header.render(78).map(stripTerminalSequences).join("\n");
-  assert.match(boundaryTwoCol, /Claude Code v1\.7\.0/);
+  assert.match(boundaryTwoCol, /Claude Code v1\.8\.0/);
   assert.match(boundaryTwoCol, /Tips for getting started/);
 
   const boundarySingleCol = header.render(77).map(stripTerminalSequences).join("\n");
-  assert.match(boundarySingleCol, /Claude Code v1\.7\.0/);
+  assert.match(boundarySingleCol, /Claude Code v1\.8\.0/);
   assert.match(boundarySingleCol, /▐▛███▜▌/);
   assert.doesNotMatch(boundarySingleCol, /Tips for getting started/);
 
   const narrow = header.render(72).map(stripTerminalSequences).join("\n");
-  assert.match(narrow, /Claude Code v1\.7\.0/);
+  assert.match(narrow, /Claude Code v1\.8\.0/);
   assert.match(narrow, /▐▛███▜▌/);
   assert.doesNotMatch(narrow, /Tips for getting started/);
 });
@@ -610,7 +610,7 @@ test("Claude UI dynamically reflects remapped, unbound, and in-place reloaded ke
   const headerBindings: Record<string, string[]> = { "app.tools.expand": ["ctrl+o"], "app.thinking.cycle": ["shift+tab"] };
   const mutableKeys = { getKeys: (id: string) => headerBindings[id] ?? [] } as unknown as KeybindingsManager;
   const header = new ClaudeHeader({
-    version: "1.7.0",
+    version: "1.8.0",
     cwd: "/Users/demo/project",
     home: "/Users/demo",
     userName: "demo",

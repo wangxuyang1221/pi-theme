@@ -1,13 +1,13 @@
 ---
 name: verify-pi-inline-skills
-description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.7.0 alone and with codex-ui / claude-code-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or the theme-editor bridge in shared/ui/profile*.ts."
+description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.8.0 alone and with codex-ui / claude-code-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or the theme-editor bridge in shared/ui/profile*.ts."
 ---
 
 # Verify Pi Inline Skills
 
 ## Launch
 
-在仓库根目录安装依赖并构建全部插件；inline-skills 与两个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。不需要任何 API key：模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代。
+在仓库根目录安装依赖并构建全部插件；inline-skills 与两个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。运行 `stock` 时，Pi 的 `@-` 文件补全还需要 PATH 中的 `fd`（或 `fdfind`）。不需要任何 API key：模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代。
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
@@ -22,7 +22,7 @@ Pi 是短生命周期 TUI，没有常驻服务。每个 case 在 `.tmp/verify-pi
 conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(['inline-skills', 'codex-ui', 'claude-code-ui']), indent=2))"
 ```
 
-只读检查：Pi 宿主四个包版本一致且等于锁定的 `1.7.0`，三个插件的 `dist/index.js` 已构建，manifest 中扩展与主题入口符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把同样的结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
+只读检查：Pi 宿主四个包版本一致且等于锁定的 `1.8.0`，三个插件的 `dist/index.js` 已构建，manifest 中扩展与主题入口符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把同样的结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 
@@ -35,7 +35,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 
 | Case | Installed packages (load order) | Covers |
 | --- | --- | --- |
-| `stock` | inline-skills | 补全、CJK、误触发防护、注入、卡片、配置命令、窄终端、恢复与分叉 |
+| `stock` | inline-skills | 补全、CJK、误触发防护、注入、卡片、配置命令、窄终端、恢复与分叉、Shift 删除键改绑、`@-` 文件补全和 `/tree` 回填后单次技能注入 |
 | `nocolor` | inline-skills，环境 `NO_COLOR=1` | 着色不添加 SGR |
 | `duplicate` | inline-skills + `-e` 第二份副本 | 单一所有者与一次警告 |
 | `codex-theme-first` / `codex-inline-first` | codex-ui 与 inline-skills 两种顺序 | Codex 桥接 |
