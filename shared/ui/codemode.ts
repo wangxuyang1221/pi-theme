@@ -9,23 +9,66 @@ import {
 import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { CodemodeStore, type CodemodeRow } from "./codemode-model.js";
 import { CodemodePresentation } from "./codemode-presentation.js";
-import { renderInspector, type InspectorState } from "./codemode-view.js";
+import { callLabel, renderInspector, type CodemodeTreeSection, type InspectorState } from "./codemode-view.js";
 import { record } from "./codemode-data.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
 import { normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
+import {
+  createToolPaint,
+  type NestedExtraRenderer,
+  type ToolPresentationSkin,
+} from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
+import { paintOverlayBackground } from "./tool-preview-lines.js";
 
 type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 interface RowView extends Component {
-  row: CodemodeRow; generation: number; theme: Theme; expanded: boolean; cwd: string; outputPad: number; context: RenderContext; hints: HostKeybindingHints;
+  row: CodemodeRow;
+  generation: number;
+  theme: Theme;
+  expanded: boolean;
+  cwd: string;
+  outputPad: number;
+  context: RenderContext;
+  hints: HostKeybindingHints;
+  section: CodemodeTreeSection;
 }
-interface RowState { codemodeView?: RowView }
+interface RowState {
+  codemodeView?: RowView;
+  codemodeResultView?: RowView;
+  hasResultSlot?: boolean;
+  liveBound?: boolean;
+  mountedSettled?: boolean;
+}
 
 export interface CodemodeServices {
   layout: GroupLayout;
   nativeRenderers: ReadonlyMap<string, ToolRenderers>;
+  skin?: ToolPresentationSkin;
+  nestedExtraRenderers?: ReadonlyMap<string, NestedExtraRenderer>;
   getKeybindings?: () => Pick<KeybindingsManager, "getKeys"> | undefined;
   readContextMessages?: (event: unknown, ctx: ExtensionContext) => Iterable<unknown>;
+}
+
+/** Build an isolated ephemeral pending row without mutating the persistent branch store. */
+function buildEphemeralPendingRow(toolCallId: string, args: unknown): CodemodeRow {
+  const ephemeral = new CodemodeStore({ rows: 1, calls: 1 });
+  return ephemeral.ensure(toolCallId, record(args)?.code);
+}
+
+/** Build an isolated one-shot preview row without mutating the persistent branch store. */
+function buildEphemeralRow(
+  toolCallId: string,
+  args: unknown,
+  result: unknown,
+  isError: boolean,
+  durationMs: number | undefined,
+): CodemodeRow {
+  const ephemeral = new CodemodeStore({ rows: 1, calls: 256 });
+  const row = ephemeral.ensure(toolCallId, record(args)?.code);
+  row.restored = true;
+  ephemeral.finish(row, result, isError, durationMs, 3);
+  return row;
 }
 
 /** Display-only integration. Never registers, wraps or executes a tool. */
@@ -33,11 +76,21 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
   // Older hosts keep their own renderer. Test/SDK hosts may omit renderer registration too.
   if (typeof pi.registerToolRenderer !== "function") return;
   const store = new CodemodeStore();
-  const presentation = new CodemodePresentation(store, services.nativeRenderers, services.layout);
+  const presentation = new CodemodePresentation(
+    store,
+    services.nativeRenderers,
+    services.layout,
+    services.skin,
+    services.nestedExtraRenderers,
+  );
   const invalidators = new Map<string, () => void>();
-  store.listeners.add(row => {
-    if (row) { invalidators.get(row.id)?.(); if (row.evicted) invalidators.delete(row.id); }
-    else for (const invalidate of invalidators.values()) invalidate();
+  store.listeners.add((row) => {
+    if (row) {
+      invalidators.get(row.id)?.();
+      if (row.evicted) invalidators.delete(row.id);
+    } else {
+      for (const invalidate of invalidators.values()) invalidate();
+    }
   });
   const rebuild = (event: unknown, ctx: ExtensionContext) => {
     if (ctx.mode !== "tui") return;
@@ -46,7 +99,9 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
       store.rebuild(services.readContextMessages(event, ctx));
     } else {
       function* messages() {
-        for (const entry of ctx.sessionManager.buildContextEntries()) yield* sessionEntryToContextMessages(entry);
+        for (const entry of ctx.sessionManager.buildContextEntries()) {
+          yield* sessionEntryToContextMessages(entry);
+        }
       }
       store.rebuild(messages());
     }
@@ -55,65 +110,209 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
   pi.on("session_start", rebuild);
   pi.on("session_tree", rebuild);
   pi.on("session_compact", rebuild);
-  pi.on("session_shutdown", () => { store.clear(); presentation.clear(); invalidators.clear(); });
+  pi.on("session_shutdown", () => {
+    store.clear();
+    presentation.clear();
+    invalidators.clear();
+  });
   pi.on("tool_execution_start", (value, ctx) => { if (ctx.mode === "tui") store.event(value); });
   pi.on("tool_execution_update", (value, ctx) => { if (ctx.mode === "tui") store.event(value); });
   pi.on("tool_execution_end", (value, ctx) => { if (ctx.mode === "tui") store.event(value); });
   pi.on("message_end", (event, ctx) => { if (ctx.mode === "tui") store.message(event.message); });
 
-  const bind = (context: RenderContext, theme: Theme): RowView => {
+  const createRowView = (
+    row: CodemodeRow,
+    context: RenderContext,
+    theme: Theme,
+    section: CodemodeTreeSection,
+    useLiveStore: boolean,
+    resolveSection?: (liveRow: CodemodeRow | undefined) => CodemodeTreeSection,
+  ): RowView => {
+    let hintContext = context;
+    let hintKeys = services.getKeybindings?.();
+    // Steady frames reuse the padded array while the cached tree, width and pad are unchanged.
+    let paddedSource: readonly string[] | undefined;
+    let paddedWidth = 0;
+    let paddedPad = 0;
+    let padded: string[] = [];
+    return {
+      row,
+      generation: store.generation,
+      theme,
+      expanded: context.expanded,
+      cwd: context.cwd,
+      outputPad: normalizeOutputPad(context.outputPad),
+      context,
+      hints: hostKeybindingHints(context as RenderContext & Partial<HostKeybindingHints>, hintKeys),
+      section,
+      invalidate() {
+        paddedSource = undefined;
+      },
+      render(width) {
+        const keys = services.getKeybindings?.();
+        if (hintContext !== this.context || hintKeys !== keys) {
+          hintContext = this.context;
+          hintKeys = keys;
+          this.hints = hostKeybindingHints(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys);
+        }
+        const liveRow = useLiveStore ? store.get(this.row.id) : undefined;
+        const current = liveRow ?? this.row;
+        const effectiveSection = resolveSection ? resolveSection(liveRow) : this.section;
+        const pad = resolveOutputPad(width, this.outputPad);
+        const expandKey = this.hints.keyText("app.tools.expand");
+        const expandHint = expandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
+        const tree = presentation.tree(
+          current,
+          this.theme,
+          width - pad * 2,
+          this.expanded,
+          this.cwd,
+          expandHint,
+          this.hints,
+          effectiveSection,
+        );
+        if (tree !== paddedSource || width !== paddedWidth || pad !== paddedPad) {
+          padded = padOutputLines(tree, width, pad);
+          paddedSource = tree;
+          paddedWidth = width;
+          paddedPad = pad;
+        }
+        return padded;
+      },
+    };
+  };
+
+  const bindCall = (context: RenderContext, theme: Theme): RowView => {
     const state = context.state as RowState;
+    const storeRow = store.get(context.toolCallId);
     let view = state.codemodeView;
+    const resolveCallSection = (live: CodemodeRow | undefined): CodemodeTreeSection => {
+      if (state.hasResultSlot) return "header";
+      // Cold calls (e.g. HTML export or other-branch rows not in the live store) render only
+      // a standalone title without misleading "Preparing · 0 calls · (No output)" body lines.
+      if (!live) return "call_title";
+      // Rows already settled when renderCall first mounts (active-branch HTML export or history
+      // replay) always pair with renderResult, so renderCall emits only the header and never
+      // duplicates the body. Rows mounted while running keep rendering "full" until renderResult mounts.
+      if (state.mountedSettled && live.priority >= 2) return "header";
+      return "full";
+    };
     if (!view) {
-      const row = store.ensure(context.toolCallId, record(context.args)?.code);
-      let hintContext = context;
-      let hintKeys = services.getKeybindings?.();
-      // Steady frames reuse the padded array while the cached tree, width and pad are unchanged.
-      let paddedSource: readonly string[] | undefined, paddedWidth = 0, paddedPad = 0, padded: string[] = [];
-      view = { row, generation: store.generation, theme, expanded: context.expanded, cwd: context.cwd, outputPad: normalizeOutputPad(context.outputPad), context, hints: hostKeybindingHints(context as RenderContext & Partial<HostKeybindingHints>, hintKeys),
-        invalidate() { paddedSource = undefined; }, render(width) {
-          const keys = services.getKeybindings?.();
-          if (hintContext !== this.context || hintKeys !== keys) {
-            hintContext = this.context; hintKeys = keys;
-            this.hints = hostKeybindingHints(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys);
-          }
-          const current = store.get(row.id) ?? this.row;
-          const pad = resolveOutputPad(width, this.outputPad);
-          const expandKey = this.hints.keyText("app.tools.expand");
-          const expandHint = expandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
-          const tree = presentation.tree(current, this.theme, width - pad * 2, this.expanded, this.cwd, expandHint, this.hints);
-          if (tree !== paddedSource || width !== paddedWidth || pad !== paddedPad) {
-            padded = padOutputLines(tree, width, pad);
-            paddedSource = tree; paddedWidth = width; paddedPad = pad;
-          }
-          return padded;
-        } };
+      state.mountedSettled = Boolean(storeRow && storeRow.priority >= 2);
+      // Never mutate the persistent branch store from renderCall; real session/execution events
+      // own CodemodeStore entries so exporting other branches never pollutes /inspect or evicts rows.
+      const row = storeRow ?? buildEphemeralPendingRow(context.toolCallId, context.args);
+      view = createRowView(
+        row,
+        context,
+        theme,
+        resolveCallSection(storeRow),
+        true,
+        resolveCallSection,
+      );
       state.codemodeView = view;
-    } else if (view.generation === store.generation && !view.row.evicted) store.ensure(context.toolCallId, record(context.args)?.code);
-    view.theme = theme; view.expanded = context.expanded; view.cwd = context.cwd; view.outputPad = normalizeOutputPad(context.outputPad); view.context = context;
-    if (store.get(context.toolCallId)) invalidators.set(context.toolCallId, context.invalidate);
+    } else if (storeRow && view.generation === store.generation && !view.row.evicted) {
+      view.row = storeRow;
+    }
+    view.theme = theme;
+    view.expanded = context.expanded;
+    view.cwd = context.cwd;
+    view.outputPad = normalizeOutputPad(context.outputPad);
+    view.context = context;
+    view.section = resolveCallSection(storeRow);
+    // Register invalidator for this toolCallId so real tool_execution_start events refresh
+    // a mounted TUI row even if renderCall ran before the first execution event.
+    if (storeRow || context.isPartial) {
+      invalidators.set(context.toolCallId, context.invalidate);
+    }
     return view;
   };
-  pi.registerToolRenderer((name, next) => name !== "codemode" ? next() : {
-    renderShell: "self",
-    renderCall(_args, theme, context) { return bind(context, theme); },
-    renderResult(result, options, theme, context) {
-      const view = bind(context, theme);
-      // Live data comes from execution/message events. This path supports history/HTML with no live events.
-      if (!options.isPartial && view.generation === store.generation && view.row.priority < 2 && !view.row.evicted) {
-        view.row.restored = true;
-        store.finish(view.row, result, context.isError, context.durationMs);
-      }
-      return { render: () => [], invalidate() {} };
-    },
-  });
+
+  pi.registerToolRenderer((name, next) =>
+    name !== "codemode"
+      ? next()
+      : {
+          renderShell: "self",
+          renderCall(_args, theme, context) {
+            return bindCall(context, theme);
+          },
+          renderResult(result, options, theme, context) {
+            const state = context.state as RowState;
+            const firstResultSlot = !state.hasResultSlot;
+            state.hasResultSlot = true;
+
+            if (options.isPartial) {
+              state.liveBound = true;
+            }
+
+            // Live TUI rows stay bound to the active-branch CodemodeStore (same generation).
+            // Cold HTML export or branch-mismatched rows use an isolated ephemeral row so
+            // renderResult never mutates the store or leaks live child captures across branches.
+            const liveRow = store.get(context.toolCallId);
+            const useLiveStore = Boolean(
+              liveRow
+              && !liveRow.evicted
+              && (state.liveBound || liveRow.priority >= 2)
+              && (!state.codemodeView || state.codemodeView.generation === store.generation),
+            );
+
+            const row = useLiveStore
+              ? liveRow!
+              : buildEphemeralRow(
+                  context.toolCallId,
+                  context.args,
+                  result,
+                  Boolean(context.isError),
+                  options.isPartial ? undefined : context.durationMs,
+                );
+
+            // Cold/HTML export renders a standalone title in renderCall ("call_title") and the
+            // complete status + summary + calls + output ("full") in renderResult so both slots
+            // stay coherent even when renderCall was already serialized to HTML before renderResult.
+            const resultSection: CodemodeTreeSection = useLiveStore ? "body" : "full";
+
+            if (state.codemodeView && useLiveStore) {
+              state.codemodeView.row = row;
+              state.codemodeView.section = "header";
+              if (firstResultSlot) {
+                state.codemodeView.invalidate();
+              }
+            }
+
+            let resultView = state.codemodeResultView;
+            if (!resultView || !useLiveStore) {
+              resultView = createRowView(row, context, theme, resultSection, useLiveStore);
+              state.codemodeResultView = resultView;
+            } else {
+              resultView.row = row;
+              resultView.theme = theme;
+              resultView.expanded = options.expanded;
+              resultView.cwd = context.cwd;
+              resultView.outputPad = normalizeOutputPad(context.outputPad);
+              resultView.context = context;
+              resultView.section = resultSection;
+              resultView.invalidate();
+            }
+            if (useLiveStore) {
+              invalidators.set(context.toolCallId, context.invalidate);
+            }
+            return resultView;
+          },
+        },
+  );
 
   pi.registerCommand("inspect", {
     description: "Inspect the latest codemode execution on this branch",
     async handler(_args, ctx) {
-      if (ctx.mode !== "tui") { ctx.ui.notify("Codemode inspection requires the terminal UI.", "info"); return; }
+      if (ctx.mode !== "tui") {
+        ctx.ui.notify("Codemode inspection requires the terminal UI.", "info");
+        return;
+      }
       const row = store.latest();
-      if (!row) { ctx.ui.notify("No codemode execution on this branch.", "info"); return; }
+      if (!row) {
+        ctx.ui.notify("No codemode execution on this branch.", "info");
+        return;
+      }
       const activeKeys = services.getKeybindings?.();
       if (activeKeys && activeKeys.getKeys("tui.select.cancel").length === 0) {
         ctx.ui.notify("Configure a tui.select.cancel keybinding before opening /inspect.", "warning");
@@ -131,7 +330,9 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           "tui.select.pageUp",
         ] as const;
         const formatFooter = (): readonly [string, string] => {
-          const shiftTabOccupied = inspectorActions.some(action => keys.getKeys(action).some(key => String(key).toLowerCase() === "shift+tab"));
+          const shiftTabOccupied = inspectorActions.some((action) =>
+            keys.getKeys(action).some((key) => String(key).toLowerCase() === "shift+tab"),
+          );
           const tabKey = hints.keyText("tui.input.tab");
           const viewKeys = [tabKey, shiftTabOccupied ? "" : "shift+tab"].filter(Boolean).join("/");
           const callKeys = [hints.keyText("tui.select.up"), hints.keyText("tui.select.down")].filter(Boolean).join("/");
@@ -145,43 +346,105 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           const closeLine = cancelKey ? `${cancelKey}: close` : "";
           return [nav, closeLine];
         };
-        const state: InspectorState = { tab: "Calls", selected: 0, scroll: 0 };
+        const state: InspectorState = {
+          tab: "Calls",
+          selected: 0,
+          scroll: 0,
+          selectedId: row.calls[0]?.id,
+        };
         let closed = false;
-        const close = () => { if (closed) return; closed = true; store.listeners.delete(update); done(); };
+        const close = () => {
+          if (closed) return;
+          closed = true;
+          store.listeners.delete(update);
+          done();
+        };
         const update = (changed?: CodemodeRow) => {
-          if (store.generation !== generation) { close(); return; }
+          if (store.generation !== generation) {
+            close();
+            return;
+          }
           if (!changed || changed.id === row.id) tui.requestRender();
         };
         store.listeners.add(update);
         return {
-          invalidate() { presentation.clear(); },
-          dispose() { store.listeners.delete(update); closed = true; },
+          invalidate() {
+            presentation.clear();
+          },
+          dispose() {
+            store.listeners.delete(update);
+            closed = true;
+          },
           render(width) {
             const theme = ctx.ui.theme ?? initialTheme;
-            const inner = Math.max(1, width - 4), height = Math.max(4, Math.min(30, tui.terminal.rows - 8));
-            state.selected = Math.max(0, Math.min(state.selected, row.calls.length - 1));
+            const inner = Math.max(1, width - 4);
+            const height = Math.max(4, Math.min(30, tui.terminal.rows - 8));
+            if (state.selectedId) {
+              const found = row.calls.findIndex((c) => c.id === state.selectedId);
+              if (found >= 0) state.selected = found;
+            }
+            state.selected = Math.max(0, Math.min(state.selected, Math.max(0, row.calls.length - 1)));
+            state.selectedId = row.calls[state.selected]?.id;
             const detailWidth = state.tab === "Calls" && inner >= 90 ? inner - Math.floor(inner * 0.4) - 3 : inner;
             const detail = presentation.detail(row, state, theme, detailWidth, ctx.cwd, hints);
-            const body = renderInspector(row, state, theme, inner, height, detail, formatFooter());
-            return [theme.fg("borderMuted", `┌${"─".repeat(Math.max(0, width - 2))}┐`),
-              ...body.map(line => theme.bg("toolPendingBg", `│ ${line}${" ".repeat(Math.max(0, inner - visibleWidth(line)))} │`)),
-              theme.fg("borderMuted", `└${"─".repeat(Math.max(0, width - 2))}┘`)].map(line => truncateToWidth(line, width));
+            const footer = formatFooter();
+            if (services.skin) {
+              const paint = createToolPaint(theme);
+              return services.skin
+                .inspectorFrame(
+                  {
+                    title: "Codemode inspector",
+                    status: row.status,
+                    durationMs: row.durationMs,
+                    tab: state.tab,
+                    calls: row.calls,
+                    formatCallName: callLabel,
+                    selected: state.selected,
+                    scroll: state.scroll,
+                    detail,
+                    footer,
+                    width,
+                    height,
+                  },
+                  paint,
+                )
+                .map((line) => truncateToWidth(line, width));
+            }
+            const body = renderInspector(row, state, theme, inner, height, detail, footer);
+            const bgAnsi = typeof theme.getBgAnsi === "function" ? theme.getBgAnsi("toolPendingBg") : "";
+            return [
+              theme.fg("borderMuted", `┌${"─".repeat(Math.max(0, width - 2))}┐`),
+              ...body.map((line) => {
+                const padded = `│ ${line}${" ".repeat(Math.max(0, inner - visibleWidth(line)))} │`;
+                return bgAnsi ? paintOverlayBackground(padded, width, bgAnsi) : theme.bg("toolPendingBg", padded);
+              }),
+              theme.fg("borderMuted", `└${"─".repeat(Math.max(0, width - 2))}┘`),
+            ].map((line) => truncateToWidth(line, width));
           },
           handleInput(data) {
-            if (keys.matches(data, "tui.select.cancel")) { close(); return; }
+            if (keys.matches(data, "tui.select.cancel")) {
+              close();
+              return;
+            }
             const tabs = ["Calls", "Script", "Output"] as const;
             if (keys.matches(data, "tui.input.tab")) {
-              state.tab = tabs[(tabs.indexOf(state.tab) + 1) % 3]!; state.scroll = 0;
+              state.tab = tabs[(tabs.indexOf(state.tab) + 1) % 3]!;
+              state.scroll = 0;
             } else if (keys.matches(data, "tui.select.down")) {
-              state.selected = Math.min(row.calls.length - 1, state.selected + 1); state.scroll = 0;
+              state.selected = Math.min(Math.max(0, row.calls.length - 1), state.selected + 1);
+              state.selectedId = row.calls[state.selected]?.id;
+              state.scroll = 0;
             } else if (keys.matches(data, "tui.select.up")) {
-              state.selected = Math.max(0, state.selected - 1); state.scroll = 0;
+              state.selected = Math.max(0, state.selected - 1);
+              state.selectedId = row.calls[state.selected]?.id;
+              state.scroll = 0;
             } else if (keys.matches(data, "tui.select.pageDown")) {
               state.scroll += 5;
             } else if (keys.matches(data, "tui.select.pageUp")) {
               state.scroll = Math.max(0, state.scroll - 5);
             } else if (matchesKey(data, "shift+tab")) {
-              state.tab = tabs[(tabs.indexOf(state.tab) + 2) % 3]!; state.scroll = 0;
+              state.tab = tabs[(tabs.indexOf(state.tab) + 2) % 3]!;
+              state.scroll = 0;
             } else {
               return;
             }

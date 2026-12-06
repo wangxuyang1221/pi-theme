@@ -9,6 +9,15 @@ const FULL_SGR_RESET = /\x1b\[(?:0)?m/g;
 const TEXT_COLOR_RESET = /\x1b\[(?:0?|39|22;39)m/g;
 const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
+declare const visualRowCountBrand: unique symbol;
+
+/** Nominal count of hidden wrapped display rows (not interchangeable with raw source lines). */
+export type VisualRowCount = number & { readonly [visualRowCountBrand]: true };
+
+export function asVisualRowCount(count: number): VisualRowCount {
+  return Math.max(0, Math.floor(count)) as VisualRowCount;
+}
+
 export interface FitToWidthOptions {
   ellipsis?: string;
   pad?: boolean;
@@ -64,6 +73,11 @@ function isSingleCellUiGlyph(code: number): boolean {
     code === 0x2026 || // …
     code === 0x22ee || // ⋮
     code === 0x2718 || // ✘
+    code === 0x2713 || // ✓
+    code === 0x2717 || // ✗
+    code === 0x2298 || // ⊘
+    code === 0x25b8 || // ▸
+    code === 0x25be || // ▾
     code === 0x2234 || // ∴
     code === 0x25e6 // ◦
   );

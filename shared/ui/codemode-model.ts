@@ -82,16 +82,51 @@ export class CodemodeStore {
     const data = record(input), calls = data?.calls;
     if (!Array.isArray(calls)) return;
     if (nested && data?.complete === false && row.restored) row.incomplete = true;
+    const matchedPlaceholders = new Set<string>();
     // Metadata snapshots are host-bounded for history; live snapshots may be larger.
     for (const item of calls.slice(0, this.limits.calls)) {
       const value = record(item);
       if (typeof value?.id !== "string" || typeof value.name !== "string") continue;
       const id = value.id;
       const parentId = row.index.has(id.slice(0, id.lastIndexOf("/"))) ? id.slice(0, id.lastIndexOf("/")) : row.id;
-      const call = this.add(row, id, value.name, nested ? value.arguments : value.args, parentId);
-      if (!call) continue;
       const state = value.status;
       const next: CallStatus = state === "ok" || state === "error" ? state : state === "cancelled" ? "cancelled" : state === "unfinished" ? "unknown" : "running";
+      let call: CodemodeCall | undefined;
+      if (id.endsWith("/?")) {
+        // Pi 1.8.0 emits `<parent>/?` placeholders in `details.calls` for in-flight or cancelled
+        // tool calls. Never create a duplicate row, but reconcile settled placeholder outcomes
+        // (such as `cancelled` on script timeout) onto the matching unresolved child call.
+        if (next === "running" || next === "unknown") continue;
+        const name = inline(value.name, 256);
+        const candidates = (row.children.get(parentId) ?? []).filter(
+          (candidate) =>
+            !matchedPlaceholders.has(candidate.id)
+            && candidate.name === name
+            && (candidate.status === "running" || candidate.status === "unknown"),
+        );
+        if (candidates.length === 0) continue;
+        let expectedArgsJson: string | undefined;
+        try {
+          const parsedArgs = snapshot(argsOf(nested ? value.arguments : value.args), 4096, true);
+          expectedArgsJson = JSON.stringify(record(parsedArgs.value) ?? {});
+        } catch {
+          expectedArgsJson = undefined;
+        }
+        call = (expectedArgsJson !== undefined
+          ? candidates.find((candidate) => {
+              try {
+                return JSON.stringify(candidate.args) === expectedArgsJson;
+              } catch {
+                return false;
+              }
+            })
+          : undefined) ?? candidates[0];
+        if (!call) continue;
+        matchedPlaceholders.add(call.id);
+      } else {
+        call = this.add(row, id, value.name, nested ? value.arguments : value.args, parentId);
+      }
+      if (!call) continue;
       if ((next !== "running" && next !== "unknown") || call.status === "running") this.status(row, call, next);
       if (typeof value.durationMs === "number") call.durationMs = value.durationMs;
       if (typeof value.error === "string") call.error = clean(value.error, 512);

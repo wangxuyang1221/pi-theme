@@ -26,7 +26,7 @@ import { sanitizeDiffSource } from "./diff-source.js";
 import { BashGroups, type BashGroupRowState } from "./bash-groups.js";
 import { ReadGroups } from "./read-groups.js";
 import { ReadViewComponent } from "./read-view.js";
-import { formatHomePath, normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
+import { formatHomePath, normalizeOutputPad, padOutputLines, resolveOutputPad, type VisualRowCount } from "./layout.js";
 import { ResponsiveLinesComponent } from "./responsive-lines.js";
 import { ToolRenderCache, type RenderCacheScope } from "./render-cache.js";
 import { createObservedWriteDefinition } from "./write-changes.js";
@@ -117,13 +117,11 @@ export interface ToolLayout extends GroupLayout {
 }
 
 declare const sourceLineCountBrand: unique symbol;
-declare const visualRowCountBrand: unique symbol;
 
 /** Nominal count of hidden source diff lines (not interchangeable with wrapped visual rows). */
 export type SourceLineCount = number & { readonly [sourceLineCountBrand]: true };
 
-/** Nominal count of hidden wrapped display rows (not interchangeable with raw source lines). */
-export type VisualRowCount = number & { readonly [visualRowCountBrand]: true };
+export type { VisualRowCount };
 
 type MutationTool = "edit" | "write";
 type DiffStats = { added: number; removed: number };

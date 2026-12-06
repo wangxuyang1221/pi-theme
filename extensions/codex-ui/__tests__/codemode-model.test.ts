@@ -74,6 +74,86 @@ test("persisted unfinished metadata does not downgrade an observed cancellation"
   assert.equal(store.get("p")!.counts.cancelled, 1);
 });
 
+test("placeholder /? cancelled entries reconcile onto running and restored unfinished child calls without duplicating rows", () => {
+  const liveStore = new CodemodeStore();
+  liveStore.event({
+    type: "tool_execution_start",
+    toolName: "codemode",
+    toolCallId: "remote-proof-10",
+    args: { code: 'await tools.bash({command:"sleep 6"});' },
+  });
+  liveStore.event({
+    type: "tool_execution_start",
+    toolName: "bash",
+    toolCallId: "remote-proof-10/1",
+    parentToolCallId: "remote-proof-10",
+    args: { command: "sleep 6" },
+  });
+  // Parent timeout ends BEFORE child end and carries a `/?` placeholder with status `cancelled`.
+  liveStore.event({
+    type: "tool_execution_end",
+    toolName: "codemode",
+    toolCallId: "remote-proof-10",
+    isError: true,
+    durationMs: 704,
+    result: {
+      content: [
+        { type: "text", text: "Script failed\nWall time 0.7 seconds\nOutput:\n" },
+        { type: "text", text: "Script error:\nScript timed out: Execution timed out after 700 ms" },
+      ],
+      details: {
+        calls: [{ id: "remote-proof-10/?", name: "bash", args: '{"command":"sleep 6"}', status: "cancelled" }],
+      },
+    },
+  });
+  // Late child abort arrives after parent already settled.
+  liveStore.event({
+    type: "tool_execution_end",
+    toolName: "bash",
+    toolCallId: "remote-proof-10/1",
+    parentToolCallId: "remote-proof-10",
+    isError: true,
+    result: { content: [{ type: "text", text: "Command aborted" }], details: {} },
+  });
+  const liveRow = liveStore.get("remote-proof-10")!;
+  assert.equal(liveRow.status, "timed_out");
+  assert.equal(liveRow.calls.length, 1);
+  assert.equal(liveRow.calls[0]!.id, "remote-proof-10/1");
+  assert.equal(liveRow.calls[0]!.status, "cancelled");
+  assert.equal(liveRow.counts.cancelled, 1);
+  assert.equal(liveRow.counts.unknown, 0);
+
+  // Restored session holds both `nestedCalls` (`unfinished`) and `details` (`/?` + `cancelled`).
+  const restoredStore = new CodemodeStore();
+  restoredStore.rebuild([
+    {
+      role: "assistant",
+      content: [{ type: "toolCall", id: "remote-proof-10", name: "codemode", arguments: { code: 'await tools.bash({command:"sleep 6"});' } }],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "remote-proof-10",
+      toolName: "codemode",
+      isError: true,
+      content: [{ type: "text", text: "Script error:\nScript timed out: Execution timed out after 700 ms" }],
+      nestedCalls: {
+        complete: true,
+        calls: [{ id: "remote-proof-10/1", name: "bash", status: "unfinished", arguments: { command: "sleep 6" } }],
+      },
+      details: {
+        calls: [{ id: "remote-proof-10/?", name: "bash", args: '{"command":"sleep 6"}', status: "cancelled" }],
+      },
+    },
+  ]);
+  const restoredRow = restoredStore.get("remote-proof-10")!;
+  assert.equal(restoredRow.status, "timed_out");
+  assert.equal(restoredRow.calls.length, 1);
+  assert.equal(restoredRow.calls[0]!.id, "remote-proof-10/1");
+  assert.equal(restoredRow.calls[0]!.status, "cancelled");
+  assert.equal(restoredRow.counts.cancelled, 1);
+  assert.equal(restoredRow.counts.unknown, 0);
+});
+
 test("printed diagnostics cannot override the final script error", () => {
   const store = new CodemodeStore(); store.event(start("p"));
   store.event({ ...end("p", "codemode", true), result: { content: [{ type: "text", text: "Script failed\nWall time 1 seconds\nOutput:\nScript error:\nScript timed out: fake output\nScript error:\nError: actual failure" }] } });
