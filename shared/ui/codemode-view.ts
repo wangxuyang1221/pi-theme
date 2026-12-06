@@ -20,7 +20,8 @@ export type CodemodeTreeSection = "full" | "header" | "body" | "call_title";
 
 const MAX_EXPANDED_NODES = 24;
 const MAX_EXPANDED_TREE_LINES = 120;
-const MAX_EXPANDED_CHILD_LINES = 8;
+const MIN_EXPANDED_CHILD_LINES = 8;
+const MAX_EXPANDED_CHILD_LINES = 40;
 
 export const callLabel = (call: CodemodeCall): string => {
   if (call.model) {
@@ -124,6 +125,10 @@ function renderSkinnedCodemodeTree(
   lines.push(skin.scriptSummary(headingModel, paint, width));
 
   const visible = treeCalls(row, expanded ? MAX_EXPANDED_NODES : 5);
+  const perChildCap = Math.min(
+    MAX_EXPANDED_CHILD_LINES,
+    Math.max(MIN_EXPANDED_CHILD_LINES, Math.floor(MAX_EXPANDED_TREE_LINES / Math.max(1, visible.length))),
+  );
   // Reserve 1 heading line per visible node before allocating per-child expanded bodies.
   let extraBudget = Math.max(0, MAX_EXPANDED_TREE_LINES - visible.length);
 
@@ -135,7 +140,7 @@ function renderSkinnedCodemodeTree(
       const contentWidth = Math.max(1, width - prefixWidth);
       const body = child(call, contentWidth, theme);
       if (body.length > 0) {
-        const allowance = Math.min(MAX_EXPANDED_CHILD_LINES, 1 + extraBudget);
+        const allowance = Math.min(perChildCap, 1 + extraBudget);
         const shown = body.slice(0, Math.max(1, allowance));
         extraBudget -= Math.max(0, shown.length - 1);
         for (const [n, text] of shown.entries()) {

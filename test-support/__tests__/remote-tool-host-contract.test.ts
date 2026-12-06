@@ -9,7 +9,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { createToolHtmlRenderer } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/export-html/tool-renderer.js";
 import { ToolExecutionComponent } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/tool-execution.js";
 import {
@@ -604,6 +604,41 @@ test.each([
     // S12 (unskinned fallback): `Output to model` also redacts secrets when no skin is supplied
     const unskinnedTree = new CodemodePresentation(secretCallStore, new Map(), layout).tree(secretCallStore.get("s14")!, t1, 100, false, dir, "ctrl+o").join("\n");
     assert.ok(!unskinnedTree.includes("DEMO-OUT"));
+
+    // Single nested bash with wrapped capture-save error must not clip its trailing path at 8 lines.
+    const captureStore = new CodemodeStore();
+    const longPath = "/tmp/very-long-nested-capture-directory-name/nested-subpath/pi-bash-capture-save-failure.log";
+    captureStore.event({ type: "tool_execution_start", toolName: "codemode", toolCallId: "cap", args: { code: "await tools.bash({command:'cat capture.txt'})" } });
+    captureStore.event({ type: "tool_execution_start", toolName: "bash", toolCallId: "cap/1", parentToolCallId: "cap", args: { command: "cat capture.txt" } });
+    captureStore.event({
+      type: "tool_execution_end",
+      toolName: "bash",
+      toolCallId: "cap/1",
+      parentToolCallId: "cap",
+      isError: false,
+      result: {
+        content: [{
+          type: "text",
+          text: `tail-1\ntail-2\ntail-3\ntail-4\ntail-5\nCAPTURE-END\n\n[Showing lines 2-7 of 7. Full output could not be saved: ENOTDIR: not a directory, open '${longPath}']`,
+        }],
+        details: {
+          truncation: { truncated: true, outputLines: 6, totalLines: 7, truncatedBy: "bytes" },
+          fullOutputError: `ENOTDIR: not a directory, open '${longPath}'`,
+        },
+      },
+    });
+    captureStore.event({
+      type: "tool_execution_end",
+      toolName: "codemode",
+      toolCallId: "cap",
+      isError: false,
+      result: { content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\ndone" }] },
+    });
+    const capTree = new CodemodePresentation(captureStore, new Map(), layout, skin, extras)
+      .tree(captureStore.get("cap")!, t1, 90, true, dir, "ctrl+o")
+      .join("\n");
+    assert.ok(capTree.includes("CAPTURE-END"));
+    assert.ok(stripTerminalSequences(capTree).replace(/\s+/gu, "").includes(longPath));
 
     // S6: Narrow 80-col /inspect Calls tab reaches the final detail line when scrolled to the bottom
     const detailLines = Array.from({ length: 12 }, (_, idx) => (idx === 11 ? "FINAL-DETAIL-LINE" : `detail-${idx}`));
