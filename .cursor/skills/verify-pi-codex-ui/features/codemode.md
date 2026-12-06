@@ -19,6 +19,8 @@ codemode 工具；默认 Ctrl+O 展开；/inspect；Tab/Shift+Tab；方向键/�
 
 ## Driving it with Pi PTY and host fixtures
 
+MCP 资源、嵌套搜索工具、双主题样式及导出另跑 [MCP and Codemode 旅程](remote-tools.md)。现有 Codemode 旅程继续覆盖原生文件工具的副作用、历史重建、改键及压缩。
+
 运行前确认以下条件。
 
 - 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。

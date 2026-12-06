@@ -1,3 +1,5 @@
 # Feature map
 
 [Terminal journey](terminal.md) 覆盖独立安装、欢迎卡、输入区、Working、消息、工具、会话生命周期、重载改键与 Pi 1.8.0 宿主边界。每项断言在普通和全屏 TUI 运行。
+
+[MCP, discovery and Codemode](../../verify-pi-codex-ui/features/remote-tools.md) 覆盖直接 MCP、资源与工具发现、Claude Code Mode 调用树、圆角 `/inspect` 及 HTML 导出，证据分普通、全屏及无色入口保存。

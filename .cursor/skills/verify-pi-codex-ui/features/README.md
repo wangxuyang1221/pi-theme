@@ -18,5 +18,6 @@
 - [Working and lifecycle](working.md)：包含 `ui-working` 与 `ui-receive-rate` 的暖机量、流式速率、工具启动复位、取消、重试、会话替换和退出。
 - [Thinking and terminal activity](thinking.md)：包含 `ui-thinking-stream`, `ui-thinking-collapse`, `ui-thinking-resume`, `ui-title`, `ui-title-stop`.
 - [Read, Bash, Edit and Write display](tools.md)：包含 `ui-tool-rendering`, `ui-read-group`, `ui-read-image-warning`, `ui-bash-preview`, `ui-expand`, `ui-write-added`, `ui-write-edited`, `ui-diff`, `ui-error`, `ui-interrupted`。
+- [MCP, discovery and export](remote-tools.md) 覆盖两套主题的直接 MCP、资源与工具发现、嵌套调用、`/inspect` 样式与 HTML 导出。
 - [Codemode tree and inspector](codemode.md)：包含 `ui-codemode-order`, `ui-codemode-failure`, `ui-inspect-tabs`, `ui-inspect-scroll`, `ui-codemode-cache`, `ui-codemode-resume`.
 - [Execution settings and fail-closed configuration](execution.md)：包含 `ui-shell-prefix`, `ui-shell-path`, `ui-image-resize`, `ui-project-trust`, `ui-settings-error`, `ui-settings-reload`, `ui-headless`, `ui-pi-host`.

@@ -58,7 +58,7 @@
     {
       "wait": {
         "screenIncludes": [
-          "▸ Codemode · Script completed",
+          "• Codemode · Script completed",
           "CLI-CODEMODE-DONE"
         ]
       }
@@ -72,7 +72,7 @@
     {
       "wait": {
         "screenIncludes": [
-          "▾ Codemode · Script completed",
+          "• Codemode · Script completed",
           "CLI-BASH"
         ]
       }
