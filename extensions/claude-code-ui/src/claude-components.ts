@@ -13,6 +13,14 @@ import {
 } from "../../../shared/ui/layout.js";
 import { tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import { elapsedLabel } from "../../../shared/ui/working-session.js";
+import {
+  getSpeedBadgeVariants,
+  isNoColorEnv,
+  paintThemedSpeedBadge,
+  selectFittingSpeedVariant,
+  type ActiveServiceTier,
+  type SpeedIconStyle,
+} from "../../../shared/ui/service-tier.js";
 import { CLAUDE_RGB, fgRgb, renderShimmerText } from "./claude-palette.js";
 
 const SIDE_INSET = 1;
@@ -296,6 +304,7 @@ export interface ClaudeFooterInput {
   rate?: string;
   bashMode: boolean;
   status?: string;
+  speed?: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle };
   keybindings?: Pick<KeybindingsManager, "getKeys">;
   theme: Theme;
 }
@@ -304,7 +313,7 @@ export function renderClaudeFooter(input: ClaudeFooterInput): string[] {
   const safeWidth = normalizeWidth(input.width);
   if (safeWidth === 0) return [];
 
-  const { theme, modelId, thinking, branch, contextPercent, rate, bashMode } = input;
+  const { theme, modelId, thinking, branch, contextPercent, rate, bashMode, speed } = input;
   const thinkingKey = bindingText(input.keybindings, "app.thinking.cycle");
   const interruptKey = bindingText(input.keybindings, "app.interrupt", { shortEscape: true });
   const status = input.status ? stripTerminalSequences(input.status).replace(/\s+/gu, " ").trim() : undefined;
@@ -312,37 +321,74 @@ export function renderClaudeFooter(input: ClaudeFooterInput): string[] {
   const inner = Math.max(1, safeWidth - SIDE_INSET * 2);
   const pad = " ".repeat(SIDE_INSET);
   const compact = inner < 84;
-  const sep = theme.fg("dim", " · ");
+  const noColor = isNoColorEnv();
+  const sep = noColor ? " · " : theme.fg("dim", " · ");
 
   let left: string;
   if (bashMode) {
-    left = ` ${fgRgb(CLAUDE_RGB.bashPink, "! for bash mode", theme, "bashMode")}${compact || !interruptKey ? "" : theme.fg("dim", ` · ${interruptKey} to cancel`)}`;
+    const cancelSuffix = compact || !interruptKey ? "" : ` · ${interruptKey} to cancel`;
+    left = noColor
+      ? ` ! for bash mode${cancelSuffix}`
+      : ` ${fgRgb(CLAUDE_RGB.bashPink, "! for bash mode", theme, "bashMode")}${cancelSuffix ? theme.fg("dim", cancelSuffix) : ""}`;
   } else if (thinking === "off") {
-    left = ` ${theme.fg("dim", thinkingKey ? `? for shortcuts · ${thinkingKey} thinking off` : "? for shortcuts · thinking off")}`;
+    const offText = thinkingKey ? `? for shortcuts · ${thinkingKey} thinking off` : "? for shortcuts · thinking off";
+    left = noColor ? ` ${offText}` : ` ${theme.fg("dim", offText)}`;
   } else {
     const modeText = compact || !thinkingKey
       ? `⏵⏵ thinking: ${thinking}`
       : `⏵⏵ thinking: ${thinking} (${thinkingKey} to cycle)`;
-    left = ` ${fgRgb(CLAUDE_RGB.modePurple, modeText, theme, "accent")}`;
+    left = noColor ? ` ${modeText}` : ` ${fgRgb(CLAUDE_RGB.modePurple, modeText, theme, "accent")}`;
   }
 
-  const rightParts: string[] = [theme.fg("muted", modelId)];
-  if (branch) {
-    rightParts.push(fgRgb(CLAUDE_RGB.gitPink, ` ${branch}`, theme, "accent"));
+  const buildRight = (speedText?: string): string => {
+    const rightParts: string[] = [noColor ? modelId : theme.fg("muted", modelId)];
+    if (speedText) rightParts.push(speedText);
+    if (branch) {
+      rightParts.push(noColor ? ` ${branch}` : fgRgb(CLAUDE_RGB.gitPink, ` ${branch}`, theme, "accent"));
+    }
+    if (contextPercent !== null && contextPercent !== undefined && Number.isFinite(contextPercent)) {
+      const leftPct = Math.round(100 - Math.max(0, Math.min(100, contextPercent)));
+      const ctxLabel = compact ? `${leftPct}%` : `Context left: ${leftPct}%`;
+      const tone: "dim" | "warning" | "error" = leftPct <= 10 ? "error" : leftPct <= 25 ? "warning" : "dim";
+      rightParts.push(noColor ? ctxLabel : theme.fg(tone, ctxLabel));
+    }
+    if (rate) {
+      rightParts.push(noColor ? rate : theme.fg(rate === "-- t/s" ? "dim" : "muted", rate));
+    }
+    return `${rightParts.join(sep)} `;
+  };
+
+  let right = buildRight();
+  let passiveSpeed: string | undefined;
+  if (speed) {
+    const badge = getSpeedBadgeVariants(speed.tier, speed.iconStyle)!;
+    const leftW = visibleWidth(left);
+    let placed = false;
+    for (const variant of ["wide", "compact", "narrow"] as const) {
+      const painted = paintThemedSpeedBadge(speed.tier, variant, theme, speed.iconStyle);
+      const candidateRight = buildRight(painted);
+      if (leftW + 2 + visibleWidth(candidateRight) <= inner) {
+        right = candidateRight;
+        placed = true;
+        break;
+      }
+    }
+    if (!placed) {
+      const overflowMax = Math.max(0, safeWidth - SIDE_INSET - 1);
+      const variant = selectFittingSpeedVariant(badge, overflowMax) ?? selectFittingSpeedVariant(badge, safeWidth);
+      if (variant) {
+        passiveSpeed = paintThemedSpeedBadge(speed.tier, variant, theme, speed.iconStyle);
+      }
+    }
   }
-  if (contextPercent !== null && contextPercent !== undefined && Number.isFinite(contextPercent)) {
-    const leftPct = Math.round(100 - Math.max(0, Math.min(100, contextPercent)));
-    const ctxLabel = compact ? `${leftPct}%` : `Context left: ${leftPct}%`;
-    const tone: "dim" | "warning" | "error" = leftPct <= 10 ? "error" : leftPct <= 25 ? "warning" : "dim";
-    rightParts.push(theme.fg(tone, ctxLabel));
-  }
-  if (rate) {
-    rightParts.push(theme.fg(rate === "-- t/s" ? "dim" : "muted", rate));
-  }
-  const right = `${rightParts.join(sep)} `;
 
   const lines = [fitToWidth(`${pad}${splitRow(left, right, inner, 2)}`, safeWidth)];
-  if (status) lines.push(fitToWidth(theme.fg("muted", `${pad} ${status}`), safeWidth));
+  if (passiveSpeed) {
+    const speedW = visibleWidth(passiveSpeed);
+    const lead = safeWidth >= speedW + SIDE_INSET + 1 ? `${pad} ` : "";
+    lines.push(`${lead}${passiveSpeed}`);
+  }
+  if (status) lines.push(fitToWidth(noColor ? `${pad} ${status}` : theme.fg("muted", `${pad} ${status}`), safeWidth));
   return lines;
 }
 

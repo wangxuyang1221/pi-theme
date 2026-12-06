@@ -1,0 +1,99 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import { Socket, Server } from "node:net";
+import { zstdDecompressSync } from "node:zlib";
+
+const root = process.env.AUDIT_ROOT;
+const fixture = JSON.parse(readFileSync(`${root}/transport.json`, "utf8"));
+const credentials = JSON.parse(readFileSync(`${root}/agent/auth.json`, "utf8"))["openai-codex"];
+const origin = "https://chatgpt.com";
+let responseNumber = 0;
+
+function record(type, details = {}) {
+  appendFileSync(`${root}/events.jsonl`, `${JSON.stringify({ type, ...details })}\n`);
+}
+
+function unexpected(details) {
+  record("blocked", details);
+  throw new Error("Unexpected network operation in the offline fixture");
+}
+
+// Block socket fallback as well as fetch. There is no local server or listening port.
+Socket.prototype.connect = () => unexpected({ operation: "connect" });
+Server.prototype.listen = () => unexpected({ operation: "listen" });
+
+function catalog() {
+  const sol = fixture.plan === "pro-100" ? ["fast"] : ["fast", "ultrafast"];
+  return Response.json({
+    models: [
+      { slug: "gpt-6.2-sol", service_tiers: sol.map(id => ({ id })) },
+      { slug: "gpt-6.2-astra", service_tiers: [{ id: "fast" }] },
+      { slug: "gpt-plain", service_tiers: [] },
+    ],
+  });
+}
+
+function completion(serviceTier) {
+  const id = `resp_fixture_${++responseNumber}`;
+  const item = { id: `msg_fixture_${responseNumber}`, type: "message", role: "assistant", phase: "final_answer" };
+  const reply = "Mock response complete.";
+  const events = [
+    { type: "response.created", response: { id, status: "in_progress" } },
+    { type: "response.output_item.added", output_index: 0, item },
+    { type: "response.output_text.delta", output_index: 0, delta: reply },
+    { type: "response.output_item.done", output_index: 0, item: {
+      ...item, content: [{ type: "output_text", text: reply }],
+    } },
+    { type: "response.completed", response: {
+      id, status: "completed", service_tier: serviceTier, end_turn: true,
+      usage: { input_tokens: 12, output_tokens: 4, total_tokens: 16 },
+    } },
+  ];
+  return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), {
+    headers: { "content-type": "text/event-stream" },
+  });
+}
+
+async function fixtureFetch(input, init) {
+  const request = new Request(input, init);
+  const url = new URL(request.url);
+  const { method, headers, redirect } = request;
+  record("fetch", { method, origin: url.origin, pathname: url.pathname });
+  if (fixture.plan === "offline" || process.env.PI_OFFLINE === "1") {
+    return unexpected({ operation: "fetch" });
+  }
+  if (url.origin === "https://pi.dev" && method === "GET" && url.pathname.startsWith("/api/models/providers/")) {
+    return Response.json([]);
+  }
+  if (url.origin !== origin) return unexpected({ operation: "fetch" });
+  if (headers.get("authorization") !== `Bearer ${credentials.access}` ||
+      headers.get("chatgpt-account-id") !== credentials.accountId) {
+    return unexpected({ operation: "fixture auth mismatch" });
+  }
+  if (method === "GET" && url.pathname === "/backend-api/codex/models" &&
+      url.search === "?client_version=0.172.0" && (redirect === "manual" || redirect === "error")) {
+    // Leave time for a cold-start footer paint before a restart catalog resolves.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return catalog();
+  }
+  if (method === "POST" && url.pathname === "/backend-api/codex/responses") {
+    const encoding = headers.get("content-encoding");
+    const bytes = Buffer.from(await request.arrayBuffer());
+    const body = JSON.parse((encoding === "zstd" ? zstdDecompressSync(bytes) : bytes).toString("utf8"));
+    const tier = body.service_tier ?? null;
+    const rejection = fixture.rejectUltrafast && tier === "ultrafast";
+    record("response", { model: body.model, tier, encoding, status: rejection ? 400 : 200 });
+    if (rejection) {
+      return Response.json({ error: {
+        message: "Fixture service tier rejected before generation.", type: "invalid_request_error",
+        param: "service_tier", code: "unsupported_value",
+      } }, { status: 400 });
+    }
+    return completion(tier ?? "default");
+  }
+  return unexpected({ operation: "fixture route mismatch" });
+}
+
+// Pi installs Undici globals during CLI setup. Keep this child-only interceptor in place.
+Object.defineProperty(globalThis, "fetch", { get: () => fixtureFetch, set: () => {}, configurable: true });
+
+record("transport_ready", { plan: fixture.plan });
