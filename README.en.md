@@ -28,8 +28,9 @@ pnpm run build
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
 | Inline Skills | — (theme-less, works standalone or with either UI) | `pi install "$PWD/extensions/inline-skills"` |
+| Fast Mode | — (theme-less, works with Stock Pi or either UI) | `pi install "$PWD/extensions/fast-mode"` |
 
-Restart Pi to use the selected interface. Pi keeps a reference to the installed directory. After pulling changes, rebuild the selected plugin with `pnpm run build:codex-ui`, `pnpm run build:claude-code-ui`, or `pnpm run build:inline-skills` and restart Pi.
+Restart Pi to use the selected interface. Pi keeps a reference to the installed directory. After pulling changes, rebuild the selected plugin with `pnpm run build:codex-ui`, `pnpm run build:claude-code-ui`, `pnpm run build:inline-skills`, or `pnpm run build:fast-mode` and restart Pi.
 
 To switch plugins, use `pi list` to find the installed source, remove it with `pi remove <source>`, then install the other plugin and restart Pi. The theme picker changes colors within the loaded interface.
 
@@ -41,6 +42,7 @@ To switch plugins, use `pi list` to find the installed source, remove it with `p
 | Expand tool output | `Ctrl+O` by default, following Pi's `app.tools.expand` binding |
 | Copy the latest completed reply's body | Submit `/copy` in the editor |
 | Activate one or more skills anywhere in a prompt (with `inline-skills`) | Type `$<skill-name>` (also supports fullwidth `＄` and IME `￥` completion); configure with `/inline-skills style fg\|chip\|none` and `/inline-skills bar on\|off` |
+| Switch Fast / Ultrafast service tiers on ChatGPT subscription models (with `fast-mode`) | Run `/fast` to pick from tiers available to the active account and model, or use `/fast off\|fast\|ultra\|status` and `--service-tier default\|priority\|ultrafast` |
 
 ### Claude Code UI
 

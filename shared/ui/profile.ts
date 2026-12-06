@@ -21,6 +21,14 @@ import {
   type InlineSkillsProbePayload,
   type InlineSkillsSkin,
 } from "./skill-mentions.js";
+import {
+  DEFAULT_SPEED_ICON_STYLE,
+  SERVICE_TIER_ANNOUNCE,
+  SERVICE_TIER_PROBE,
+  normalizeIconStyle,
+  type ServiceTierProbePayload,
+  type SpeedHandleV1,
+} from "./service-tier.js";
 import type { HeaderOptions, FooterOptions } from "./ui-options.js";
 import { registerTools, type ToolFactories, type ToolLayout, type ToolRenderServices } from "./native-tools.js";
 import type { WorkingView } from "./working-session.js";
@@ -114,6 +122,45 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   let inlineSkillsHandle: InlineSkillsHandle | undefined;
   let unsubscribeInlineSkillsStyle: (() => void) | undefined;
   let unregisterInlineSkillsSkin: (() => void) | undefined;
+  let speedHandle: SpeedHandleV1 | undefined;
+  let unsubscribeSpeed: (() => void) | undefined;
+
+  const clearSpeedBinding = (): void => {
+    unsubscribeSpeed?.();
+    unsubscribeSpeed = undefined;
+    speedHandle = undefined;
+  };
+
+  const isValidSpeedHandle = (candidate: unknown): candidate is SpeedHandleV1 => (
+    typeof candidate === "object"
+    && candidate !== null
+    && (candidate as SpeedHandleV1).protocol === 1
+    && typeof (candidate as SpeedHandleV1).getActive === "function"
+    && typeof (candidate as SpeedHandleV1).subscribe === "function"
+  );
+
+  const bindSpeedHandle = (candidate: unknown): void => {
+    if (!isValidSpeedHandle(candidate) || candidate === speedHandle) return;
+    clearSpeedBinding();
+    speedHandle = candidate;
+    unsubscribeSpeed = candidate.subscribe(() => {
+      activeFooter?.invalidate();
+      activeTui?.requestRender();
+    });
+    activeFooter?.invalidate();
+    activeTui?.requestRender();
+  };
+
+  pi.events?.on(SERVICE_TIER_ANNOUNCE, (payload) => {
+    bindSpeedHandle(payload);
+  });
+
+  const probeSpeedHandle = (): void => {
+    if (!pi.events) return;
+    const payload: ServiceTierProbePayload = { protocol: 1 };
+    pi.events.emit(SERVICE_TIER_PROBE, payload);
+    bindSpeedHandle(payload.handle);
+  };
 
   const clearInlineSkillsBinding = (): void => {
     unsubscribeInlineSkillsStyle?.();
@@ -220,6 +267,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     currentKeybindings = undefined;
     clearPendingThemeRestore();
     clearInlineSkillsBinding();
+    clearSpeedBinding();
     activeHeader = undefined;
     activeEditor = undefined;
     activeFooter = undefined;
@@ -325,6 +373,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     const working = installWorking(ctx, () => bindingText(getSessionKeybindings(), "app.interrupt", { shortEscape: true }));
     ctx.ui.setFooter((tui, _theme, footerData) => {
       activeTui = tui;
+      probeSpeedHandle();
       currentBranch = footerData.getGitBranch();
       activeHeader?.invalidate();
       const footer = new profile.Footer({
@@ -335,6 +384,12 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         getContextUsage: createContextUsageReader(ctx),
         getBranch: () => footerData.getGitBranch(),
         getExtensionStatuses: () => footerData.getExtensionStatuses(),
+        getSpeed: () => {
+          const tier = speedHandle?.getActive();
+          if (!tier) return undefined;
+          const style = normalizeIconStyle(speedHandle?.getIconStyle?.() ?? DEFAULT_SPEED_ICON_STYLE);
+          return { tier, iconStyle: style };
+        },
         getRate: () => working?.activity.label(),
         isBashMode: () => activeEditor?.isBashDraft() ?? false,
         getKeybindings: getSessionKeybindings,

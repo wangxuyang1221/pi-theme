@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""Exercise Fast Mode through the real Pi PTY and an offline Codex transport."""
+
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+import traceback
+
+BASE = Path(__file__).resolve().parent
+REPO = BASE.parents[3]
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(REPO / 'test-support/terminal'))
+from live_event_records import read_records
+from pty_journey import PtyJourney
+
+EVIDENCE = REPO / '.tmp/verify-pi-fast-mode'
+THEMES = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}
+CASES = {
+    'offline': ('fast-mode',),
+    'stock': ('fast-mode',),
+    'nocolor': ('fast-mode',),
+    'duplicate': ('fast-mode', 'fast-mode'),
+    'codex-theme-first': ('codex-ui', 'fast-mode'),
+    'codex-fast-first': ('fast-mode', 'codex-ui'),
+    'claude-theme-first': ('claude-code-ui', 'fast-mode'),
+    'claude-fast-first': ('fast-mode', 'claude-code-ui'),
+    'sticky': ('fast-mode',),
+    'fallback': ('fast-mode',),
+}
+SOL, ASTRA, PLAIN = 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-plain'
+BOLT = '\U000f140b'
+DOWN, ESC, ENTER = b'\x1b[B', b'\x1b', b'\r'
+REPLY = 'Mock response complete.'
+REJECTION = 'Fixture service tier rejected before generation.'
+UNAVAILABLE = 'Fast mode is unavailable for this model.'
+DUPLICATE = 'Duplicate fast-mode extension detected; second instance staying idle.'
+SGR = re.compile(rb'\x1b\[[0-9;:]*m')
+PI_LINE_RESET = b'\x1b[0m\x1b]8;;\x07'
+ALERT = re.compile(r'\b(?:Warning|Error):|UnhandledPromiseRejection|Failed to load|project is not trusted|\[Extension (?:warning|error)\]', re.I)
+
+
+def write_json(path, value):
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + '\n')
+
+
+def doctor():
+    cmd = ['node', '--input-type=module', '-e',
+           'import {inspectPiHost} from "./scripts/pi-host.mjs"; console.log(JSON.stringify(inspectPiHost()))']
+    host = json.loads(subprocess.run(cmd, cwd=REPO, check=True, capture_output=True, text=True, timeout=10).stdout)
+    if set(host['versions'].values()) != {'1.8.0'}:
+        raise RuntimeError('Fast Mode acceptance needs the Pi 1.8.0 host and adapters')
+    plugins = {}
+    for name in ('fast-mode', *THEMES):
+        path = REPO / 'extensions' / name
+        manifest = json.loads((path / 'package.json').read_text())
+        resources = manifest['pi']
+        expected_themes = [f'./themes/{THEMES[name]}.json'] if name in THEMES else []
+        if resources.get('extensions') != ['./dist/index.js'] or resources.get('themes', []) != expected_themes:
+            raise ValueError(f'Unexpected Pi resources for {name}: {resources}')
+        for entry in resources['extensions'] + expected_themes:
+            if not (path / entry).is_file():
+                raise FileNotFoundError(f'{name}: {entry} is missing; run pnpm run build')
+        plugins[name] = {
+            'resources': resources, 'dependencies': manifest.get('dependencies', {}),
+            'sha256': hashlib.sha256((path / 'dist/index.js').read_bytes()).hexdigest(),
+        }
+    return {'host': host, 'plugins': plugins}
+
+
+def fixture_auth(plan):
+    def encode(value):
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip('=')
+
+    account = 'offline-fixture-account'
+    access = '.'.join((encode({'alg': 'HS256'}), encode({
+        'sub': 'offline-fixture-user', 'https://api.openai.com/auth': {
+            'chatgpt_account_id': account, 'chatgpt_plan_type': plan,
+        },
+    }), secrets.token_urlsafe(32)))
+    return {'openai-codex': {
+        'type': 'oauth', 'access': access, 'refresh': secrets.token_urlsafe(32),
+        'expires': int(time.time() * 1000) + 86_400_000, 'accountId': account,
+    }}
+
+
+class Journey(PtyJourney):
+    def __init__(self, case, mode, health):
+        def preflight(evidence, label):
+            path = evidence / f'doctor-{label}.json'
+            write_json(path, health)
+            return path.name
+
+        super().__init__(REPO, mode, f'fast-mode-{case}', preflight)
+        old_root = self.root
+        EVIDENCE.mkdir(parents=True, exist_ok=True)
+        self.evidence.rename(EVIDENCE / self.evidence.name)
+        self.evidence = EVIDENCE / self.evidence.name
+        self.root = self.evidence / old_root.name
+        self.env = {key: value.replace(str(old_root), str(self.root)) for key, value in self.env.items()}
+        self.case = case
+        self.agent = self.root / 'agent'
+        self.config = self.agent / 'fast-mode.json'
+        self.host = ['node', '--import', str(BASE / 'transport.mjs'), health['host']['cli']]
+        self.theme = next((THEMES[name] for name in CASES[case] if name in THEMES), 'dark')
+
+    def prepare(self):
+        self.save_settings({
+            'quietStartup': True, 'defaultProjectTrust': 'always', 'transport': 'sse',
+            'cacheWarming': 'off', 'compaction': {'enabled': False}, 'retry': {'enabled': False},
+            'theme': self.theme,
+        })
+        write_json(self.agent / 'models.json', {'providers': {'openai-codex': {
+            'models': [{'id': model, 'reasoning': True} for model in (SOL, ASTRA, PLAIN)],
+        }}})
+        self.configure_transport('offline' if self.case == 'offline' else 'pro-200', self.case == 'fallback')
+        subprocess.run(['git', 'init', '--initial-branch', 'fixture', str(self.root / 'workspace')],
+                       env={**self.env, 'GIT_CONFIG_NOSYSTEM': '1'}, check=True, capture_output=True, timeout=5)
+        # Packed plugins resolve their Pi peers from the pinned checkout, as an installed Pi would.
+        (self.root / 'node_modules').symlink_to(REPO / 'node_modules', target_is_directory=True)
+
+    def configure_transport(self, plan, reject=False):
+        write_json(self.root / 'transport.json', {'plan': plan, 'rejectUltrafast': reject})
+        write_json(self.agent / 'auth.json', fixture_auth(plan))
+        (self.agent / 'auth.json').chmod(0o600)
+        if plan == 'offline':
+            self.env['PI_OFFLINE'] = '1'
+        else:
+            self.env.pop('PI_OFFLINE', None)
+
+    def install_packages(self):
+        expected = []
+        for index, name in enumerate(CASES[self.case], 1):
+            tarball = self.root / f'{name}.tgz'
+            if not tarball.exists():
+                self.run_install_step(
+                    ['pnpm', 'pack', '--json', '--out', str(tarball)], REPO / 'extensions' / name, f'pack-{name}',
+                )
+            destination = self.root / f'installed-{index}'
+            with tarfile.open(tarball) as archive:
+                archive.extractall(destination, filter='data')
+            package = destination / 'package'
+            self.run_install_step([*self.host, 'install', str(package)], self.root / 'workspace', f'install-{index}-{name}')
+            expected.append(package)
+        recorded = json.loads((self.agent / 'settings.json').read_text())['packages']
+        self.check([(self.agent / entry).resolve() for entry in recorded] == expected,
+                   f'Pi records the package paths in load order: {CASES[self.case]}')
+
+    def run_install_step(self, cmd, cwd, label):
+        result = subprocess.run(cmd, cwd=cwd, env={**self.env, 'PI_OFFLINE': '1',
+                                'pnpm_config_offline': 'true', 'pnpm_config_ignore_scripts': 'true',
+                                'pnpm_config_verify_deps_before_run': 'false'},
+                                capture_output=True, timeout=30)
+        (self.evidence / f'{label}.stdout').write_bytes(result.stdout)
+        (self.evidence / f'{label}.stderr').write_bytes(result.stderr)
+        self.install_records.append({'command': cmd, 'exitCode': result.returncode})
+        self.check(result.returncode == 0, f'{label} exits normally')
+
+    def start(self, extra=None):
+        self.model = SOL
+        self.cli = [*self.host, '--no-context-files', '--no-prompt-templates', '--use-theme', self.theme,
+                    '--session-dir', str(self.root / 'sessions'), '--provider', 'openai-codex', '--model', SOL,
+                    '--thinking', 'low']
+        before = len(self.records())
+        self.ready_from = len(self.records())
+        super().start(extra)
+
+    def wait(self, predicate, label, seconds=30):
+        # The shared driver defaults to an extension's readiness event. This journey
+        # observes the real model footer and the transport preload instead.
+        if label == 'ready':
+            return super().wait(lambda: SOL in self.view() and any(
+                event['type'] == 'transport_ready' for event in self.records()[self.ready_from:]), label, 10)
+        return super().wait(predicate, label, seconds)
+
+    def observe(self, condition, description):
+        self.assertions.append({'assertion': description, 'passed': bool(condition)})
+        print(f'{"PASS" if condition else "FAIL"} [{self.case}/{self.mode}] {description}', flush=True)
+
+    def seen(self, word, label):
+        self.wait(lambda: word in self.view(), label, seconds=7)
+        self.settle(.15)
+        self.snap(label)
+
+    def choose_command(self, command):
+        self.keys(command.encode(), f'Type {command}')
+        self.settle(.12)
+        self.keys(ENTER, f'Submit {command} with one Enter')
+
+    def keys_and_settle(self, data, label):
+        self.keys(data, label)
+        self.settle(.12)
+
+    def width(self, width):
+        self.resize(width)
+        self.snap(f'width-{width}')
+
+    def rows(self):
+        return [row.rstrip() for row in self.screen.display]
+
+    def badge_rows(self):
+        footer_at, _ = self.footer()
+        rows = self.rows()
+        return [(index, row) for index, row in enumerate(rows) if BOLT in row
+                and (self.theme in THEMES.values() or index >= footer_at >= 0)]
+
+    def observe_badge(self, count, label, text=None):
+        badge = self.badge_rows()
+        self.snap(label)
+        self.observe(len(badge) == bool(count) and sum(row.count(BOLT) for _, row in badge) == count
+                     and (count != 2 or BOLT * 2 in badge[0][1])
+                     and (text is None or text in badge[0][1]), f'{label}: {count} bolt(s) at one footer location')
+
+    def footer(self):
+        markers = ('⏵⏵ thinking', '! for bash mode') if self.theme == THEMES['claude-code-ui'] else (self.model,)
+        return next(((i, row) for i, row in reversed(list(enumerate(self.rows())))
+                     if any(marker in row for marker in markers)), (-1, ''))
+
+    def footer_bolt_colors(self):
+        row, _ = self.footer()
+        return [cell.fg for cell in self.screen.buffer[row].values() if cell.data == BOLT] if row >= 0 else []
+
+    def persisted(self):
+        return json.loads(self.config.read_text()) if self.config.exists() else {}
+
+    def set_tier(self, argument, expected):
+        self.choose_command(f'/fast {argument}')
+        self.wait(lambda: self.persisted().get('desired') == expected, f'persist-{argument}', seconds=4)
+        self.settle(.15)
+
+    def picker(self, labels, label):
+        self.command('/fast')
+        self.wait(lambda: any(row.strip() == 'Speed' for row in self.rows()), f'{label}-open', seconds=5)
+        self.settle(.15)
+        self.snap(label)
+        rows = self.rows()
+        header = next(i for i, row in enumerate(rows) if row.strip() == 'Speed')
+        hint = next(i for i in range(header + 1, len(rows)) if '↑↓ navigate' in rows[i])
+        actual = [row.strip().lstrip('→❯›> ') for row in rows[header + 1:hint] if row.strip()]
+        self.observe(actual == labels, f'{label}: picker rows are {actual!r}; expected {labels!r}')
+
+    def switch_model(self, model):
+        self.command(f'/model openai-codex/{model}')
+        self.model = model
+        self.wait(lambda: self.footer()[0] >= 0, f'model-{model}', seconds=5)
+        self.settle(.15)
+
+    def requests(self):
+        return [event for event in self.records() if event['type'] == 'response']
+
+    def assistant_messages(self):
+        return [record['message'] for path in (self.root / 'sessions').rglob('*.jsonl')
+                for record in read_records(path)
+                if record.get('type') == 'message' and record.get('message', {}).get('role') == 'assistant']
+
+    def submit(self, prompt, label):
+        self.command(prompt)
+        self.seen(REPLY, label)
+        self.wait(lambda: any(message.get('stopReason') == 'stop' for message in self.assistant_messages()),
+                  f'{label}-saved', seconds=5)
+
+    def finish(self, passed):
+        # Keep only the synthetic test outputs useful for debugging, without archiving OAuth material.
+        if self.fd is not None:
+            self.snap('last-frame')
+        try:
+            return super().finish(passed)
+        finally:
+            (self.evidence / 'agent/auth.json').unlink(missing_ok=True)
+
+
+def menu_labels(active, *, ultra=True):
+    labels = [('default', 'Standard'), ('priority', f'{BOLT} Fast')]
+    if ultra:
+        labels.append(('ultrafast', f'{BOLT * 2} Ultrafast'))
+    return [label + ('  ✓' if tier == active else '') for tier, label in labels]
+
+
+def offline(j):
+    j.start()
+    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')), 'Cold offline startup has no warning or error')
+    j.observe_badge(0, 'offline-standard')
+    j.command('/fast')
+    j.seen(UNAVAILABLE, 'offline-unavailable')
+    j.stop()
+    j.observe(not any(e['type'] in ('fetch', 'blocked') for e in j.records()), 'PI_OFFLINE=1 makes zero network attempts')
+
+
+def stock(j):
+    j.start()
+    j.picker(menu_labels('default'), 'stock-standard-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'stock-ultrafast', f'{BOLT * 2} ultrafast')
+    j.set_tier('fast', 'priority')
+    j.observe_badge(1, 'stock-fast', f'{BOLT} fast')
+    before_status = len(j.raw)
+    j.choose_command('/fast status')
+    j.seen(f'{BOLT} Fast', 'stock-status')
+    j.observe(f'{BOLT} Fast'.encode() in SGR.sub(b'', j.raw[before_status:]), 'A single Enter prints the active Fast status')
+    j.set_tier('off', 'default')
+    j.observe_badge(0, 'stock-off')
+    j.switch_model(PLAIN)
+    j.command('/fast')
+    j.seen(UNAVAILABLE, 'plain-model')
+    j.observe(not any(row.strip() == 'Speed' for row in j.rows()), 'Standard-only model shows an availability notice instead of a picker')
+    j.switch_model(SOL)
+    j.set_tier('ultra', 'ultrafast')
+    j.observe(j.persisted() == {'version': 1, 'desired': 'ultrafast'} and stat.S_IMODE(j.config.stat().st_mode) == 0o600,
+              'The persisted preference contains only desired and version with file mode 0600')
+    saved = j.config.read_bytes()
+    j.stop()
+    j.start(['--service-tier', 'priority'])
+    j.seen(f'{BOLT} fast', 'cli-priority')
+    j.observe_badge(1, 'cli-priority-footer')
+    j.picker(menu_labels('priority'), 'cli-priority-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.stop()
+    j.observe(j.config.read_bytes() == saved, 'The CLI priority override leaves fast-mode.json byte-for-byte intact')
+
+
+def nocolor(j):
+    j.env['NO_COLOR'] = '1'
+    j.start()
+    before = len(j.raw)
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'nocolor-ultrafast')
+    bolt_at = j.badge_rows()[-1][0]
+    bolt_cells = [cell for cell in j.screen.buffer[bolt_at].values() if cell.data == BOLT]
+    badge = (BOLT * 2 + ' ultrafast').encode()
+    badge_frames = [part for part in re.split(rb'\r|\n|\x1b\[[0-9;]*[Hf]', j.raw[before:])
+                    if badge in SGR.sub(b'', part)]
+    j.observe(len(bolt_cells) == 2 and all(c.fg == 'default' for c in bolt_cells), 'Both speed glyphs use the terminal default foreground under NO_COLOR=1')
+    # Pi terminates every line with a reset and hyperlink close, including plain lines.
+    j.observe(bool(badge_frames) and all(not SGR.search(part.replace(PI_LINE_RESET, b'', 1)) for part in badge_frames),
+              'The stock NO_COLOR badge adds zero SGR modifiers to the host line')
+    j.stop()
+
+
+def duplicate(j):
+    j.start()
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'duplicate-single-footer')
+    j.submit('Verify duplicate installs deliver one reply.', 'duplicate-reply')
+    j.observe([(r['tier'], r['status']) for r in j.requests()] == [('ultrafast', 200)], 'One owner sends one accelerated foreground request')
+    j.observe(sum(e['type'] == 'fetch' and e['method'] == 'GET' for e in j.records()) == 1, 'One owner fetches the catalog once')
+    # Fullscreen Pi replays the transcript when leaving the alternate screen.
+    raw = SGR.sub(b'', j.raw)
+    j.observe(raw.count(DUPLICATE.encode()) == 1 and j.view().count(DUPLICATE) == 1,
+              'Two installed Fast Mode copies show one duplicate warning in the live TUI')
+    j.stop()
+
+
+def sticky(j):
+    j.start()
+    j.picker(menu_labels('default'), 'sticky-initial-picker')
+    j.keys_and_settle(DOWN, 'Move from Standard to Fast')
+    j.keys_and_settle(DOWN, 'Move from Fast to Ultrafast')
+    j.keys_and_settle(ENTER, 'Select Ultrafast')
+    j.seen(f'{BOLT * 2} ultrafast', 'sticky-picked-ultrafast')
+    j.switch_model(ASTRA)
+    j.seen(f'{BOLT} fast', 'sticky-astra-fast')
+    j.observe_badge(1, 'sticky-astra-footer')
+    j.picker(menu_labels('priority', ultra=False), 'sticky-astra-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.submit('Verify the Fast-only model uses priority.', 'sticky-astra-reply')
+    j.observe([(r['model'], r['tier']) for r in j.requests()] == [(ASTRA, 'priority')], 'Fast-only Astra sends exactly one priority request')
+    j.switch_model(SOL)
+    j.seen(f'{BOLT * 2} ultrafast', 'sticky-sol-restored')
+    j.stop()
+    saved = j.config.read_bytes()
+    j.configure_transport('pro-100')
+    j.start()
+    j.seen(f'{BOLT} fast', 'restart-pro-100-fast')
+    j.observe(BOLT * 2 not in SGR.sub(b'', j.raw).decode('utf-8', 'replace'), 'Downgraded startup never paints stale Ultrafast, including during catalog load')
+    j.picker(menu_labels('priority', ultra=False), 'restart-pro-100-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.stop()
+    j.observe(j.config.read_bytes() == saved and j.persisted().get('desired') == 'ultrafast', 'Account downgrade preserves the user intent on disk')
+
+
+def fallback(j):
+    j.start()
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'fallback-before')
+    offset = len(j.raw)
+    j.submit('Verify an unsupported service tier is retried silently.', 'fallback-reply')
+    j.seen(f'{BOLT} fast', 'fallback-fast-footer')
+    requests = [(e['model'], e['tier'], e['encoding'], e['status']) for e in j.requests()]
+    j.observe(requests == [(SOL, 'ultrafast', 'zstd', 400), (SOL, 'priority', 'zstd', 200)],
+              f'Native SSE attempts once at each speed: {requests!r}')
+    messages = j.assistant_messages()
+    j.observe(len(messages) == 1 and messages[0].get('stopReason') == 'stop'
+              and [part.get('text') for part in messages[0]['content']] == [REPLY], 'The session stores one successful assistant reply')
+    text = SGR.sub(b'', j.raw[offset:]).decode('utf-8', 'replace')
+    j.observe(j.view().count(REPLY) == 1 and REJECTION not in text and not ALERT.search(text),
+              'The PTY shows one reply and never paints the rejected attempt as an error')
+    j.observe_badge(1, 'fallback-final-footer')
+    j.picker(menu_labels('priority', ultra=False), 'fallback-limited-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.stop()
+
+
+def switch_to_light_theme(j):
+    before = j.footer_bolt_colors()
+    event_offset = len(j.records())
+    j.command('/settings')
+    j.seen('Type to search', 'settings-open')
+    j.keys_and_settle(b'Theme', 'Filter settings to Theme')
+    j.keys(ENTER, 'Open the Theme submenu')
+    j.seen('Select a theme', 'theme-menu')
+    for _ in range(5):
+        if any(re.fullmatch(r'\s*→\s+light\s*', row) for row in j.rows()):
+            break
+        j.keys_and_settle(DOWN, 'Move to the next theme')
+    j.check(any(re.fullmatch(r'\s*→\s+light\s*', row) for row in j.rows()), 'The light theme is highlighted')
+    j.keys(ENTER, 'Apply the light theme')
+    j.wait(lambda: json.loads((j.agent / 'settings.json').read_text()).get('theme') == 'light', 'theme-setting-saved', seconds=5)
+    j.wait(lambda: any(re.fullmatch(r'\s*→\s+Theme\s+light\s*', row) for row in j.rows()),
+           'settings-theme-light', seconds=5)
+    j.keys(ESC, 'Close Settings')
+    j.wait(lambda: 'Type to search' not in j.view(), 'settings-closed', seconds=5)
+    j.seen(f'{BOLT * 2} ultrafast', 'theme-swapped-footer')
+    after = j.footer_bolt_colors()
+    j.observe(len(before) == len(after) == 2 and all(old != new for old, new in zip(before, after)),
+              f'Changing theme recolors both bolts, {before!r} → {after!r}')
+    j.observe_badge(2, 'theme-swapped-single-footer', f'{BOLT * 2} ultrafast')
+    model_posts = [event for event in j.records()[event_offset:]
+                   if event['type'] == 'fetch' and event['method'] == 'POST']
+    j.observe(not model_posts, f'Switching themes through Settings sends no model request: {model_posts!r}')
+
+
+def theme(j):
+    j.start()
+    claude = j.theme == THEMES['claude-code-ui']
+    j.observe_badge(0, 'theme-standard')
+    j.set_tier('fast', 'priority')
+    j.observe_badge(1, 'theme-priority', f'{BOLT} fast')
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'theme-ultrafast', f'{BOLT * 2} ultrafast')
+    row = j.footer()[1]
+    j.observe(re.search(rf'{re.escape(SOL)}.*{BOLT * 2}', row) is not None, 'Wide footer places the badge after the model on the same row')
+    if claude:
+        j.observe('thinking: low' in row, 'Claude keeps the thinking hint on the left')
+        j.keys_and_settle(b'!', 'Enter Bash mode without running a command')
+        j.observe('! for bash mode' in j.footer()[1], 'Claude preserves the Bash hint while the badge is active')
+        j.observe_badge(2, 'claude-bash-badge')
+        j.keys_and_settle(b'\x7f', 'Leave Bash mode')
+    overflow = []
+    for width in (48, 36):
+        j.width(width)
+        j.observe_badge(2, f'theme-ultrafast-{width}')
+        badge_rows = j.badge_rows()
+        active_model = j.footer()
+        j.set_tier('off', 'default')
+        j.observe_badge(0, f'theme-standard-{width}')
+        standard_model = j.footer()
+        if claude and badge_rows and active_model[0] >= 0 and badge_rows[0][0] > active_model[0]:
+            overflow.append(width)
+            j.observe(active_model[1] == standard_model[1] and badge_rows[0][0] == active_model[0] + 1,
+                      f'Claude uses passive row 2 at {width} cols and leaves row 1 intact')
+        j.observe(j.status is None and standard_model[0] >= 0 and active_model[0] >= 0,
+                  f'Pi renders a complete footer frame at {width} cols without a TUI width crash')
+        j.set_tier('ultra', 'ultrafast')
+    if claude:
+        j.observe(bool(overflow), 'Claude moves the badge to passive row 2 when the first row is tight')
+    j.width(140)
+    if not claude:
+        switch_to_light_theme(j)
+    j.stop()
+
+
+JOURNEYS = {'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
+            'sticky': sticky, 'fallback': fallback}
+
+
+def run(case, mode, health):
+    journey = Journey(case, mode, health)
+    passed = False
+    try:
+        journey.prepare()
+        journey.install_packages()
+        JOURNEYS.get(case, theme)(journey)
+        passed = True
+    except (Exception, KeyboardInterrupt) as exc:
+        (journey.evidence / 'failure.txt').write_text(traceback.format_exc())
+        print(f'FAIL [{case}/{mode}] {exc}', flush=True)
+        if isinstance(exc, KeyboardInterrupt):
+            raise
+    finally:
+        blocked = [event for event in journey.records() if event['type'] == 'blocked']
+        journey.observe(not blocked, f'No unexpected network access: {blocked}')
+        passed = journey.finish(passed and all(a['passed'] for a in journey.assertions))
+    return {'case': case, 'mode': mode, 'passed': passed, 'evidence': str(journey.evidence),
+            'assertions': len(journey.assertions), 'failed': [a['assertion'] for a in journey.assertions if not a['passed']]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--doctor', action='store_true', help='Inspect the pinned host and built plugins')
+    parser.add_argument('--mode', choices=('regular', 'fullscreen', 'both'), default='both')
+    parser.add_argument('--case', choices=CASES, action='append', help='Run one case; repeat to select more')
+    args = parser.parse_args()
+    health = doctor()
+    if args.doctor:
+        print(json.dumps(health, indent=2))
+        return 0
+    modes = ('regular', 'fullscreen') if args.mode == 'both' else (args.mode,)
+    results = [run(case, mode, health) for mode in modes for case in (args.case or CASES)]
+    summary = EVIDENCE / f'summary-{time.time_ns()}.json'
+    write_json(summary, results)
+    passed = sum(result['passed'] for result in results)
+    print(f'{passed}/{len(results)} passed. Evidence: {summary}', flush=True)
+    return 0 if passed == len(results) else 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,5 +1,9 @@
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { sanitizeStatus } from "../../../shared/ui/footer-status.js";
+import {
+  isNoColorEnv,
+  speedBadgePaintSignature,
+} from "../../../shared/ui/service-tier.js";
 import type { Component } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
@@ -7,10 +11,22 @@ import { normalizeWidth } from "../../../shared/ui/layout.js";
 import { renderClaudeFooter } from "./claude-components.js";
 
 /** Every theme color `renderClaudeFooter` paints, including `fgRgb` fallbacks. */
-const FOOTER_THEME_TOKENS = ["dim", "muted", "warning", "error", "accent", "bashMode"] as const;
+const FOOTER_THEME_TOKENS = ["dim", "muted", "warning", "error", "accent", "bashMode", "text"] as const;
 
 function footerThemeKey(theme: Theme): string {
-  return [theme.getColorMode(), ...FOOTER_THEME_TOKENS.map(token => theme.fg(token, "x"))].join("\0");
+  const noColor = isNoColorEnv() ? "1" : "0";
+  const parts = [
+    theme.getColorMode(),
+    theme.appearance ?? "dark",
+    noColor,
+    speedBadgePaintSignature(theme),
+  ];
+  if (noColor === "0") {
+    for (const token of FOOTER_THEME_TOKENS) {
+      parts.push(theme.fg(token, "x"));
+    }
+  }
+  return parts.join("\0");
 }
 
 type FooterInputs = readonly [
@@ -22,6 +38,7 @@ type FooterInputs = readonly [
   rate: string | undefined,
   bashMode: boolean,
   rawStatus: string,
+  speedKey: string,
   thinkingKey: string,
   interruptKey: string,
   theme: Theme,
@@ -44,6 +61,8 @@ export class ClaudeFooter implements Component {
     if (safeWidth === 0) return [];
     const theme = this.options.getTheme();
     const keybindings = this.options.getKeybindings?.();
+    const speed = this.options.getSpeed?.();
+    const speedKey = speed ? `${speed.tier}:${speed.iconStyle}` : "";
     const inputs: FooterInputs = [
       safeWidth,
       this.options.getModelId() ?? "No model",
@@ -53,6 +72,7 @@ export class ClaudeFooter implements Component {
       this.options.getRate?.(),
       this.options.isBashMode?.() ?? false,
       this.options.getExtensionStatuses().get("status") ?? "",
+      speedKey,
       // Resolve hint text by value: hosts may rebind keys in place on the same manager.
       bindingText(keybindings, "app.thinking.cycle"),
       bindingText(keybindings, "app.interrupt", { shortEscape: true }),
@@ -74,6 +94,7 @@ export class ClaudeFooter implements Component {
       rate,
       bashMode,
       status: sanitizeStatus(rawStatus),
+      speed,
       keybindings,
       theme,
     });

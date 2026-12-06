@@ -1,4 +1,5 @@
 import type { ContextUsage, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import type { ActiveServiceTier, SpeedIconStyle } from "./service-tier.js";
 
 export interface HeaderOptions {
   version: string;
@@ -21,6 +22,7 @@ export interface FooterOptions {
   getContextUsage: () => Pick<ContextUsage, "percent"> | undefined;
   getBranch: () => string | null;
   getExtensionStatuses: () => ReadonlyMap<string, string>;
+  getSpeed?: () => { tier: ActiveServiceTier; iconStyle: SpeedIconStyle } | undefined;
   isBashMode?: () => boolean;
   getKeybindings?: () => Pick<KeybindingsManager, "getKeys"> | undefined;
   getTheme: () => Theme;

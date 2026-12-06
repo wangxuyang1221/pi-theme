@@ -10,5 +10,9 @@
   {
     "name": "inline-skills",
     "theme": null
+  },
+  {
+    "name": "fast-mode",
+    "theme": null
   }
 ]

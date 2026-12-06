@@ -28,8 +28,9 @@ pnpm run build
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
 | Inline Skills | —（无主题，可与任意界面组合） | `pi install "$PWD/extensions/inline-skills"` |
+| Fast Mode | —（无主题，可与任意界面或原版 Pi 组合） | `pi install "$PWD/extensions/fast-mode"` |
 
-重启 Pi 即可进入选定的界面。Pi 的安装记录指向本地目录，更新源码后运行对应的 `pnpm run build:codex-ui`、`pnpm run build:claude-code-ui` 或 `pnpm run build:inline-skills`，再重启 Pi。
+重启 Pi 即可进入选定的界面。Pi 的安装记录指向本地目录，更新源码后运行对应的 `pnpm run build:codex-ui`、`pnpm run build:claude-code-ui`、`pnpm run build:inline-skills` 或 `pnpm run build:fast-mode`，再重启 Pi。
 
 切换插件时，用 `pi list` 查出当前安装来源，执行 `pi remove <source>`，再安装另一个插件并重启 Pi。会话内的主题选择器只调整当前界面的配色。
 
@@ -41,6 +42,7 @@ pnpm run build
 | 展开工具输出 | 默认 `Ctrl+O`，遵循 Pi 的 `app.tools.expand` 绑定 |
 | 复制最近一条已完成回复的正文 | 在输入框提交 `/copy` |
 | 在输入框任意位置激活并组合多个 Skill（需安装 `inline-skills`） | 输入 `$<skill-name>`（中文标点模式下也支持 `＄`/`￥` 触发补全），可用 `/inline-skills style fg\|chip\|none` 与 `/inline-skills bar on\|off` 调整显示 |
+| 切换 ChatGPT 订阅模型的 Fast / Ultrafast 推理档位（需安装 `fast-mode`） | 输入 `/fast` 打开当前账号与模型支持的档位菜单，或使用 `/fast off\|fast\|ultra\|status` 及启动参数 `--service-tier default\|priority\|ultrafast` |
 
 ### Claude Code UI
 
