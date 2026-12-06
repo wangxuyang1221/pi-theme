@@ -15,7 +15,7 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui
 
 ### Codemode evidence
 
-审查 `collapsed`、`expanded` 两帧中的 `▸ Codemode · Script completed` 和 `▾ Codemode · Script completed`。按 F3 后可见 Bash 子调用的 `CLI-BASH` 输出。屏幕条件会等宿主完成当前同步帧。检查 `/inspect` 三页中选中的调用、脚本源码、返回给模型的输出，再读回归档中的 `input.txt` 与 `output.txt`。
+审查 `collapsed`、`expanded` 两帧中的 `• Codemode · Script completed`。标题在两帧中保持一致，按 F3 后可见 Bash 子调用的 `CLI-BASH` 输出。屏幕条件会等宿主完成当前同步帧。检查 `/inspect` 三页中选中的调用、脚本源码、返回给模型的输出，再读回归档中的 `input.txt` 与 `output.txt`。
 
 ## Launch configuration
 

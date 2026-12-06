@@ -1,11 +1,11 @@
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { isSecretKey } from "./sanitize.js";
 
 export type RecordValue = Record<string, unknown>;
 export const record = (value: unknown): RecordValue | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
 export const clean = (value: unknown, limit = 4096): string => stripTerminalSequences(String(value ?? "").slice(0, limit))
   .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "").replace(/\t/gu, "  ");
 export const inline = (value: unknown, limit = 512): string => clean(value, limit).replace(/\s+/gu, " ").trim();
-const SECRET = /api[-_]?key|access[-_]?token|authorization|password|passwd|secret|cookie/i;
 /** Clipped prefixes shorter than their source by at least this many code units are copied out. */
 const DETACH_MIN_DROPPED = 1024;
 /**
@@ -42,7 +42,7 @@ export function snapshot(value: unknown, maxChars: number, redact = false): { va
       if (!Object.prototype.hasOwnProperty.call(input, key)) continue;
       if (left <= key.length || nodes > 2048) { complete = false; break; }
       left -= key.length;
-      output[key] = redact && SECRET.test(key) ? "[redacted]" : visit((input as RecordValue)[key], depth + 1);
+      output[key] = redact && isSecretKey(key) ? "[redacted]" : visit((input as RecordValue)[key], depth + 1);
     }
     return output;
   };
@@ -65,14 +65,31 @@ export class ResultCache {
   set(id: string, input: unknown): void {
     this.delete(id);
     const obj = record(input);
-    const copy = snapshot({ content: obj?.content, details: obj?.details }, Math.floor(this.perResult / 2));
+    const rawBlocks = Array.isArray(obj?.content) ? obj.content : [];
+    // Replace binary image payloads with compact metadata placeholders BEFORE
+    // snapshotting into the text budget so base64 data never starves trailing text.
+    let hadBinaryMedia = false;
+    const sanitizedBlocks: unknown[] = [];
+    for (const block of rawBlocks.slice(0, 256)) {
+      const item = record(block);
+      if (item?.type === "image") {
+        hadBinaryMedia = true;
+        sanitizedBlocks.push({
+          type: "text",
+          text: `[Image: ${inline(item.mimeType)}; binary preview unavailable]`,
+        });
+      } else if (item?.type === "text" && typeof item.text === "string") {
+        sanitizedBlocks.push({ type: "text", text: item.text });
+      }
+    }
+    const copy = snapshot({ content: sanitizedBlocks, details: obj?.details }, Math.floor(this.perResult / 2));
     const value = record(copy.value);
     const content: CapturedResult["content"] = [];
     for (const block of Array.isArray(value?.content) ? value.content : []) {
       const item = record(block);
       if (item?.type === "text" && typeof item.text === "string") content.push({ type: "text", text: item.text });
-      else if (item?.type === "image") { content.push({ type: "text", text: `[Image: ${inline(item.mimeType)}; binary preview unavailable]` }); copy.complete = false; }
     }
+    if (hadBinaryMedia) copy.complete = false;
     const entry = { result: { content, details: copy.complete ? value?.details : undefined }, complete: copy.complete, bytes: copy.chars * 2 + 256, revision: ++this.revision };
     if (entry.bytes > this.budget) return;
     while (this.bytes + entry.bytes > this.budget && this.entries.size) this.delete(this.entries.keys().next().value!);

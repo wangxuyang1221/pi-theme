@@ -107,9 +107,9 @@ try:
         os.write(fd, b'\x1b[18~' * 4)
         wait(lambda: 'inspector-line-0"' in view(), 'F7 scrolls detail back')
         os.write(fd, b'\x1b[17~')
-        wait(lambda: '> read 配置.ts' in view(), 'F6 selects the second call')
+        wait(lambda: '› read 配置.ts' in view(), 'F6 selects the second call')
         os.write(fd, b'\x1b[15~')
-        wait(lambda: '> read package.json' in view(), 'F5 restores first call')
+        wait(lambda: '› read package.json' in view(), 'F5 restores first call')
     os.write(fd, next_tab)
     wait(lambda: '[Script]' in view(), 'script tab')
     settle()
@@ -155,7 +155,7 @@ try:
         inspect()
         assert 'f2: view' in view() and 'f5/shift+tab: call' in view(), view()
         def selected_call_row():
-            return next((i for i, row in enumerate(screen.display) if '│ > read package.json' in row), None)
+            return next((i for i, row in enumerate(screen.display) if '│ › read package.json' in row), None)
 
         first_row = selected_call_row()
         assert first_row is not None, view()

@@ -204,16 +204,16 @@ def output_padding_case():
           'All five real output padding tools succeed')
     check('PAD-READ-BODY' not in view(), 'Read body starts collapsed')
 
-    def check_titles(pad, label, disclosure):
+    def check_titles(pad, label):
         snap(label)
         titles = ('› Padding user message', '• Padding reply body', '• Explored', '• Ran printf',
-                  '• Edited pad-edit.txt', '• Added pad-write.txt', disclosure + ' Codemode · Script completed')
+                  '• Edited pad-edit.txt', '• Added pad-write.txt', '• Codemode · Script completed')
         for title in titles:
             _, column = locate(title, starts=True)
             check(column == pad, f'{label}: {title} starts at column {pad + 1}, got {column + 1}')
 
     def columns(pad, label):
-        check_titles(pad, label, '▾')
+        check_titles(pad, label)
         check_style('Padding reply body', 'default')
         row, column = locate('└ Read pad-read.txt', starts=True)
         check(all(journey.screen.buffer[row][x].fg == '63a8f8' for x in range(column + 2, column + 6)),
@@ -235,12 +235,12 @@ def output_padding_case():
         resize(2, 260); snap(label)
         check(journey.status is None, f'{label}: the CLI stays alive at two columns')
         lines = view().splitlines()
-        check(sum(line.startswith('•') for line in lines) >= 4, f'{label}: narrow tool headers start at column one')
+        check(sum(line.startswith('•') for line in lines) >= 5, f'{label}: narrow tool headers start at column one')
         check(lines.count('BX') == 1, f'{label}: narrow Bash output uses both columns')
-        check(any(line.startswith('▾') for line in lines), f'{label}: narrow Codemode starts at column one')
+        check('PP' in lines, f'{label}: narrow Codemode output uses both columns')
         resize(140)
 
-    check_titles(1, 'Output padding default 1, collapsed', '▸')
+    check_titles(1, 'Output padding default 1, collapsed')
     keys(b'\x0f', 'expand tools for output padding'); settle()
     padded = columns(1, 'Output padding default 1, expanded')
     toggle_output_pad(1, 0)

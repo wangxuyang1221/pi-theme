@@ -33,6 +33,8 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-cla
 
 两种模式都验证 Pi 1.8.0 的[宿主边界](../verify-pi-codex-ui/scripts/README.md#pi-host-boundary)。同一进程更改 `keybindings.json` 并运行 `/reload`，检查欢迎卡、宽底栏、折叠思考和工具提示，并用改绑后的按键驱动实际动作。
 
+再按[双主题 MCP and Codemode 旅程](../verify-pi-codex-ui/features/remote-tools.md#drive)运行 `claude-code-ui` 的普通、全屏及无色入口。该旅程验证原生 MCP、资源发现、圆角 `/inspect` 和 HTML 导出。与上面的终端旅程串行执行。
+
 ## Evidence and cleanup
 
 输出目录在 `.tmp/test-results/claude-code-ui-cli-<mode>-<id>/`。核对 `pack.stdout`、`pack.stderr`、`install.stdout`、`install.stderr`、`journey.json` 内的安装命令与断言、各次启动的 `terminal-*.ansi`、`events.json` 与归档文件。核对每个 Pi 进程的 `stopped`、`groupStopped` 和本次 `scratchRemoved`。报告普通及全屏各自结果，并列出未验证的前置条件。

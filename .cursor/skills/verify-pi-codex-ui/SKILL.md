@@ -40,6 +40,7 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run tool-sta
 - [Pi compatibility 旅程](scripts/README.md#pi-compatibility)验证 Pi 1.6 起支持的非视觉模型图片提示、diff 文字色、全屏滚动条配色与 `/copy` 回退规则，并核对真实 Bash 截断、保存失败提示和恢复后的文件。
 - Pi 1.8.0 的两个安装包共用[宿主边界旅程](scripts/README.md#pi-host-boundary)，核对配置目录、恢复协议、上下文估算与 Alt+Enter。Codex 使用两个模式的 `--pi-compat` 入口。
 - [Working 旅程](features/working.md)通过普通和全屏 CLI 驱动真实工具、取消、输入等待、重试及自动压缩，核对 `• Working` 行的亮度变化及 12 列页脚速率槽。
+- [MCP and Codemode 旅程](features/remote-tools.md)使用 Pi 1.8.0 的原生 MCP 和 QuickJS，在普通与全屏 TUI 检查直接调用、资源发现、分支上的 `/inspect` 与 HTML 导出。按该页命令串行执行两个主题。
 - [JSON recipe](RECIPES.md)提供 F3 展开、原生 codemode 工具、文件写入和 inspector 标签页的独立旅程。交互补验使用 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，退出输入 `/quit`。
 
 ## Evidence

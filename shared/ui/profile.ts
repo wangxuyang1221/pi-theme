@@ -8,6 +8,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { registerCodemodeUi } from "./codemode.js";
 import { bindingText } from "./keybinding-hints.js";
+import type { NestedExtraRenderer, ToolPresentationSkin } from "./mcp-tool-preview.js";
+import { registerRemoteToolRenderers } from "./mcp-tool-renderers.js";
+import { ToolRenderCache } from "./render-cache.js";
 import { registerTerminalTitleSpinner } from "./terminal-title.js";
 import { registerWorking } from "./working-session.js";
 import { createContextUsageReader } from "./context-usage.js";
@@ -41,6 +44,8 @@ interface Profile {
   Footer: new (options: FooterOptions) => Footer;
   working: WorkingView;
   tools: ToolLayout;
+  toolPresentation?: ToolPresentationSkin;
+  createNestedExtraRenderers?(getKeys: () => Pick<KeybindingsManager, "getKeys"> | undefined): ReadonlyMap<string, NestedExtraRenderer>;
   transformMarkdown: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[0];
   hiddenThinkingLabel?: (toggleKey: string) => string;
   registerToolRenderers?(pi: ExtensionAPI, getKeys: () => KeybindingsManager | undefined): void;
@@ -100,16 +105,35 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     return messages;
   };
 
+  const renderCache = new ToolRenderCache();
+  const clearRenderCache = (): void => { renderCache.clear(); };
+  pi.on("session_start", clearRenderCache);
+  pi.on("session_tree", clearRenderCache);
+  pi.on("session_compact", clearRenderCache);
+  pi.on("session_shutdown", clearRenderCache);
+
+  const getCurrentKeybindings = () => currentKeybindings;
   const nativeRenderers = registerTools(profile.tools, pi, options.toolFactories, {
     getExecutionOptions: options.getExecutionOptions,
-    getKeybindings: () => currentKeybindings,
+    getKeybindings: getCurrentKeybindings,
+    renderCache,
     readContextMessages,
   });
+
+  if (profile.toolPresentation) {
+    registerRemoteToolRenderers(pi, profile.toolPresentation, {
+      getKeybindings: getCurrentKeybindings,
+      renderCache,
+      readContextMessages,
+    });
+  }
 
   registerCodemodeUi(pi, {
     nativeRenderers,
     layout: profile.tools,
-    getKeybindings: () => currentKeybindings,
+    skin: profile.toolPresentation,
+    nestedExtraRenderers: profile.createNestedExtraRenderers?.(getCurrentKeybindings),
+    getKeybindings: getCurrentKeybindings,
     readContextMessages,
   });
 

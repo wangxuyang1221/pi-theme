@@ -51,7 +51,7 @@ pnpm run build
 - **欢迎卡片**：双栏陶土色圆角框与像素方块 Clawd 图标，展示当前模型、思考等级、快捷提示与工作目录/Git 分支；窗口窄于 78 列时自动收拢为单栏。
 - **输入框与 `!` Bash 模式**：透明背景双细线输入框与 `❯ ` 提示符；输入 `!` 时边框、提示符和底栏即时切换为粉红 Bash 态提示。
 - **工作状态与底栏**：输入框上方显示陶土色闪烁图标、流光动词与 `(esc to interrupt · 计时 · ↓ N tokens)`（中断提示默认 `esc`，跟随 Pi 的 `app.interrupt` 绑定）；底栏左侧展示与 Pi 真实 `app.thinking.cycle`（默认 `Shift+Tab`）联动的 `⏵⏵ thinking: <level>`（Bash 模式下提示遵循 `app.interrupt`），右侧展示模型、Git 分支、剩余上下文比例及实时接收速率。
-- **消息与工具流**：用户消息带 `❯ ` 前缀，助手正文首段带 `● `，思考块以 `∴ Thinking…` 淡灰斜体显示（折叠后遵循 Pi 的 `app.thinking.toggle` 绑定，默认显示 `∴ Thinking… (ctrl+t to expand)`）；工具按 `● Read(path)` / `● Read N files`、`● Bash(cmd)`、`● Update(path)`（附 `Added X lines, removed Y lines` 与红绿 Diff）、`● Write(path)`（附 `Wrote N lines to ...`）以及 `Search`/`Glob`/`List` 渲染，并使用 `  ⎿  ` 分支连接符。
+- **消息与工具流**：用户消息带 `❯ ` 前缀，助手正文首段带 `● `，思考块以 `∴ Thinking…` 淡灰斜体显示（折叠后遵循 Pi 的 `app.thinking.toggle` 绑定，默认显示 `∴ Thinking… (ctrl+t to expand)`）；工具按 `● Read(path)` / `● Read N files`、`● Bash(cmd)`、`● Update(path)`（附 `Added X lines, removed Y lines` 与红绿 Diff）、`● Write(path)`（附 `Wrote N lines to ...`）、`Search`/`Glob`/`List`，以及直连 MCP（`● server/tool(args) · 状态`）、MCP 资源工具、`ToolSearch` 与主题化的 `● Code Mode` 嵌套树和圆角 `/inspect` 弹窗渲染，统一使用 `  ⎿  ` 分支连接符。
 
 ### Codex UI
 
@@ -61,7 +61,8 @@ pnpm run build
 - 连续 Read 归并显示在 `• Exploring / Explored` 下，折叠时合并为紧凑的 `  └ Read a.ts, b.ts` 文件列表，展开后显示带行号的内容；`grep`/`find`/`ls` 同样按 `• Explored` + `Search`/`List` 渲染。Bash 按 `• Running / Ran / Exited (status N)` 配合语法高亮命令渲染，折叠时显示末尾三行暗色输出与 `… +N earlier lines`（无输出显示 `(no output)`），展开后展示完整换行命令（`  │ `）与全部已捕获输出，输出截断时在正文下方提示完整输出路径或保存失败原因；PowerShell 按 `• Running / Ran / Failed` 与尾三行折叠/完整展开输出渲染。
 - Edit 和 Write 显示 `• Edited / Added <path> (+A -R)` 标题与贴合符号列、满宽背景的自动换行 diff（折叠预览 3 个显示行），补丁失败显示粗体洋红 `✘ Failed to apply patch`。
 - 运行期间，输入框上方 0 列对齐显示呼吸闪烁圆点与逐字扫光 `• Working (0s • esc to interrupt)`，状态栏右侧保留 12 列估算接收速率槽位。统计口径见 [Working 与速率说明](docs/codex-working-rate.md)。
-- codemode 显示嵌套调用树。`/inspect` 可切换 Calls、Script 和 Output，分别检查子调用与父脚本输出。重启后只能恢复宿主保存的信息，缺失详情会明确标注。
+- 直接 MCP 工具（`mcp__<server>__<tool>`）按 `• Calling / Called / Failed / Interrupted / Timed out <server>/<tool>` 与 5 个视觉行折叠预览渲染（敏感参数脱敏，展开支持 JSON 格式化高亮）；MCP 资源工具（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`）与 `tool_search` 归入 `• Exploring / Explored` 结构化摘要。
+- codemode 遵循当前主题皮肤显示嵌套调用树（支持嵌套 `read`/`bash`/`edit`/`write`/`grep`/`find`/`ls`/`powershell`、MCP 与 `models.*` 费用展示，并支持 Pi HTML 导出）。`/inspect` 可切换 Calls、Script（JS 语法高亮）和 Output，分别检查子调用与父脚本输出。重启后只能恢复宿主保存的信息，缺失详情会明确标注。
 
 普通回复与用户消息均沿用原生 Markdown 顶层块排版（不添加外层列表缩进）。显示转换不修改会话原文或模型上下文。`/copy` 复制回复正文；终端选择复制保留显示出的原生排版与换行。
 
