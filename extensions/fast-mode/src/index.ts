@@ -1,5 +1,5 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import {
   DEFAULT_SPEED_ICON_STYLE,
@@ -14,10 +14,31 @@ import {
   type SpeedHandleV1,
   type SpeedIconStyle,
 } from "../../../shared/ui/service-tier.js";
-import { CatalogManager, type VerifiedSubscriptionRoute } from "./catalog.js";
+import {
+  CATALOG_STORE_MAX_PARTITIONS,
+  CatalogManager,
+  CatalogSnapshotStore,
+  type CatalogOutcome,
+  type VerifiedSubscriptionRoute,
+} from "./catalog.js";
 import { isActiveTier, parseCliServiceTier, parseCommandTier, resolvePolicy, tightenCap } from "./policy.js";
 import { RequestController } from "./request.js";
 import { loadFastModeSettings, saveFastModeDesired, type SettingsStoreOptions } from "./settings.js";
+
+const INTERACTIVE_SLOW_HINT_MS = 1_500;
+const SESSION_REPLACEMENT_REASONS: ReadonlySet<string> = new Set(["new", "resume", "fork"]);
+const UNAVAILABLE_MESSAGE = "Fast mode is unavailable for this model.";
+const CHECK_FAILED_MESSAGE = "Couldn't check Fast mode availability. Try again in a moment.";
+const CHECKING_MESSAGE = "Checking Fast mode availability…";
+
+type RouteRefreshResult =
+  | { readonly status: "stale" }
+  | { readonly status: "ineligible" }
+  | {
+      readonly status: "ready";
+      readonly route: VerifiedSubscriptionRoute;
+      readonly outcome: CatalogOutcome;
+    };
 
 export interface FastModeExtensionOptions {
   settings?: SettingsStoreOptions;
@@ -33,6 +54,13 @@ function capKey(partitionKey: string, modelId: string): string {
 }
 
 export function createFastModeExtension(options: FastModeExtensionOptions = {}) {
+  // Factory-scoped in-memory snapshot store: reused across /new, /resume, /fork in the same
+  // process/cwd, cleared on quit/reload, and isolated across independent test factory calls.
+  const catalogStore = new CatalogSnapshotStore({
+    now: options.now,
+    maxPartitions: CATALOG_STORE_MAX_PARTITIONS,
+  });
+
   return function fastModeExtension(pi: ExtensionAPI): void {
     // Synchronous owner election on the shared host event bus so duplicate installs stay idle.
     const probe: ServiceTierProbePayload = { protocol: 1 };
@@ -64,12 +92,13 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
 
     const sessionCaps = new Map<string, ServiceTier>();
     const listeners = new Set<() => void>();
+    const slowHintCleanups = new Set<() => void>();
 
     const effectiveDesired = (): ServiceTier => cliOverride ?? persistedDesired;
 
     const catalog: CatalogManager = new CatalogManager({
+      store: catalogStore,
       fetchImpl: options.fetchImpl,
-      now: options.now,
       isOffline: options.isOffline,
       onUpdate: () => recomputeAndPublish(),
       validateRouteForRefresh: async (staleRoute): Promise<VerifiedSubscriptionRoute | undefined> => {
@@ -80,7 +109,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
           || !model
           || model.provider !== staleRoute.provider
           || model.api !== staleRoute.api
-          || model.id !== staleRoute.modelId
           || !requestController.ensureInstalledForProvider(model.provider)
         ) {
           return undefined;
@@ -200,8 +228,8 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
     async function refreshRouteAndCatalog(
       ctx: ExtensionContext,
       model: Model<Api> | undefined,
-      opts?: { wait?: boolean; forceCatalog?: boolean },
-    ): Promise<VerifiedSubscriptionRoute | undefined> {
+      opts: { mode: "background" | "interactive"; forceCatalog?: boolean },
+    ): Promise<RouteRefreshResult> {
       const myEpoch = sessionEpoch;
       if (
         !model
@@ -213,63 +241,102 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
           catalog.setActivePartition(null);
           recomputeAndPublish();
         }
-        return undefined;
+        return myEpoch === sessionEpoch ? { status: "ineligible" } : { status: "stale" };
       }
 
       const route = await catalog.resolveRoute(model, ctx.modelRegistry);
-      if (myEpoch !== sessionEpoch) return undefined;
+      if (myEpoch !== sessionEpoch) return { status: "stale" };
 
       const selectedNow = activeCtx?.model;
-      if (!selectedNow || selectedNow.provider !== model.provider || selectedNow.api !== model.api || selectedNow.id !== model.id) {
-        return undefined;
+      if (!selectedNow || !isSameModel(selectedNow, model)) {
+        return { status: "stale" };
       }
 
       if (!route) {
         currentRoute = undefined;
         catalog.setActivePartition(null);
         recomputeAndPublish();
-        return undefined;
+        return { status: "ineligible" };
       }
 
-      const previousPartition = currentRoute?.partitionKey;
       currentRoute = route;
       catalog.setActivePartition(route.partitionKey);
-      if (previousPartition && previousPartition !== route.partitionKey) {
-        recomputeAndPublish();
-      }
+      // Paint immediately if the shared store already holds a usable snapshot for this partition.
+      recomputeAndPublish();
 
-      await catalog.ensureCatalog(route, {
-        force: opts?.forceCatalog,
-        wait: opts?.wait ?? false,
+      const lookup = await catalog.lookupCatalog(route, {
+        mode: opts.mode,
+        force: opts.forceCatalog,
       });
 
       // Re-verify session epoch, active model, provider ownership, and live account partition after awaiting network.
-      if (myEpoch !== sessionEpoch) return undefined;
+      if (myEpoch !== sessionEpoch) return { status: "stale" };
       const modelAfter = activeCtx?.model;
       if (
         !modelAfter
-        || modelAfter.provider !== route.provider
-        || modelAfter.api !== route.api
-        || modelAfter.id !== route.modelId
+        || !isSameModel(modelAfter, model)
         || currentRoute?.partitionKey !== route.partitionKey
         || !requestController.ensureInstalledForProvider(route.provider)
       ) {
-        return undefined;
+        return { status: "stale" };
       }
 
-      if (opts?.wait) {
+      if (opts.mode === "interactive") {
         const liveRoute = await catalog.resolveRoute(modelAfter, ctx.modelRegistry);
-        if (myEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, modelAfter)) return undefined;
+        if (myEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, modelAfter)) {
+          return { status: "stale" };
+        }
         if (!liveRoute || liveRoute.partitionKey !== route.partitionKey) {
           currentRoute = liveRoute;
           catalog.setActivePartition(liveRoute?.partitionKey ?? null);
           recomputeAndPublish();
-          return undefined;
+          return { status: "stale" };
         }
       }
 
       recomputeAndPublish();
-      return route;
+      return { status: "ready", route, outcome: lookup.outcome };
+    }
+
+    function notifyUnavailable(ctx: ExtensionContext, refresh: RouteRefreshResult): void {
+      if (!ctx.hasUI || refresh.status === "stale") return;
+      const transient = refresh.status === "ready"
+        && (refresh.outcome === "transient-failure" || refresh.outcome === "pending");
+      ctx.ui.notify(transient ? CHECK_FAILED_MESSAGE : UNAVAILABLE_MESSAGE, transient ? "warning" : "info");
+    }
+
+    async function withSlowHint<T>(
+      ctx: ExtensionContext,
+      startEpoch: number,
+      startModel: Model<Api> | undefined,
+      promise: Promise<T>,
+    ): Promise<T> {
+      if (!ctx.hasUI) return promise;
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        slowHintCleanups.delete(cleanup);
+      };
+      slowHintCleanups.add(cleanup);
+      timer = setTimeout(() => {
+        timer = undefined;
+        slowHintCleanups.delete(cleanup);
+        if (settled || startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel) || !ctx.hasUI) {
+          return;
+        }
+        ctx.ui.notify(CHECKING_MESSAGE, "info");
+      }, INTERACTIVE_SLOW_HINT_MS);
+      timer.unref?.();
+      try {
+        return await promise;
+      } finally {
+        cleanup();
+      }
     }
 
     function applyCliFlag(ctx: ExtensionContext): void {
@@ -314,12 +381,25 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       if (!ctx.hasUI) return;
       const startEpoch = sessionEpoch;
       const startModel = ctx.model;
-      const route = await refreshRouteAndCatalog(ctx, startModel, { wait: true });
-      if (startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) return;
+      const refresh = await withSlowHint(
+        ctx,
+        startEpoch,
+        startModel,
+        refreshRouteAndCatalog(ctx, startModel, { mode: "interactive" }),
+      );
+      if (refresh.status === "stale" || startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) {
+        return;
+      }
 
+      if (refresh.status !== "ready" || (refresh.outcome !== "confirmed" && refresh.outcome !== "grace")) {
+        notifyUnavailable(ctx, refresh);
+        return;
+      }
+
+      const { route } = refresh;
       const policy = getCurrentPolicy(route);
-      if (!route || policy.choices.length <= 1) {
-        ctx.ui.notify("Fast mode is unavailable for this model.", "info");
+      if (policy.choices.length <= 1) {
+        notifyUnavailable(ctx, refresh);
         return;
       }
 
@@ -332,13 +412,17 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       if (!picked || startEpoch !== sessionEpoch) return;
 
       // Re-verify target account, model, and confirmed choices after picker closes.
-      const recheckedRoute = await refreshRouteAndCatalog(ctx, activeCtx?.model, { wait: false });
-      if (!recheckedRoute || recheckedRoute.partitionKey !== route.partitionKey || recheckedRoute.modelId !== route.modelId) {
+      const rechecked = await refreshRouteAndCatalog(ctx, activeCtx?.model, { mode: "background" });
+      if (
+        rechecked.status !== "ready"
+        || rechecked.route.partitionKey !== route.partitionKey
+        || rechecked.route.modelId !== route.modelId
+      ) {
         return;
       }
       const hit = rows.find((row) => row.label === picked);
       if (!hit) return;
-      const recheckedPolicy = getCurrentPolicy(recheckedRoute);
+      const recheckedPolicy = getCurrentPolicy(rechecked.route);
       if (!recheckedPolicy.choices.includes(hit.tier)) {
         return;
       }
@@ -398,11 +482,22 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         const startModel = ctx.model;
         const arg = parts[0]!.toLowerCase();
         if (arg === "status") {
-          const route = await refreshRouteAndCatalog(ctx, startModel, { wait: true });
-          if (startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) return;
-          const policy = getCurrentPolicy(route);
-          if (!route || policy.choices.length <= 1) {
-            if (ctx.hasUI) ctx.ui.notify("Fast mode is unavailable for this model.", "info");
+          const refresh = await withSlowHint(
+            ctx,
+            startEpoch,
+            startModel,
+            refreshRouteAndCatalog(ctx, startModel, { mode: "interactive" }),
+          );
+          if (refresh.status === "stale" || startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) {
+            return;
+          }
+          if (refresh.status !== "ready" || (refresh.outcome !== "confirmed" && refresh.outcome !== "grace")) {
+            notifyUnavailable(ctx, refresh);
+            return;
+          }
+          const policy = getCurrentPolicy(refresh.route);
+          if (policy.choices.length <= 1) {
+            notifyUnavailable(ctx, refresh);
             return;
           }
           if (ctx.hasUI) {
@@ -422,15 +517,25 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
           return;
         }
 
-        const route = await refreshRouteAndCatalog(ctx, startModel, { wait: true });
-        if (startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) return;
-        if (!route || currentRoute?.partitionKey !== route.partitionKey) {
-          if (ctx.hasUI && !route) ctx.ui.notify("Fast mode is unavailable for this model.", "info");
+        const refresh = await withSlowHint(
+          ctx,
+          startEpoch,
+          startModel,
+          refreshRouteAndCatalog(ctx, startModel, { mode: "interactive" }),
+        );
+        if (refresh.status === "stale" || startEpoch !== sessionEpoch || !isSameModel(activeCtx?.model, startModel)) {
           return;
         }
-        const policy = getCurrentPolicy(route);
+        if (refresh.status !== "ready" || (refresh.outcome !== "confirmed" && refresh.outcome !== "grace")) {
+          notifyUnavailable(ctx, refresh);
+          return;
+        }
+        if (currentRoute?.partitionKey !== refresh.route.partitionKey) {
+          return;
+        }
+        const policy = getCurrentPolicy(refresh.route);
         if (!policy.choices.includes(target)) {
-          if (ctx.hasUI) ctx.ui.notify("Fast mode is unavailable for this model.", "info");
+          notifyUnavailable(ctx, refresh);
           return;
         }
         persistSelection(target, ctx);
@@ -459,7 +564,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
 
       pi.events.emit(SERVICE_TIER_ANNOUNCE, handle);
       recomputeAndPublish();
-      void refreshRouteAndCatalog(ctx, ctx.model, { wait: false });
+      void refreshRouteAndCatalog(ctx, ctx.model, { mode: "background" });
     });
 
     pi.on("model_select", (event, ctx) => {
@@ -469,7 +574,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       externalOverrideHidden = false;
       requestController.resetWarmingTracking();
       recomputeAndPublish();
-      void refreshRouteAndCatalog(ctx, event.model, { wait: false });
+      void refreshRouteAndCatalog(ctx, event.model, { mode: "background" });
     });
 
     pi.on("turn_start", (_event, ctx) => {
@@ -529,8 +634,12 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       return undefined;
     });
 
-    pi.on("session_shutdown", () => {
+    pi.on("session_shutdown", (event: SessionShutdownEvent | undefined) => {
       sessionEpoch += 1;
+      for (const cleanup of [...slowHintCleanups]) {
+        cleanup();
+      }
+      slowHintCleanups.clear();
       if (activeCtx?.mode === "tui") {
         activeCtx.ui.setStatus(SERVICE_TIER_STATUS_KEY, undefined);
       }
@@ -544,6 +653,9 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
 
       requestController.uninstallAll();
       catalog.dispose();
+      if (!SESSION_REPLACEMENT_REASONS.has(String(event?.reason))) {
+        catalogStore.clear();
+      }
       sessionCaps.clear();
       activeCtx = undefined;
     });

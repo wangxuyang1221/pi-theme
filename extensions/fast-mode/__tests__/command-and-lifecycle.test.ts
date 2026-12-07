@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import {
   SERVICE_TIER_PROBE,
   SERVICE_TIER_STATUS_KEY,
@@ -545,6 +545,243 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
         await fgHost.emitHook("session_shutdown");
       }
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("reuses in-memory catalog across /new, /resume, /fork with 0 GETs, clears on /reload and quit, and isolates factories", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fast-mode-replace-"));
+    const configPath = join(dir, "fast-mode.json");
+    writeFileSync(configPath, `${JSON.stringify({ version: 1, desired: "ultrafast" }, null, 2)}\n`, { mode: 0o600 });
+    try {
+      let fetchCalls = 0;
+      const factory = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          return new Response(
+            JSON.stringify({
+              models: [
+                { slug: "gpt-6.2-sol", service_tiers: ["default", "fast", "ultrafast"] },
+                { slug: "gpt-6.2-astra", service_tiers: ["default", "fast"] },
+              ],
+            }),
+            { status: 200 },
+          );
+        },
+      });
+
+      // Session 1 fetches catalog once and activates ultrafast.
+      const host1 = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      factory(host1.pi);
+      await host1.emitHook("session_start", { reason: "startup" });
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(fetchCalls, 1);
+      assert.ok(host1.statuses.get(SERVICE_TIER_STATUS_KEY)?.includes("ultrafast"));
+
+      // /new, /resume, and /fork reuse the shared store with 0 additional GETs and restore badge + picker immediately.
+      for (const reason of ["new", "resume", "fork"] as const) {
+        await host1.emitHook("session_shutdown", { reason });
+        const nextHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+        factory(nextHost.pi);
+        await nextHost.emitHook("session_start", { reason });
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(fetchCalls, 1, `expected 0 extra GETs across ${reason}`);
+        assert.ok(nextHost.statuses.get(SERVICE_TIER_STATUS_KEY)?.includes("ultrafast"));
+        await nextHost.commands.get("fast")!.handler("", nextHost.ctx);
+        assert.equal(nextHost.selectCalls.length, 1);
+        assert.equal(nextHost.selectCalls[0]!.items.length, 3);
+        assert.equal(nextHost.notifications.some((n) => /unavailable/i.test(n.text)), false);
+        await nextHost.emitHook("session_shutdown", { reason: "new" });
+      }
+
+      // /reload, quit, and unspecified shutdown clear the shared store and trigger a fresh GET.
+      for (const reason of ["reload", "quit", undefined] as const) {
+        const before: number = fetchCalls;
+        const warmHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+        factory(warmHost.pi);
+        await warmHost.emitHook("session_start", { reason: "startup" });
+        await new Promise((r) => setTimeout(r, 15));
+        const afterWarm: number = fetchCalls;
+        await warmHost.emitHook("session_shutdown", reason ? { reason } : {});
+
+        const coldHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+        factory(coldHost.pi);
+        await coldHost.emitHook("session_start", { reason: reason === "reload" ? "reload" : "startup" });
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(fetchCalls, afterWarm + 1, `expected fresh GET after shutdown reason=${String(reason)}`);
+        assert.ok(fetchCalls >= before + 1);
+        await coldHost.emitHook("session_shutdown", { reason: "quit" });
+      }
+
+      // Separate createFastModeExtension() instance is completely isolated (must fetch its own catalog).
+      const hostWarm = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      factory(hostWarm.pi);
+      await hostWarm.emitHook("session_start", { reason: "startup" });
+      await new Promise((r) => setTimeout(r, 15));
+      await hostWarm.emitHook("session_shutdown", { reason: "new" });
+
+      let separateFetches = 0;
+      const otherFactory = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: async () => {
+          separateFetches += 1;
+          return new Response(
+            JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "fast"] }] }),
+            { status: 200 },
+          );
+        },
+      });
+      const otherHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      otherFactory(otherHost.pi);
+      await otherHost.emitHook("session_start", { reason: "startup" });
+      await new Promise((r) => setTimeout(r, 15));
+      assert.equal(separateFetches, 1);
+      await otherHost.emitHook("session_shutdown", { reason: "quit" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("bypasses backoff on /fast commands, reports transient warning honestly, shows slow hint, and self-recovers on model switch", async () => {
+    vi.useFakeTimers();
+    const dir = mkdtempSync(join(tmpdir(), "fast-mode-transient-"));
+    const configPath = join(dir, "fast-mode.json");
+    writeFileSync(configPath, `${JSON.stringify({ version: 1, desired: "ultrafast" }, null, 2)}\n`, { mode: 0o600 });
+    try {
+      let currentNow = 100_000;
+      let fetchCalls = 0;
+      let responseMode: "503" | "200" | "slow-200" = "503";
+
+      const host = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      const ext = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        now: () => currentNow,
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: (_url, init) => {
+          fetchCalls += 1;
+          if (responseMode === "503") {
+            return Promise.resolve(new Response("upstream unavailable", { status: 503 }));
+          }
+          if (responseMode === "slow-200") {
+            return new Promise<Response>((resolve, reject) => {
+              const timer = setTimeout(
+                () =>
+                  resolve(
+                    new Response(
+                      JSON.stringify({
+                        models: [
+                          { slug: "gpt-6.2-sol", service_tiers: ["default", "fast", "ultrafast"] },
+                          { slug: "gpt-6.2-astra", service_tiers: ["default", "fast"] },
+                        ],
+                      }),
+                      { status: 200 },
+                    ),
+                  ),
+                3_000,
+              );
+              init?.signal?.addEventListener(
+                "abort",
+                () => {
+                  clearTimeout(timer);
+                  reject(init.signal?.reason ?? new Error("aborted"));
+                },
+                { once: true },
+              );
+            });
+          }
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                models: [
+                  { slug: "gpt-6.2-sol", service_tiers: ["default", "fast", "ultrafast"] },
+                  { slug: "gpt-6.2-astra", service_tiers: ["default", "fast"] },
+                ],
+              }),
+              { status: 200 },
+            ),
+          );
+        },
+      });
+      ext(host.pi);
+
+      // Cold startup fails with 503 -> enters 15s backoff.
+      await host.emitHook("session_start", { reason: "startup" });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchCalls, 1);
+
+      // Immediate /fast, /fast status, /fast ultra bypass backoff and report honest transient warning (not unavailable).
+      await host.commands.get("fast")!.handler("", host.ctx);
+      assert.equal(fetchCalls, 2);
+      assert.equal(host.notifications.at(-1)?.level, "warning");
+      assert.match(host.notifications.at(-1)!.text, /Couldn't check Fast mode availability/);
+      assert.equal(host.notifications.some((n) => /unavailable for this model/i.test(n.text)), false);
+
+      await host.commands.get("fast")!.handler("status", host.ctx);
+      assert.equal(fetchCalls, 3);
+      assert.equal(host.notifications.at(-1)?.level, "warning");
+
+      await host.commands.get("fast")!.handler("fast", host.ctx);
+      assert.equal(fetchCalls, 4);
+      assert.equal(host.notifications.at(-1)?.level, "warning");
+      // Persisted desired must remain unchanged ("ultrafast") when transient check fails.
+      assert.equal((JSON.parse(readFileSync(configPath, "utf8")) as { desired: string }).desired, "ultrafast");
+
+      // /fast off still saves immediately even during outage (0 extra GET).
+      await host.commands.get("fast")!.handler("off", host.ctx);
+      assert.equal(fetchCalls, 4);
+      assert.equal((JSON.parse(readFileSync(configPath, "utf8")) as { desired: string }).desired, "default");
+
+      // Slow interactive /fast (3s) emits Checking hint at 1.5s and opens picker at 3s.
+      responseMode = "slow-200";
+      const slowCmd = host.commands.get("fast")!.handler("", host.ctx);
+      currentNow += 1_500;
+      await vi.advanceTimersByTimeAsync(1_500);
+      assert.equal(host.notifications.some((n) => /Checking Fast mode availability/.test(n.text)), true);
+      currentNow += 1_500;
+      await vi.advanceTimersByTimeAsync(1_500);
+      await slowCmd;
+      assert.equal(host.selectCalls.length, 1);
+      assert.equal(host.selectCalls[0]!.items.length, 3);
+
+      // Shut down cleanly and verify zero timers remain.
+      await host.emitHook("session_shutdown", { reason: "quit" });
+      assert.equal(vi.getTimerCount(), 0);
+
+      // Cold 503 on gpt-6.2-sol followed by same-account switch to gpt-6.2-astra self-recovers after 15s backoff.
+      writeFileSync(configPath, `${JSON.stringify({ version: 1, desired: "ultrafast" }, null, 2)}\n`, { mode: 0o600 });
+      responseMode = "503";
+      fetchCalls = 0;
+      const host2 = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      ext(host2.pi);
+      await host2.emitHook("session_start", { reason: "startup" });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchCalls, 1);
+
+      const astra = makeModel("gpt-6.2-astra");
+      host2.setModel(astra);
+      await host2.emitHook("model_select", { model: astra });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchCalls, 1); // Still inside backoff.
+
+      responseMode = "200";
+      currentNow += 15_000;
+      await vi.advanceTimersByTimeAsync(15_000);
+      assert.equal(fetchCalls, 2);
+      assert.ok(host2.statuses.get(SERVICE_TIER_STATUS_KEY)?.includes("fast"));
+
+      // Verify resize listener and provider cleanup on shutdown.
+      const beforeShutdownListeners = process.stdout.listenerCount("resize");
+      await host2.emitHook("session_shutdown", { reason: "quit" });
+      assert.equal(process.stdout.listenerCount("resize"), Math.max(0, beforeShutdownListeners - 1));
+      assert.equal(vi.getTimerCount(), 0);
+    } finally {
+      vi.useRealTimers();
       rmSync(dir, { recursive: true, force: true });
     }
   });

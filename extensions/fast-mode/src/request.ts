@@ -633,10 +633,13 @@ export class RequestController {
         return;
       }
 
-      // During weak-network grace, use the confirmed snapshot immediately without blocking the turn.
-      // On cold start (no usable snapshot yet), await the bounded 2s single-flight fetch.
-      const shouldWait = !this.deps.catalog.hasUsableSnapshot(route.partitionKey);
-      const confirmedTiers = await this.deps.catalog.ensureCatalog(route, { wait: shouldWait });
+      // Use a fresh/grace snapshot immediately; on cold start wait at most FOREGROUND_COLD_WAIT_MS
+      // without aborting the shared catalog fetch so subsequent turns can still accelerate.
+      const lookup = await this.deps.catalog.lookupCatalog(route, {
+        mode: "foreground",
+        signal: options?.signal,
+      });
+      const confirmedTiers = lookup.tiers;
       if (this.isTurnCurrent(slot, turnId)) {
         try {
           this.deps.onRouteResolved?.(route);

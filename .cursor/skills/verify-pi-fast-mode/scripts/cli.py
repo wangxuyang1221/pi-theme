@@ -36,13 +36,22 @@ CASES = {
     'claude-fast-first': ('fast-mode', 'claude-code-ui'),
     'sticky': ('fast-mode',),
     'fallback': ('fast-mode',),
+    'catalog-lifecycle': ('fast-mode',),
+    'catalog-slow-picker': ('fast-mode',),
+    'catalog-slow-turn': ('fast-mode',),
+    'catalog-retry-success': ('fast-mode',),
+    'catalog-retry-failure': ('fast-mode',),
+    'catalog-auto-recovery': ('fast-mode',),
 }
 SOL, ASTRA, PLAIN = 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-plain'
 BOLT = '\U000f140b'
+ULTRA_BADGE = f'{BOLT * 2} ultrafast'
 DOWN, ESC, ENTER = b'\x1b[B', b'\x1b', b'\r'
 REPLY = 'Mock response complete.'
 REJECTION = 'Fixture service tier rejected before generation.'
 UNAVAILABLE = 'Fast mode is unavailable for this model.'
+CHECKING = 'Checking Fast mode availability…'
+CHECK_FAILED = "Couldn't check Fast mode availability. Try again in a moment."
 DUPLICATE = 'Duplicate fast-mode extension detected; second instance staying idle.'
 SGR = re.compile(rb'\x1b\[[0-9;:]*m')
 PI_LINE_RESET = b'\x1b[0m\x1b]8;;\x07'
@@ -128,8 +137,8 @@ class Journey(PtyJourney):
         # Packed plugins resolve their Pi peers from the pinned checkout, as an installed Pi would.
         (self.root / 'node_modules').symlink_to(REPO / 'node_modules', target_is_directory=True)
 
-    def configure_transport(self, plan, reject=False):
-        write_json(self.root / 'transport.json', {'plan': plan, 'rejectUltrafast': reject})
+    def configure_transport(self, plan, reject=False, *, catalog=()):
+        write_json(self.root / 'transport.json', {'plan': plan, 'rejectUltrafast': reject, 'catalog': catalog})
         write_json(self.agent / 'auth.json', fixture_auth(plan))
         (self.agent / 'auth.json').chmod(0o600)
         if plan == 'offline':
@@ -170,7 +179,6 @@ class Journey(PtyJourney):
         self.cli = [*self.host, '--no-context-files', '--no-prompt-templates', '--use-theme', self.theme,
                     '--session-dir', str(self.root / 'sessions'), '--provider', 'openai-codex', '--model', SOL,
                     '--thinking', 'low']
-        before = len(self.records())
         self.ready_from = len(self.records())
         super().start(extra)
 
@@ -190,6 +198,11 @@ class Journey(PtyJourney):
         self.wait(lambda: word in self.view(), label, seconds=7)
         self.settle(.15)
         self.snap(label)
+
+    def wait_frame(self, predicate, label, seconds=5):
+        # Pi's synchronized redraw can span multiple PTY reads.
+        self.wait(lambda: self.raw.rfind(b'\x1b[?2026h') <= self.raw.rfind(b'\x1b[?2026l') and predicate(),
+                  label, seconds)
 
     def choose_command(self, command):
         self.keys(command.encode(), f'Type {command}')
@@ -239,9 +252,10 @@ class Journey(PtyJourney):
 
     def picker(self, labels, label):
         self.command('/fast')
-        self.wait(lambda: any(row.strip() == 'Speed' for row in self.rows()), f'{label}-open', seconds=5)
-        self.settle(.15)
-        self.snap(label)
+        self.expect_picker(labels, label)
+
+    def expect_picker(self, labels, label):
+        self.wait_frame(lambda: any(row.strip() == 'Speed' for row in self.rows()), label)
         rows = self.rows()
         header = next(i for i, row in enumerate(rows) if row.strip() == 'Speed')
         hint = next(i for i in range(header + 1, len(rows)) if '↑↓ navigate' in rows[i])
@@ -257,16 +271,36 @@ class Journey(PtyJourney):
     def requests(self):
         return [event for event in self.records() if event['type'] == 'response']
 
+    def catalog_gets(self):
+        return [event for event in self.records() if event['type'] == 'fetch' and event['method'] == 'GET'
+                and event['pathname'] == '/backend-api/codex/models']
+
+    def catalog_responses(self):
+        return [event for event in self.records() if event['type'] == 'catalog_response']
+
+    def observe_catalog(self, statuses):
+        gets = len(self.catalog_gets())
+        responses = [event['status'] for event in self.catalog_responses()]
+        aborts = [event for event in self.records() if event['type'] == 'catalog_aborted']
+        self.observe(gets == len(statuses) and responses == statuses and not aborts,
+                     f'Catalog GETs: {gets}, responses: {responses}, aborts: {len(aborts)}; expected {statuses} with no aborts')
+
     def assistant_messages(self):
         return [record['message'] for path in (self.root / 'sessions').rglob('*.jsonl')
                 for record in read_records(path)
                 if record.get('type') == 'message' and record.get('message', {}).get('role') == 'assistant']
 
+    def reply_count(self):
+        return sum(message.get('stopReason') == 'stop' for message in self.assistant_messages())
+
     def submit(self, prompt, label):
+        before = self.reply_count()
         self.command(prompt)
+        self.expect_reply(label, before)
+
+    def expect_reply(self, label, before=0):
+        self.wait(lambda: self.reply_count() > before, f'{label}-saved', seconds=5)
         self.seen(REPLY, label)
-        self.wait(lambda: any(message.get('stopReason') == 'stop' for message in self.assistant_messages()),
-                  f'{label}-saved', seconds=5)
 
     def finish(self, passed):
         # Keep only the synthetic test outputs useful for debugging, without archiving OAuth material.
@@ -291,6 +325,7 @@ def offline(j):
     j.observe_badge(0, 'offline-standard')
     j.command('/fast')
     j.seen(UNAVAILABLE, 'offline-unavailable')
+    j.observe(any(row.strip() == UNAVAILABLE for row in j.rows()), 'Offline availability notice is informational')
     j.stop()
     j.observe(not any(e['type'] in ('fetch', 'blocked') for e in j.records()), 'PI_OFFLINE=1 makes zero network attempts')
 
@@ -312,6 +347,7 @@ def stock(j):
     j.switch_model(PLAIN)
     j.command('/fast')
     j.seen(UNAVAILABLE, 'plain-model')
+    j.observe(any(row.strip() == UNAVAILABLE for row in j.rows()), 'Standard-only availability notice is informational')
     j.observe(not any(row.strip() == 'Speed' for row in j.rows()), 'Standard-only model shows an availability notice instead of a picker')
     j.switch_model(SOL)
     j.set_tier('ultra', 'ultrafast')
@@ -410,6 +446,123 @@ def fallback(j):
     j.stop()
 
 
+def start_with_catalog(j, *responses):
+    j.configure_transport('pro-200', catalog=responses)
+    # Start as a user who previously chose Ultrafast, before the catalog is known.
+    write_json(j.config, {'version': 1, 'desired': 'ultrafast'})
+    j.config.chmod(0o600)
+    j.start()
+
+
+def catalog_lifecycle(j):
+    j.configure_transport('pro-200', catalog=({}, {'delayMs': 1200}))
+    j.start()
+    j.set_tier('ultra', 'ultrafast')
+    j.submit('Verify the original session uses Ultrafast.', 'before-new-reply')
+    j.command('/new')
+    j.wait_frame(lambda: 'New session started' in j.view(), 'new-session')
+    j.observe_badge(2, 'new-session-footer', ULTRA_BADGE)
+    j.picker(menu_labels('ultrafast'), 'new-session-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.submit('Verify the next session immediately uses Ultrafast.', 'after-new-reply')
+    tiers = [r['tier'] for r in j.requests()]
+    j.observe(tiers == ['ultrafast', 'ultrafast'], f'Sessions before and after /new both send Ultrafast: {tiers}')
+    j.observe_catalog([200])
+    j.command('/reload')
+    j.wait_frame(lambda: 'Reloaded keybindings, extensions' in j.view(), 'reload-complete')
+    j.observe_badge(0, 'reload-awaiting-catalog')
+    j.observe(len(j.catalog_responses()) == 1, 'The reload frame clears the badge while the new GET is pending')
+    j.wait(lambda: len(j.catalog_responses()) >= 2, 'reload-catalog-response', seconds=5)
+    j.seen(ULTRA_BADGE, 'reload-footer')
+    j.observe_catalog([200, 200])
+    j.stop()
+
+
+def catalog_slow_picker(j):
+    start_with_catalog(j, {'delayMs': 3500})
+    j.observe_badge(0, 'slow-picker-before')
+    j.command('/fast')
+    start = j.actions[-1]['at']
+    j.wait_frame(lambda: any(row.strip() == CHECKING for row in j.rows()), 'slow-picker-checking', seconds=3)
+    elapsed = time.monotonic() - start
+    j.observe(1.25 <= elapsed <= 2.25, f'/fast shows an info hint at {elapsed:.3f}s (expected about 1.5s)')
+    j.observe(not j.catalog_responses(), 'The hint appears while the catalog is still pending')
+    j.expect_picker(menu_labels('ultrafast'), 'slow-picker-speed')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.seen(ULTRA_BADGE, 'slow-picker-footer')
+    j.observe_catalog([200])
+    j.stop()
+
+
+def catalog_slow_turn(j):
+    start_with_catalog(j, {'delayMs': 3500})
+    j.observe_badge(0, 'slow-turn-before')
+    j.command('Verify the first turn sends Standard while the catalog is pending.')
+    start = j.actions[-1]['at']
+    j.wait(lambda: j.requests(), 'slow-turn-first-request', seconds=5)
+    elapsed = time.monotonic() - start
+    j.observe(1.75 <= elapsed <= 2.50, f'First POST appears at {elapsed:.3f}s (expected about 2s)')
+    j.expect_reply('slow-turn-standard-reply')
+    j.seen(ULTRA_BADGE, 'slow-turn-recovered-footer')
+    j.submit('Verify the next turn sends Ultrafast after the catalog arrives.', 'slow-turn-ultrafast-reply')
+    events = j.records()
+    transitions = [(event['type'], event.get('tier')) for event in events
+                   if event['type'] in ('response', 'catalog_response')]
+    j.observe(transitions == [('response', None), ('catalog_response', None), ('response', 'ultrafast')],
+              f'Standard POST, catalog completion, then Ultrafast POST: {transitions}')
+    j.observe_catalog([200])
+    j.stop()
+
+
+def catalog_retry(j):
+    succeeds = j.case == 'catalog-retry-success'
+    retry_status = 200 if succeeds else 503
+    start_with_catalog(j, {'status': 503}, {'status': retry_status})
+    j.wait(lambda: j.catalog_responses(), 'retry-initial-failure', seconds=5)
+    j.observe_badge(0, 'retry-before')
+    saved = j.config.read_bytes()
+    before = j.config.stat()
+    raw_offset = len(j.raw)
+    j.command('/fast')
+    if succeeds:
+        j.expect_picker(menu_labels('ultrafast'), 'retry-success-picker')
+        j.keys_and_settle(ESC, 'Close Speed')
+        j.seen(ULTRA_BADGE, 'retry-success-footer')
+    else:
+        j.seen(f'Warning: {CHECK_FAILED}', 'retry-transient-warning')
+        j.observe_badge(0, 'retry-failure-footer')
+    rendered = SGR.sub(b'', j.raw[raw_offset:]).decode('utf-8', 'replace')
+    j.observe(UNAVAILABLE not in rendered, 'A transient catalog error never paints the unsupported-model notice')
+    gets = j.catalog_gets()
+    j.check(len(gets) >= 2, '/fast issues a second catalog GET')
+    elapsed = (gets[1]['elapsedMs'] - j.catalog_responses()[0]['elapsedMs']) / 1000
+    j.observe(0 <= elapsed < 5, f'/fast sends a new GET {elapsed:.3f}s after the initial 503, within the 15s backoff')
+    j.observe_catalog([503, retry_status])
+    j.stop()
+    after = j.config.stat()
+    j.observe(j.config.read_bytes() == saved and (after.st_mtime_ns, after.st_ino) == (before.st_mtime_ns, before.st_ino),
+              'Checking availability leaves the original fast-mode.json file intact')
+
+
+def catalog_auto_recovery(j):
+    start_with_catalog(j, {'status': 503}, {'status': 503}, {'status': 200})
+    j.wait(lambda: j.catalog_responses(), 'auto-initial-failure', seconds=5)
+    j.observe_badge(0, 'auto-before')
+    j.wait(lambda: len(j.catalog_responses()) >= 2, 'auto-first-retry', seconds=20)
+    j.observe_badge(0, 'auto-still-out')
+    j.wait_frame(lambda: any(ULTRA_BADGE in row for _, row in j.badge_rows()), 'auto-recovered-footer', seconds=35)
+    j.observe_badge(2, 'auto-final-footer', ULTRA_BADGE)
+    j.check(not any('bytes' in action for action in j.actions), 'Pi recovers before any keyboard input')
+    j.observe_catalog([503, 503, 200])
+    gets = j.catalog_gets()
+    j.check(len(gets) >= 3, 'Pi starts both unattended retry attempts')
+    waits = [(request['elapsedMs'] - response['elapsedMs']) / 1000
+             for request, response in zip(gets[1:], j.catalog_responses())]
+    j.observe(12 <= waits[0] <= 20 and 27 <= waits[1] <= 35,
+              f'Unattended retry delays are {waits[0]:.3f}s and {waits[1]:.3f}s (expected about 15s and 30s)')
+    j.stop()
+
+
 def switch_to_light_theme(j):
     before = j.footer_bolt_colors()
     event_offset = len(j.records())
@@ -479,8 +632,13 @@ def theme(j):
     j.stop()
 
 
-JOURNEYS = {'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
-            'sticky': sticky, 'fallback': fallback}
+JOURNEYS = {
+    'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
+    'sticky': sticky, 'fallback': fallback, 'catalog-lifecycle': catalog_lifecycle,
+    'catalog-slow-picker': catalog_slow_picker, 'catalog-slow-turn': catalog_slow_turn,
+    'catalog-retry-success': catalog_retry, 'catalog-retry-failure': catalog_retry,
+    'catalog-auto-recovery': catalog_auto_recovery,
+}
 
 
 def run(case, mode, health):
