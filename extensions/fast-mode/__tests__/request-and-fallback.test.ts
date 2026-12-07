@@ -3,9 +3,9 @@ import { zstdDecompressSync } from "node:zlib";
 import type { Api, AssistantMessageEvent, Model, Provider, SimpleStreamOptions, TranscriptContext } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
-import { describe, test } from "vitest";
+import { describe, test, vi } from "vitest";
 import type { ServiceTier } from "../../../shared/ui/service-tier.js";
-import { CatalogManager } from "../src/catalog.js";
+import { CatalogManager, CatalogSnapshotStore, FOREGROUND_COLD_WAIT_MS } from "../src/catalog.js";
 import { tightenCap } from "../src/policy.js";
 import { RequestController, classifyTierRejection, extractStructuredError } from "../src/request.js";
 
@@ -1016,6 +1016,268 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       assert.equal(events.some((e) => e.type === "error"), true);
       assert.equal(result.role, "assistant");
       catalog.dispose();
+    }
+  });
+
+  test("caps foreground cold catalog wait to FOREGROUND_COLD_WAIT_MS without aborting slow fetches and propagates Esc abort", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentNow = 30_000;
+      const store = new CatalogSnapshotStore({ now: () => currentNow });
+      const token = makeFakeJwt("acct_fg_budget");
+      const codexBase = builtinProviders().find((p) => p.id === "openai-codex")!;
+      const model: Model<Api> = {
+        id: "gpt-6.2-sol",
+        name: "GPT-6.2 Sol",
+        api: "openai-codex-responses",
+        provider: "openai-codex",
+        baseUrl: "https://chatgpt.com/backend-api",
+        reasoning: true,
+        input: ["text"],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 272_000,
+        maxTokens: 128_000,
+      } as Model<Api>;
+
+      const regMap = new Map<string, Provider>();
+      const pi = {
+        registerProvider: (p: Provider) => regMap.set(p.id, p),
+        unregisterProvider: (id: string) => regMap.delete(id),
+      } as unknown as ExtensionAPI;
+      const registry = {
+        getProviderAuthStatus: () => ({ configured: true, source: "stored" }),
+        isUsingOAuth: () => true,
+        getProvider: (id: string) => ({ id, auth: { oauth: { isSubscription: true } } }),
+        getProviderAuth: async () => ({ auth: { apiKey: token }, source: "OAuth" }),
+        getApiKeyAndHeaders: async () => ({ ok: true as const, apiKey: token }),
+        getRegisteredProviderConfig: () => undefined,
+        getRegisteredNativeProvider: (id: string) => regMap.get(id),
+      } as unknown as ModelRegistry;
+
+      let catalogDelayMs = 3_500;
+      let catalogCalls = 0;
+      let catalogAborts = 0;
+      const catalog = new CatalogManager({
+        store,
+        isOffline: () => false,
+        fetchImpl: (_url, init) =>
+          new Promise<Response>((resolve, reject) => {
+            catalogCalls += 1;
+            const timer = setTimeout(() => {
+              resolve(
+                new Response(
+                  JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "priority", "ultrafast"] }] }),
+                  { status: 200 },
+                ),
+              );
+            }, catalogDelayMs);
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                catalogAborts += 1;
+                clearTimeout(timer);
+                reject(init.signal?.reason ?? new Error("aborted"));
+              },
+              { once: true },
+            );
+          }),
+      });
+
+      const controller = new RequestController({
+        pi,
+        catalog,
+        getModelRegistry: () => registry,
+        getSelectedModel: () => model,
+        getDesired: () => "ultrafast",
+        getSessionCap: () => undefined,
+        setSessionCap: () => {},
+        setExternalOverrideHidden: () => {},
+        getEpoch: () => 1,
+        builtinProvidersLoader: () => [codexBase],
+      });
+      controller.ensureInstalledForProvider("openai-codex");
+      const wrapped = regMap.get("openai-codex")!;
+      const context = {
+        systemPrompt: [{ type: "text", text: "Be concise." }],
+        messages: [{ role: "user", content: "hi", timestamp: 1 }],
+      } as unknown as TranscriptContext;
+
+      // 1) Turn 1 waits at most FOREGROUND_COLD_WAIT_MS (2s) on a 3.5s catalog fetch, sends Standard, and leaves fetch alive.
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const ac1 = new AbortController();
+      controller.armForegroundTurn({
+        epoch: 1,
+        provider: "openai-codex",
+        api: "openai-codex-responses",
+        modelId: "gpt-6.2-sol",
+        sessionId: "sess_budget",
+        signal: ac1.signal,
+      });
+      const opts1: SimpleStreamOptions = {
+        apiKey: token,
+        sessionId: "sess_budget",
+        signal: ac1.signal,
+        transport: "sse",
+        maxRetries: 0,
+        onPayload: async (p) => p,
+      };
+      (opts1 as { fetch?: typeof fetch }).fetch = async (_url, init) => {
+        sentBodies.push(decodeRequestBody(init));
+        return makeCompletedSse("resp_t1", "ok1", "default");
+      };
+
+      const stream1 = wrapped.streamSimple(model, context, opts1);
+      const consume1 = (async () => {
+        for await (const _ev of stream1) {
+          // consume
+        }
+      })();
+      currentNow += FOREGROUND_COLD_WAIT_MS;
+      await vi.advanceTimersByTimeAsync(FOREGROUND_COLD_WAIT_MS);
+      await consume1;
+      assert.equal(sentBodies.length, 1);
+      assert.equal(Object.hasOwn(sentBodies[0]!, "service_tier"), false);
+      assert.equal(catalogCalls, 1);
+      assert.equal(catalogAborts, 0);
+
+      // 1.5s later the shared catalog fetch finishes; Turn 2 accelerates immediately with 0 extra catalog GET.
+      currentNow += 1_500;
+      await vi.advanceTimersByTimeAsync(1_500);
+      const ac2 = new AbortController();
+      controller.armForegroundTurn({
+        epoch: 1,
+        provider: "openai-codex",
+        api: "openai-codex-responses",
+        modelId: "gpt-6.2-sol",
+        sessionId: "sess_budget",
+        signal: ac2.signal,
+      });
+      const opts2: SimpleStreamOptions = {
+        apiKey: token,
+        sessionId: "sess_budget",
+        signal: ac2.signal,
+        transport: "sse",
+        maxRetries: 0,
+        onPayload: async (p) => p,
+      };
+      (opts2 as { fetch?: typeof fetch }).fetch = async (_url, init) => {
+        sentBodies.push(decodeRequestBody(init));
+        return makeCompletedSse("resp_t2", "ok2", "ultrafast");
+      };
+      for await (const _ev of wrapped.streamSimple(model, context, opts2)) {
+        // consume
+      }
+      assert.equal(sentBodies.length, 2);
+      assert.equal(sentBodies[1]!.service_tier, "ultrafast");
+      assert.equal(catalogCalls, 1);
+
+      // 2) Turn started 500ms after a 2.3s background fetch catches the result within 2s and accelerates Turn 1.
+      store.clear();
+      catalogDelayMs = 2_300;
+      const route = (await catalog.resolveRoute(model, registry))!;
+      void catalog.lookupCatalog(route, { mode: "background" });
+      currentNow += 500;
+      await vi.advanceTimersByTimeAsync(500);
+
+      const ac3 = new AbortController();
+      controller.armForegroundTurn({
+        epoch: 1,
+        provider: "openai-codex",
+        api: "openai-codex-responses",
+        modelId: "gpt-6.2-sol",
+        sessionId: "sess_catch",
+        signal: ac3.signal,
+      });
+      const opts3: SimpleStreamOptions = {
+        apiKey: token,
+        sessionId: "sess_catch",
+        signal: ac3.signal,
+        transport: "sse",
+        maxRetries: 0,
+        onPayload: async (p) => p,
+      };
+      (opts3 as { fetch?: typeof fetch }).fetch = async (_url, init) => {
+        sentBodies.push(decodeRequestBody(init));
+        return makeCompletedSse("resp_t3", "ok3", "ultrafast");
+      };
+      const stream3 = wrapped.streamSimple(model, context, opts3);
+      const consume3 = (async () => {
+        for await (const _ev of stream3) {
+          // consume
+        }
+      })();
+      currentNow += 1_800;
+      await vi.advanceTimersByTimeAsync(1_800);
+      await consume3;
+      assert.equal(sentBodies[2]!.service_tier, "ultrafast");
+      assert.equal(catalogCalls, 2);
+
+      // 3) User Esc abort during cold catalog wait wakes immediately, forwards the aborted signal to base provider, and keeps fetch alive.
+      store.clear();
+      catalogDelayMs = 3_500;
+      let baseReceivedAbortedSignal = false;
+      const spyBase: Provider = {
+        ...codexBase,
+        streamSimple: (m, ctx, opts) => {
+          baseReceivedAbortedSignal = opts?.signal?.aborted === true;
+          return codexBase.streamSimple(m, ctx, opts);
+        },
+      };
+      regMap.clear();
+      const controllerEsc = new RequestController({
+        pi,
+        catalog,
+        getModelRegistry: () => registry,
+        getSelectedModel: () => model,
+        getDesired: () => "ultrafast",
+        getSessionCap: () => undefined,
+        setSessionCap: () => {},
+        setExternalOverrideHidden: () => {},
+        getEpoch: () => 1,
+        builtinProvidersLoader: () => [spyBase],
+      });
+      controllerEsc.ensureInstalledForProvider("openai-codex");
+      const wrappedEsc = regMap.get("openai-codex")!;
+
+      const acEsc = new AbortController();
+      controllerEsc.armForegroundTurn({
+        epoch: 1,
+        provider: "openai-codex",
+        api: "openai-codex-responses",
+        modelId: "gpt-6.2-sol",
+        sessionId: "sess_esc",
+        signal: acEsc.signal,
+      });
+      const optsEsc: SimpleStreamOptions = {
+        apiKey: token,
+        sessionId: "sess_esc",
+        signal: acEsc.signal,
+        transport: "sse",
+        maxRetries: 0,
+        onPayload: async (p) => p,
+      };
+      const streamEsc = wrappedEsc.streamSimple(model, context, optsEsc);
+      const consumeEsc = (async () => {
+        for await (const _ev of streamEsc) {
+          // consume
+        }
+      })();
+      currentNow += 300;
+      await vi.advanceTimersByTimeAsync(300);
+      acEsc.abort();
+      await consumeEsc;
+      assert.equal(baseReceivedAbortedSignal, true);
+      assert.equal(catalogAborts, 0);
+
+      // Shared fetch still completes cleanly 3.2s later.
+      currentNow += 3_200;
+      await vi.advanceTimersByTimeAsync(3_200);
+      assert.deepEqual(catalog.getConfirmedTiers(route.partitionKey, "gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
+
+      catalog.dispose();
+      assert.equal(vi.getTimerCount(), 0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

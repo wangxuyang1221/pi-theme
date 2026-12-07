@@ -4,11 +4,16 @@ import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { describe, test, vi } from "vitest";
 import { withEnv } from "../../../test-support/env.js";
 import {
+  CATALOG_FETCH_TIMEOUT_MS,
   CATALOG_FRESH_MS,
   CATALOG_GRACE_CUTOFF_MS,
+  CATALOG_STORE_MAX_PARTITIONS,
   CODEX_MODELS_URL,
   CatalogManager,
+  CatalogSnapshotStore,
   DIRECT_MODELS_URL,
+  FOREGROUND_COLD_WAIT_MS,
+  MAX_UNATTENDED_COLD_RETRIES,
   decodeCodexCatalog,
   decodeDirectCatalog,
   normalizeOfficialBaseUrl,
@@ -620,5 +625,598 @@ describe("CatalogManager TTL, grace cutoff, backoff, single-flight, and 401/403 
     assert.deepEqual(onlineManager.getConfirmedTiers(route.partitionKey, "gpt-6.2-sol"), ["default", "priority"]);
     offlineManager.dispose();
     onlineManager.dispose();
+  });
+
+  test("keeps slow fetches alive past 2s, aborts at CATALOG_FETCH_TIMEOUT_MS, and decouples foreground wait budget", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentNow = 10_000;
+      const accessToken = makeFakeJwt({
+        "https://api.openai.com/auth": { chatgpt_account_id: "acct_slow", chatgpt_user_id: "u_slow" },
+      });
+      const registry = makeFakeRegistry({
+        source: "stored",
+        credential: { type: "oauth", access: accessToken, accountId: "acct_slow" },
+        authResult: { ok: true, apiKey: accessToken },
+      });
+
+      let delayMs = 3_000;
+      let fetchCount = 0;
+      let abortCount = 0;
+      let updates = 0;
+      const manager = new CatalogManager({
+        now: () => currentNow,
+        isOffline: () => false,
+        onUpdate: () => {
+          updates += 1;
+        },
+        fetchImpl: (_url, init) =>
+          new Promise<Response>((resolve, reject) => {
+            fetchCount += 1;
+            const timer = setTimeout(() => {
+              resolve(
+                new Response(
+                  JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+                  { status: 200 },
+                ),
+              );
+            }, delayMs);
+            init?.signal?.addEventListener(
+              "abort",
+              () => {
+                abortCount += 1;
+                clearTimeout(timer);
+                reject(init.signal?.reason ?? new Error("aborted"));
+              },
+              { once: true },
+            );
+          }),
+      });
+      const route = (await manager.resolveRoute(makeModel(), registry))!;
+
+      // Foreground cold lookup stops waiting at FOREGROUND_COLD_WAIT_MS without aborting the shared 3s fetch.
+      const fgPromise = manager.lookupCatalog(route, { mode: "foreground" });
+      currentNow += FOREGROUND_COLD_WAIT_MS;
+      await vi.advanceTimersByTimeAsync(FOREGROUND_COLD_WAIT_MS);
+      const fgResult = await fgPromise;
+      assert.equal(fgResult.outcome, "pending");
+      assert.deepEqual(fgResult.tiers, ["default"]);
+      assert.equal(fetchCount, 1);
+      assert.equal(abortCount, 0);
+
+      // Shared fetch completes 1s later and notifies UI.
+      currentNow += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+      assert.equal(updates, 1);
+      assert.deepEqual(manager.getConfirmedTiers(route.partitionKey, "gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
+
+      // Hanging fetch (> CATALOG_FETCH_TIMEOUT_MS) aborts cleanly at 10s as transient failure.
+      delayMs = CATALOG_FETCH_TIMEOUT_MS + 2_000;
+      const timeoutPromise = manager.lookupCatalog(route, { mode: "interactive", force: true });
+      currentNow += CATALOG_FETCH_TIMEOUT_MS;
+      await vi.advanceTimersByTimeAsync(CATALOG_FETCH_TIMEOUT_MS);
+      const timeoutResult = await timeoutPromise;
+      assert.equal(abortCount, 1);
+      assert.equal(timeoutResult.outcome, "confirmed"); // Previous fresh snapshot remains valid.
+
+      // Caller signal abort on interactive wait stops waiting without aborting fetch and never triggers TimeoutOverflowWarning.
+      manager.invalidatePartition(route.partitionKey);
+      delayMs = 3_000;
+      const ac = new AbortController();
+      const warnings: string[] = [];
+      const onWarn = (w: Error) => warnings.push(w.name);
+      process.on("warning", onWarn);
+      try {
+        const waitPromise = manager.lookupCatalog(route, { mode: "interactive", signal: ac.signal });
+        currentNow += 400;
+        await vi.advanceTimersByTimeAsync(400);
+        ac.abort();
+        const abortedWait = await waitPromise;
+        assert.equal(abortedWait.outcome, "pending");
+        assert.equal(abortCount, 1);
+        currentNow += 2_600;
+        await vi.advanceTimersByTimeAsync(2_600);
+        assert.deepEqual(manager.getConfirmedTiers(route.partitionKey, "gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
+        assert.equal(warnings.includes("TimeoutOverflowWarning"), false);
+      } finally {
+        process.off("warning", onWarn);
+      }
+
+      manager.dispose();
+      assert.equal(vi.getTimerCount(), 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("bypasses backoff for interactive lookups, runs bounded cold retries, and cancels retries when inactive or rejected", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentNow = 20_000;
+      let status = 503;
+      let fetchCalls = 0;
+      let updates = 0;
+
+      const accessToken = makeFakeJwt({
+        "https://api.openai.com/auth": { chatgpt_account_id: "acct_cold", chatgpt_user_id: "u_cold" },
+      });
+      const registry = makeFakeRegistry({
+        source: "stored",
+        credential: { type: "oauth", access: accessToken, accountId: "acct_cold" },
+        authResult: { ok: true, apiKey: accessToken },
+      });
+
+      const manager = new CatalogManager({
+        now: () => currentNow,
+        isOffline: () => false,
+        onUpdate: () => {
+          updates += 1;
+        },
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          if (status !== 200) return new Response("unavailable", { status });
+          return new Response(
+            JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+            { status: 200 },
+          );
+        },
+      });
+      const route = (await manager.resolveRoute(makeModel(), registry))!;
+      manager.setActivePartition(route.partitionKey);
+
+      // Initial cold failure enters 15s backoff.
+      const first = await manager.lookupCatalog(route, { mode: "background" });
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchCalls, 1);
+      assert.equal(first.outcome === "pending" || first.outcome === "transient-failure", true);
+
+      // Background and foreground honor backoff (0 new GET).
+      currentNow += 2_000;
+      const fgBlocked = await manager.lookupCatalog(route, { mode: "foreground" });
+      assert.equal(fgBlocked.outcome, "transient-failure");
+      assert.equal(fetchCalls, 1);
+
+      // Interactive bypasses backoff immediately.
+      const interactiveRetry = await manager.lookupCatalog(route, { mode: "interactive" });
+      assert.equal(interactiveRetry.outcome, "transient-failure");
+      assert.equal(fetchCalls, 2);
+
+      // Unattended cold retries fire at most MAX_UNATTENDED_COLD_RETRIES times (30s, 60s, 60s, 60s) then stop.
+      const beforeUnattended = fetchCalls;
+      for (const step of [30_000, 60_000, 60_000, 60_000]) {
+        currentNow += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+      assert.equal(fetchCalls, beforeUnattended + MAX_UNATTENDED_COLD_RETRIES);
+
+      // Advancing 10 more minutes triggers zero additional unattended polls.
+      currentNow += 600_000;
+      await vi.advanceTimersByTimeAsync(600_000);
+      assert.equal(fetchCalls, beforeUnattended + MAX_UNATTENDED_COLD_RETRIES);
+
+      // Foreground lookup during the final backoff window after exhausting unattended retries
+      // resets the cap and re-arms the retry timer at existing nextRetryAt.
+      const capResetMgr = new CatalogManager({
+        now: () => currentNow,
+        isOffline: () => false,
+        fetchImpl: async () => {
+          fetchCalls += 1;
+          return new Response("unavailable", { status: 503 });
+        },
+      });
+      const capRoute = (await capResetMgr.resolveRoute(makeModel(), registry))!;
+      capResetMgr.setActivePartition(capRoute.partitionKey);
+      const startCalls = fetchCalls;
+      await capResetMgr.lookupCatalog(capRoute, { mode: "background" });
+      await vi.advanceTimersByTimeAsync(0);
+      for (const step of [15_000, 30_000, 60_000, 60_000]) {
+        currentNow += step;
+        await vi.advanceTimersByTimeAsync(step);
+      }
+      assert.equal(fetchCalls, startCalls + 1 + MAX_UNATTENDED_COLD_RETRIES);
+      // 1s into the post-cap 60s backoff: foreground message resets unattendedRetries and arms retry for +59s.
+      currentNow += 1_000;
+      await vi.advanceTimersByTimeAsync(1_000);
+      await capResetMgr.lookupCatalog(capRoute, { mode: "foreground" });
+      assert.equal(fetchCalls, startCalls + 1 + MAX_UNATTENDED_COLD_RETRIES);
+      currentNow += 59_000;
+      await vi.advanceTimersByTimeAsync(59_000);
+      assert.equal(fetchCalls, startCalls + 2 + MAX_UNATTENDED_COLD_RETRIES);
+      capResetMgr.dispose();
+
+      // Attended trigger after backoff elapses fetches immediately; switching away cancels the retry timer.
+      const beforeAttended = fetchCalls;
+      await manager.lookupCatalog(route, { mode: "foreground" });
+      assert.equal(fetchCalls, beforeAttended + 1);
+      manager.setActivePartition(null);
+      currentNow += 120_000;
+      await vi.advanceTimersByTimeAsync(120_000);
+      assert.equal(fetchCalls, beforeAttended + 1);
+
+      // Reactivating resumes scheduled retry and recovers on 200.
+      status = 200;
+      manager.setActivePartition(route.partitionKey);
+      await vi.advanceTimersByTimeAsync(1);
+      assert.equal(fetchCalls, beforeAttended + 2);
+      assert.ok(updates >= 1);
+      assert.deepEqual(manager.getConfirmedTiers(route.partitionKey, "gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
+
+      // Interactive lookup reuses fresh snapshot with zero GET.
+      const cached = await manager.lookupCatalog(route, { mode: "interactive" });
+      assert.equal(cached.outcome, "confirmed");
+      assert.equal(fetchCalls, beforeAttended + 2);
+
+      // Cold 401/403 eviction never schedules retries.
+      status = 403;
+      const callsBefore403 = fetchCalls;
+      const rejected = await manager.lookupCatalog(route, { mode: "interactive", force: true });
+      assert.equal(rejected.outcome, "rejected");
+      assert.equal(fetchCalls, callsBefore403 + 1);
+      currentNow += 300_000;
+      await vi.advanceTimersByTimeAsync(300_000);
+      assert.equal(fetchCalls, callsBefore403 + 1);
+
+      manager.dispose();
+      assert.equal(vi.getTimerCount(), 0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("shares snapshots via CatalogSnapshotStore, fences out-of-order 200 vs 403, and drops late post-dispose responses", async () => {
+    vi.useFakeTimers();
+    try {
+      let currentNow = 50_000;
+      const store = new CatalogSnapshotStore({ now: () => currentNow });
+      const accessToken = makeFakeJwt({
+        "https://api.openai.com/auth": { chatgpt_account_id: "acct_shared", chatgpt_user_id: "u_shared" },
+      });
+      const registry = makeFakeRegistry({
+        source: "stored",
+        credential: { type: "oauth", access: accessToken, accountId: "acct_shared" },
+        authResult: { ok: true, apiKey: accessToken },
+      });
+
+      // 1) Sequential session handoff via shared store: 0 GET, preserved echo quota, and shared 15m clock.
+      let fetchesA = 0;
+      const mgrA = new CatalogManager({
+        store,
+        isOffline: () => false,
+        fetchImpl: async () => {
+          fetchesA += 1;
+          return new Response(
+            JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+            { status: 200 },
+          );
+        },
+      });
+      const routeA = (await mgrA.resolveRoute(makeModel(), registry))!;
+      await mgrA.lookupCatalog(routeA, { mode: "interactive" });
+      assert.equal(fetchesA, 1);
+      mgrA.verifyDefaultEcho(routeA);
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchesA, 2);
+      mgrA.dispose();
+
+      let fetchesB = 0;
+      const mgrB = new CatalogManager({
+        store,
+        isOffline: () => false,
+        fetchImpl: async () => {
+          fetchesB += 1;
+          return new Response(
+            JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+            { status: 200 },
+          );
+        },
+      });
+      const routeB = (await mgrB.resolveRoute(makeModel(), registry))!;
+      assert.equal(routeB.partitionKey, routeA.partitionKey);
+      mgrB.setActivePartition(routeB.partitionKey);
+      const hydrated = await mgrB.lookupCatalog(routeB, { mode: "interactive" });
+      assert.equal(hydrated.outcome, "confirmed");
+      assert.deepEqual(hydrated.tiers, ["default", "priority", "ultrafast"]);
+      assert.equal(fetchesB, 0);
+
+      // Early echo quota carried across sessions on the same window.
+      mgrB.verifyDefaultEcho(routeB);
+      await vi.advanceTimersByTimeAsync(0);
+      assert.equal(fetchesB, 0);
+
+      // Hydrated 15m proactive refresh fires from original fetchedAt.
+      currentNow += CATALOG_FRESH_MS;
+      await vi.advanceTimersByTimeAsync(CATALOG_FRESH_MS);
+      assert.equal(fetchesB, 1);
+      mgrB.dispose();
+
+      // 2) Overlapping sessions: stale 200 settling AFTER a newer 403 eviction must NOT resurrect entitlements.
+      store.clear();
+      let releaseSlow200!: (res: Response) => void;
+      let updatesSlow = 0;
+      const mgrSlow = new CatalogManager({
+        store,
+        isOffline: () => false,
+        onUpdate: () => {
+          updatesSlow += 1;
+        },
+        fetchImpl: () =>
+          new Promise<Response>((resolve) => {
+            releaseSlow200 = resolve;
+          }),
+      });
+      const mgrEvict = new CatalogManager({
+        store,
+        isOffline: () => false,
+        fetchImpl: async () => new Response("forbidden", { status: 403 }),
+      });
+      const rSlow = (await mgrSlow.resolveRoute(makeModel(), registry))!;
+      const rEvict = (await mgrEvict.resolveRoute(makeModel(), registry))!;
+      const slowFetchPromise = mgrSlow.lookupCatalog(rSlow, { mode: "interactive" });
+      await mgrEvict.lookupCatalog(rEvict, { mode: "interactive" });
+      assert.equal(updatesSlow, 1); // Eviction notified the overlapping active manager immediately.
+
+      // Now the earlier 200 settles late; fence rejects writing back into store.
+      releaseSlow200(
+        new Response(
+          JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+          { status: 200 },
+        ),
+      );
+      await slowFetchPromise;
+      assert.deepEqual(mgrSlow.getConfirmedTiers(rSlow.partitionKey, "gpt-6.2-sol"), ["default"]);
+      assert.equal(store.size, 0);
+      mgrSlow.dispose();
+      mgrEvict.dispose();
+
+      // 2b) Overlapping sessions: older 200 (Ultrafast) settling AFTER newer 200 (Fast) must NOT overwrite Fast,
+      // and older 403 settling AFTER newer 200 (Fast) must NOT evict Fast.
+      for (const staleResponse of [
+        new Response(
+          JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+          { status: 200 },
+        ),
+        new Response("forbidden", { status: 403 }),
+      ]) {
+        store.clear();
+        let releaseOlder!: (res: Response) => void;
+        const mgrOlder = new CatalogManager({
+          store,
+          isOffline: () => false,
+          fetchImpl: () =>
+            new Promise<Response>((resolve) => {
+              releaseOlder = resolve;
+            }),
+        });
+        const mgrNewer = new CatalogManager({
+          store,
+          isOffline: () => false,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast"] }] }),
+              { status: 200 },
+            ),
+        });
+        const rOlder = (await mgrOlder.resolveRoute(makeModel(), registry))!;
+        const rNewer = (await mgrNewer.resolveRoute(makeModel(), registry))!;
+        const olderPromise = mgrOlder.lookupCatalog(rOlder, { mode: "interactive" });
+        await mgrNewer.lookupCatalog(rNewer, { mode: "interactive" });
+        assert.deepEqual(mgrNewer.getConfirmedTiers(rNewer.partitionKey, "gpt-6.2-sol"), ["default", "priority"]);
+
+        releaseOlder(staleResponse);
+        await olderPromise;
+        assert.deepEqual(mgrNewer.getConfirmedTiers(rNewer.partitionKey, "gpt-6.2-sol"), ["default", "priority"]);
+        assert.equal(store.size, 1);
+        mgrOlder.dispose();
+        mgrNewer.dispose();
+      }
+
+      // 2c) Older transient failure (503 or network/timeout error) settling AFTER newer 403 must keep
+      // outcome "rejected" and must NOT re-arm background retries.
+      for (const mode of ["503", "throw"] as const) {
+        store.clear();
+        let olderFetches = 0;
+        let resolveOlder!: (res: Response) => void;
+        let rejectOlder!: (err: Error) => void;
+        const mgrOlder = new CatalogManager({
+          store,
+          isOffline: () => false,
+          fetchImpl: () => {
+            olderFetches += 1;
+            return new Promise<Response>((resolve, reject) => {
+              resolveOlder = resolve;
+              rejectOlder = reject;
+            });
+          },
+        });
+        const mgrNewer = new CatalogManager({
+          store,
+          isOffline: () => false,
+          fetchImpl: async () => new Response("forbidden", { status: 403 }),
+        });
+        const rOlder = (await mgrOlder.resolveRoute(makeModel(), registry))!;
+        const rNewer = (await mgrNewer.resolveRoute(makeModel(), registry))!;
+        mgrOlder.setActivePartition(rOlder.partitionKey);
+        const olderPromise = mgrOlder.lookupCatalog(rOlder, { mode: "interactive" });
+        await mgrNewer.lookupCatalog(rNewer, { mode: "interactive" });
+
+        if (mode === "503") {
+          resolveOlder(new Response("upstream unavailable", { status: 503 }));
+        } else {
+          rejectOlder(new Error("socket hang up"));
+        }
+        const staleOutcome = await olderPromise;
+        assert.equal(staleOutcome.outcome, "rejected");
+        assert.equal(olderFetches, 1);
+
+        currentNow += 15_000;
+        await vi.advanceTimersByTimeAsync(15_000);
+        assert.equal(olderFetches, 1);
+        mgrOlder.dispose();
+        mgrNewer.dispose();
+      }
+
+      // 2d) Scheduled retry awaiting validateRouteForRefresh must abort if a 403 evicts the partition
+      // during validation — both when the 403 request starts during validation and when it started earlier (at t=14s).
+      for (const startNewerBeforeValidation of [false, true]) {
+        store.clear();
+        let olderFetches = 0;
+        let releaseValidation!: (route: Awaited<ReturnType<CatalogManager["resolveRoute"]>>) => void;
+        let releaseNewer!: (res: Response) => void;
+        const mgrOlder = new CatalogManager({
+          store,
+          isOffline: () => false,
+          validateRouteForRefresh: () =>
+            new Promise((resolve) => {
+              releaseValidation = resolve;
+            }),
+          fetchImpl: async () => {
+            olderFetches += 1;
+            return new Response("upstream unavailable", { status: 503 });
+          },
+        });
+        const mgrNewer = new CatalogManager({
+          store,
+          isOffline: () => false,
+          fetchImpl: () =>
+            startNewerBeforeValidation
+              ? new Promise<Response>((resolve) => {
+                  releaseNewer = resolve;
+                })
+              : Promise.resolve(new Response("forbidden", { status: 403 })),
+        });
+        const rOlder = (await mgrOlder.resolveRoute(makeModel(), registry))!;
+        const rNewer = (await mgrNewer.resolveRoute(makeModel(), registry))!;
+        mgrOlder.setActivePartition(rOlder.partitionKey);
+        await mgrOlder.lookupCatalog(rOlder, { mode: "interactive" });
+        assert.equal(olderFetches, 1);
+
+        let newerPromise: Promise<unknown> | undefined;
+        if (startNewerBeforeValidation) {
+          // Newer manager starts its GET at t=14s (before t=15s validation begins).
+          currentNow += 14_000;
+          await vi.advanceTimersByTimeAsync(14_000);
+          newerPromise = mgrNewer.lookupCatalog(rNewer, { mode: "interactive" });
+          currentNow += 1_000;
+          await vi.advanceTimersByTimeAsync(1_000);
+        } else {
+          // Advance 15s: scheduled cold retry enters validateRouteForRefresh and pauses.
+          currentNow += 15_000;
+          await vi.advanceTimersByTimeAsync(15_000);
+        }
+        assert.equal(olderFetches, 1);
+
+        // Newer manager's 403 eviction commits while older manager's route validation is pending.
+        if (startNewerBeforeValidation) {
+          releaseNewer(new Response("forbidden", { status: 403 }));
+          await newerPromise;
+        } else {
+          const rejected = await mgrNewer.lookupCatalog(rNewer, { mode: "interactive" });
+          assert.equal(rejected.outcome, "rejected");
+        }
+
+        // Resume older route validation: committed-version check must stop it from firing GET #2 or further retries.
+        releaseValidation(rOlder);
+        await vi.advanceTimersByTimeAsync(0);
+        assert.equal(olderFetches, 1);
+
+        currentNow += 30_000;
+        await vi.advanceTimersByTimeAsync(30_000);
+        assert.equal(olderFetches, 1);
+        mgrOlder.dispose();
+        mgrNewer.dispose();
+      }
+
+      // 3) Late response after dispose() from a fetch that ignores AbortSignal causes zero side effects.
+      store.clear();
+      let resolveLate!: (res: Response) => void;
+      let updatesAfterDispose = 0;
+      const mgrLate = new CatalogManager({
+        store,
+        isOffline: () => false,
+        onUpdate: () => {
+          updatesAfterDispose += 1;
+        },
+        fetchImpl: () =>
+          new Promise<Response>((resolve) => {
+            // Deliberately ignore init.signal to test late settlement after dispose().
+            resolveLate = resolve;
+          }),
+      });
+      const rLate = (await mgrLate.resolveRoute(makeModel(), registry))!;
+      const lateLookup = mgrLate.lookupCatalog(rLate, { mode: "interactive" });
+      mgrLate.dispose();
+      assert.equal(vi.getTimerCount(), 0);
+      resolveLate(
+        new Response(
+          JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+          { status: 200 },
+        ),
+      );
+      await lateLookup;
+      assert.equal(updatesAfterDispose, 0);
+      assert.equal(store.size, 0);
+      assert.equal(vi.getTimerCount(), 0);
+
+      // 4) Offline behavior with 14m (fresh) vs 16m (grace) stored snapshots: zero network, zero timers.
+      store.clear();
+      let offlineMode = false;
+      let offlineFetchCalls = 0;
+      const mgrOff = new CatalogManager({
+        store,
+        isOffline: () => offlineMode,
+        fetchImpl: async () => {
+          offlineFetchCalls += 1;
+          return new Response(
+            JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["fast", "ultrafast"] }] }),
+            { status: 200 },
+          );
+        },
+      });
+      const rOff = (await mgrOff.resolveRoute(makeModel(), registry))!;
+      await mgrOff.lookupCatalog(rOff, { mode: "interactive" });
+      assert.equal(offlineFetchCalls, 1);
+      mgrOff.dispose();
+
+      offlineMode = true;
+      const mgrOffCheck = new CatalogManager({
+        store,
+        isOffline: () => offlineMode,
+        fetchImpl: async () => {
+          offlineFetchCalls += 1;
+          return new Response("{}", { status: 200 });
+        },
+      });
+      // At 14m: fresh snapshot readable offline; verifyDefaultEcho & setActivePartition make 0 GETs and arm 0 timers.
+      currentNow += 14 * 60 * 1000;
+      mgrOffCheck.setActivePartition(rOff.partitionKey);
+      assert.deepEqual(mgrOffCheck.getConfirmedTiers(rOff.partitionKey, "gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
+      mgrOffCheck.verifyDefaultEcho(rOff);
+      assert.equal(offlineFetchCalls, 1);
+      assert.equal(vi.getTimerCount(), 0);
+
+      // At 16m: grace snapshot is NOT usable offline; zero GETs, zero timers.
+      currentNow += 2 * 60 * 1000;
+      const offLookup = await mgrOffCheck.lookupCatalog(rOff, { mode: "interactive" });
+      assert.equal(offLookup.outcome, "offline");
+      assert.deepEqual(offLookup.tiers, ["default"]);
+      assert.equal(offlineFetchCalls, 1);
+      assert.equal(vi.getTimerCount(), 0);
+      mgrOffCheck.dispose();
+
+      // 5) Store LRU bound, negative age rejection, and separate-store HMAC isolation.
+      const lruStore = new CatalogSnapshotStore({ now: () => currentNow });
+      const otherStore = new CatalogSnapshotStore({ now: () => currentNow });
+      assert.notEqual(lruStore.hmacKey(["same"]), otherStore.hmacKey(["same"]));
+      const dummyDecoded = { models: new Map([["gpt-6.2-sol", ["default", "priority"] as const]]) };
+      for (let i = 0; i < CATALOG_STORE_MAX_PARTITIONS + 3; i += 1) {
+        const key = `part_${i}`;
+        lruStore.writeIfCurrent(key, { snapshot: dummyDecoded, fetchedAt: currentNow }, lruStore.captureFence(), currentNow);
+      }
+      assert.equal(lruStore.size, CATALOG_STORE_MAX_PARTITIONS);
+      assert.equal(lruStore.read("part_0", currentNow), undefined);
+      assert.equal(lruStore.read(`part_${CATALOG_STORE_MAX_PARTITIONS + 2}`, currentNow - 1), undefined);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

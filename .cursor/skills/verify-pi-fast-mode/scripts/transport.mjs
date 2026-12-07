@@ -1,15 +1,17 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { Socket, Server } from "node:net";
+import { setTimeout as delay } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
 
 const root = process.env.AUDIT_ROOT;
 const fixture = JSON.parse(readFileSync(`${root}/transport.json`, "utf8"));
 const credentials = JSON.parse(readFileSync(`${root}/agent/auth.json`, "utf8"))["openai-codex"];
 const origin = "https://chatgpt.com";
+let catalogNumber = 0;
 let responseNumber = 0;
 
 function record(type, details = {}) {
-  appendFileSync(`${root}/events.jsonl`, `${JSON.stringify({ type, ...details })}\n`);
+  appendFileSync(`${root}/events.jsonl`, `${JSON.stringify({ type, elapsedMs: performance.now(), ...details })}\n`);
 }
 
 function unexpected(details) {
@@ -72,8 +74,16 @@ async function fixtureFetch(input, init) {
   if (method === "GET" && url.pathname === "/backend-api/codex/models" &&
       url.search === "?client_version=0.172.0" && (redirect === "manual" || redirect === "error")) {
     // Leave time for a cold-start footer paint before a restart catalog resolves.
-    await new Promise(resolve => setTimeout(resolve, 300));
-    return catalog();
+    const attempt = ++catalogNumber;
+    const { delayMs = 300, status = 200 } = fixture.catalog?.[attempt - 1] ?? {};
+    try {
+      await delay(delayMs, undefined, { signal: request.signal });
+    } catch (error) {
+      if (request.signal.aborted) record("catalog_aborted", { attempt });
+      throw error;
+    }
+    record("catalog_response", { attempt, status });
+    return status === 200 ? catalog() : Response.json({ error: "Fixture catalog unavailable." }, { status });
   }
   if (method === "POST" && url.pathname === "/backend-api/codex/responses") {
     const encoding = headers.get("content-encoding");
