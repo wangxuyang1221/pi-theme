@@ -24,8 +24,9 @@ const MAX_INTERNED_SIGNATURES = 4096;
 // Once SQL highlights differently from the plain mdCodeBlock fallback, all grammars are loaded.
 let allHighlightGrammarsLoaded = false;
 
-const syntaxIdByTheme = new WeakMap<Theme, string>();
+const syntaxIdByToken = new WeakMap<object, string>();
 const syntaxIdByPayload = new Map<string, string>();
+const verifiedFrozenColors = new WeakSet<object>();
 let nextSyntaxId = 0;
 
 export function hasOwnThemeMethodOverride(theme: Theme): boolean {
@@ -54,6 +55,35 @@ export function canMemoizeTheme(theme: Theme): boolean {
     && Object.getPrototypeOf(theme) === Theme.prototype
     && !hasOwnThemeMethodOverride(theme)
   );
+}
+
+/**
+ * Return the underlying frozen `Theme.colors` identity object for unmodified host `Theme`
+ * instances AND Pi's unmodified global `theme` Proxy (whose `colors` getter automatically
+ * switches identity whenever `setThemeInstance()` installs a new Theme).
+ * Returns `undefined` for mutable proxies with custom method traps, plain-object stubs,
+ * or monkey-patched themes so callers probe live.
+ */
+export function getThemeMemoToken(theme: Theme): object | undefined {
+  if (!theme || typeof theme !== "object" || typeof Theme !== "function") return undefined;
+  const proto = Theme.prototype;
+  if (
+    theme.constructor !== Theme
+    || theme.fg !== proto.fg
+    || theme.bg !== proto.bg
+    || theme.bold !== proto.bold
+    || theme.getFgAnsi !== proto.getFgAnsi
+    || theme.getBgAnsi !== proto.getBgAnsi
+    || theme.getColorMode !== proto.getColorMode
+  ) {
+    return undefined;
+  }
+  const colors = (theme as { colors?: unknown }).colors;
+  if (colors === null || typeof colors !== "object") return undefined;
+  if (verifiedFrozenColors.has(colors)) return colors;
+  if (!Object.isFrozen(colors)) return undefined;
+  verifiedFrozenColors.add(colors);
+  return colors;
 }
 
 /** Return the lazy highlight.js grammar epoch (`"eager"` before deferred languages load, `"full"` once loaded). */
@@ -94,14 +124,11 @@ function computeStaticSyntaxPayload(theme: Theme): string {
 export function getEditSyntaxFingerprint(theme: Theme): string {
   // Match the foregrounds used by Pi's buildCliHighlightTheme and highlightCode fallback,
   // plus the lazy grammar-load epoch so caches invalidate when deferred languages finish loading.
-  let id = theme && typeof theme === "object" ? syntaxIdByTheme.get(theme) : undefined;
-  if (id !== undefined && hasOwnThemeMethodOverride(theme)) {
-    syntaxIdByTheme.delete(theme);
-    id = undefined;
-  }
+  const token = getThemeMemoToken(theme);
+  let id = token !== undefined ? syntaxIdByToken.get(token) : undefined;
   if (id === undefined) {
     id = internSyntaxPayload(computeStaticSyntaxPayload(theme));
-    if (canMemoizeTheme(theme)) syntaxIdByTheme.set(theme, id);
+    if (token !== undefined) syntaxIdByToken.set(token, id);
   }
   return `${id}:${getHighlightGrammarEpoch(theme)}`;
 }

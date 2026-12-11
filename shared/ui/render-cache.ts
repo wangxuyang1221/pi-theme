@@ -4,6 +4,7 @@ const ARRAY_BYTES = 32;
 /** Charges retained text and estimated entry overhead, not V8 heap or RSS. */
 class BudgetCache<T> {
   private readonly entries = new Map<string, { value: T; bytes: number }>();
+  private lastKey: string | undefined;
   private chargedBytes = 0;
   private hits = 0;
   private misses = 0;
@@ -26,20 +27,22 @@ class BudgetCache<T> {
   getHit(key: string): T | undefined {
     const cached = this.entries.get(key);
     if (!cached) return undefined;
-    if (this.entries.size > 1) {
+    if (this.entries.size > 1 && this.lastKey !== key) {
       this.entries.delete(key);
       this.entries.set(key, cached);
+      this.lastKey = key;
     }
     this.hits++;
     return cached.value;
   }
 
-  memo(key: string, compute: (previous?: T) => T, usable: (value: T) => boolean = () => true): T {
+  memo(key: string, compute: (previous?: T) => T, usable?: (value: T) => boolean): T {
     const cached = this.entries.get(key);
-    if (cached && usable(cached.value)) {
-      if (this.entries.size > 1) {
+    if (cached && (!usable || usable(cached.value))) {
+      if (this.entries.size > 1 && this.lastKey !== key) {
         this.entries.delete(key);
         this.entries.set(key, cached);
+        this.lastKey = key;
       }
       this.hits++;
       return cached.value;
@@ -56,10 +59,12 @@ class BudgetCache<T> {
       const oldest = this.entries.keys().next().value!;
       this.chargedBytes -= this.entries.get(oldest)!.bytes;
       this.entries.delete(oldest);
+      if (this.lastKey === oldest) this.lastKey = undefined;
       this.evictions++;
       this.onRemove?.(oldest);
     }
     this.entries.set(key, { value, bytes });
+    this.lastKey = key;
     this.chargedBytes += bytes;
     return value;
   }
@@ -68,12 +73,14 @@ class BudgetCache<T> {
     const cached = this.entries.get(key);
     if (!cached) return;
     this.entries.delete(key);
+    if (this.lastKey === key) this.lastKey = undefined;
     this.chargedBytes -= cached.bytes;
     this.onRemove?.(key);
   }
 
   clear(): void {
     this.entries.clear();
+    this.lastKey = undefined;
     this.chargedBytes = 0;
   }
 
@@ -147,7 +154,12 @@ export class ToolRenderCache {
             const hit = this.layouts.getHit(key);
             if (hit !== undefined) return hit;
           } else if (existing.revision !== revision) {
-            for (const staleKey of [...existing.keys]) this.layouts.delete(staleKey);
+            if (existing.keys.size === 1) {
+              const onlyKey = existing.keys.values().next().value;
+              if (onlyKey !== undefined) this.layouts.delete(onlyKey);
+            } else {
+              for (const staleKey of [...existing.keys]) this.layouts.delete(staleKey);
+            }
             this.revisionSlots.delete(slot);
           }
         }
@@ -166,7 +178,17 @@ export class ToolRenderCache {
       },
       count: (key, compute) => generation === this.generation ? this.counts.memo(key, compute) : compute(),
       prefix: (key, length, compute) => {
-        const grow = (previous?: string[]) => Array.from({ length }, (_, index) => previous?.[index] ?? compute(index));
+        const grow = (previous?: string[]) => {
+          const out = new Array<string>(length);
+          const prevLen = previous ? Math.min(previous.length, length) : 0;
+          for (let index = 0; index < prevLen; index++) {
+            out[index] = previous![index]!;
+          }
+          for (let index = prevLen; index < length; index++) {
+            out[index] = compute(index);
+          }
+          return out;
+        };
         return generation === this.generation ? this.layouts.memo(key, grow, value => value.length >= length) : grow();
       },
     };

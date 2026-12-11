@@ -7,17 +7,18 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { getCapabilities, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { getCapabilities } from "@earendil-works/pi-tui";
 import { record } from "./codemode-data.js";
-import { getImmutableThemeToken, isHighlightGrammarFull } from "./codemode-presentation.js";
+import { themeKey } from "./codemode-presentation.js";
 import { wrapExpandedLines } from "./explore-output.js";
-import { bindingText, type HostKeybindingHints } from "./keybinding-hints.js";
+import { resolveKeyText, type HostKeybindingHints } from "./keybinding-hints.js";
 import {
   fitToWidth,
   normalizeOutputPad,
   normalizeWidth,
   padOutputLines,
   resolveOutputPad,
+  wrapSingleLineFast,
 } from "./layout.js";
 import {
   classifyRemoteFailureStatus,
@@ -32,107 +33,15 @@ import {
 } from "./mcp-tool-preview.js";
 import type { ToolRenderCache } from "./render-cache.js";
 import { ResponsiveLinesComponent } from "./responsive-lines.js";
-import { getEditSyntaxFingerprint } from "./syntax-palette.js";
-import { getToolThemeFingerprint } from "./theme-fingerprint.js";
+import { getEditSyntaxFingerprint, getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor, previewVisualLines } from "./tool-preview-lines.js";
 
 const COLLAPSED_PREVIEW_LINES = 5;
 const EXPANDED_DIRECT_VISUAL_LINES = 500;
 const EXPANDED_NESTED_VISUAL_LINES = 8;
 const MAX_HIGHLIGHT_LINE_CHARS = 4096;
-
-const remoteThemeIntern = new Map<string, string>();
-let nextRemoteThemeId = 1;
-const remoteThemeCache = new WeakMap<object, Map<string, string>>();
-const remoteSyntaxCache = new WeakMap<object, Map<string, string>>();
-
-function internRemoteKey(full: string): string {
-  let id = remoteThemeIntern.get(full);
-  if (id === undefined) {
-    id = `r${nextRemoteThemeId++}`;
-    remoteThemeIntern.set(full, id);
-  }
-  return id;
-}
-
-function getRemoteThemeKey(theme: Theme, skin: ToolPresentationSkin, includesSyntax: boolean): string {
-  const token = getImmutableThemeToken(theme);
-  if (!token) {
-    return getToolThemeFingerprint(theme, {
-      syntax: includesSyntax,
-      extra: skin.themeFingerprint(theme, includesSyntax),
-    });
-  }
-  const noColor = isNoColor() ? "1" : "0";
-  const appearance = theme.appearance ?? "";
-  const boldSample = theme.bold("x");
-  const grammar = includesSyntax ? (isHighlightGrammarFull(theme) ? "1" : "0") : "0";
-  const slot = `${skin.cacheId}\0${includesSyntax ? "1" : "0"}\0${noColor}\0${appearance}\0${boldSample}\0${grammar}`;
-  let bySlot = remoteThemeCache.get(token);
-  let id = bySlot?.get(slot);
-  if (id === undefined) {
-    id = internRemoteKey(
-      getToolThemeFingerprint(theme, {
-        syntax: includesSyntax,
-        extra: skin.themeFingerprint(theme, includesSyntax),
-      }),
-    );
-    if (!bySlot) {
-      bySlot = new Map();
-      remoteThemeCache.set(token, bySlot);
-    }
-    bySlot.set(slot, id);
-  }
-  return id;
-}
-
-function getRemoteSyntaxKey(theme: Theme): string {
-  const token = getImmutableThemeToken(theme);
-  if (!token) return getEditSyntaxFingerprint(theme);
-  const grammar = isHighlightGrammarFull(theme) ? "1" : "0";
-  let bySlot = remoteSyntaxCache.get(token);
-  let id = bySlot?.get(grammar);
-  if (id === undefined) {
-    id = internRemoteKey(getEditSyntaxFingerprint(theme));
-    if (!bySlot) {
-      bySlot = new Map();
-      remoteSyntaxCache.set(token, bySlot);
-    }
-    bySlot.set(grammar, id);
-  }
-  return id;
-}
-
-function fitsSingleLineAscii(line: string, width: number): boolean {
-  let visible = 0;
-  for (let i = 0; i < line.length; i++) {
-    const code = line.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) {
-      if (++visible > width) return false;
-      continue;
-    }
-    if (code === 0x1b && i + 1 < line.length && line.charCodeAt(i + 1) === 0x5b) {
-      let j = i + 2;
-      while (j < line.length) {
-        const c = line.charCodeAt(j);
-        if (c >= 0x20 && c <= 0x3f) { j++; continue; }
-        if (c === 0x6d) break;
-        return false;
-      }
-      if (j >= line.length) return false;
-      i = j;
-      continue;
-    }
-    return false;
-  }
-  return true;
-}
-
-function wrapLineFast(line: string, width: number): string[] {
-  if (line.length === 0) return [""];
-  if (fitsSingleLineAscii(line, width)) return [line];
-  return wrapTextWithAnsi(line, width);
-}
+const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
 export interface RenderRemoteBodyOptions {
   readonly preview: ToolPreview;
@@ -182,7 +91,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
   const pushLine = (styled: string) => {
     const lead = !usedFirst ? styledElbow : styledCont;
     usedFirst = true;
-    out.push(fitToWidth(`${lead}${styled}`, safeWidth, { ellipsis: "…" }));
+    out.push(fitToWidth(`${lead}${styled}`, safeWidth, ELLIPSIS_OPTIONS));
   };
 
   if (isPartial) {
@@ -228,7 +137,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
       }
     }
     for (const notice of preview.notices) {
-      for (const seg of wrapLineFast(notice, contentWidth)) {
+      for (const seg of wrapSingleLineFast(notice, contentWidth)) {
         pushLine(paint.fg("warning", seg));
       }
     }
@@ -252,7 +161,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     if (expanded) {
       let emitted = 0;
       for (const item of preview.items) {
-        for (const seg of wrapLineFast(item, contentWidth)) {
+        for (const seg of wrapSingleLineFast(item, contentWidth)) {
           if (emitted >= maxExpandedVisual) break;
           pushLine(paint.fg("toolOutput", seg));
           emitted++;
@@ -305,7 +214,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
       pushLine(paint.fg("muted", "Arguments"));
       const argWidth = Math.max(1, contentWidth - 2);
       for (const argLine of preview.argumentLines) {
-        for (const seg of wrapLineFast(argLine, argWidth)) {
+        for (const seg of wrapSingleLineFast(argLine, argWidth)) {
           pushLine(paint.fg("dim", `  ${seg}`));
         }
       }
@@ -330,7 +239,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
         }
       }
       for (const line of styledLines) {
-        const wrapped = wrapLineFast(line, contentWidth);
+        const wrapped = wrapSingleLineFast(line, contentWidth);
         const chunks = wrapped.length > 0 ? wrapped : [""];
         for (const seg of chunks) {
           totalVisual++;
@@ -343,7 +252,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     } else {
       const logical = preview.bodyText.split("\n");
       for (const line of logical) {
-        const wrapped = wrapLineFast(line, contentWidth);
+        const wrapped = wrapSingleLineFast(line, contentWidth);
         const chunks = wrapped.length > 0 ? wrapped : [""];
         for (const seg of chunks) {
           totalVisual++;
@@ -369,7 +278,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
   }
 
   for (const notice of preview.notices) {
-    for (const seg of wrapLineFast(notice, contentWidth)) {
+    for (const seg of wrapSingleLineFast(notice, contentWidth)) {
       pushLine(paint.fg("warning", seg));
     }
   }
@@ -404,11 +313,37 @@ interface RemoteRowState {
   previewIsError?: boolean;
   previewDurationMs?: number;
   previewShowImages?: boolean;
-  callRenderSig?: string;
+  callRenderValid?: boolean;
+  callRenderToolName?: string;
+  callRenderOutputPad?: number;
+  callRenderStandalone?: boolean;
+  callRenderSettledStatus?: PreviewStatus;
+  callRenderSettledDuration?: number;
+  callRenderPreviewRev?: number;
+  callRenderIsPartial?: boolean;
+  callRenderIsError?: boolean;
+  callRenderExecStarted?: boolean;
+  callRenderDurationMs?: number;
+  callRenderShowImages?: boolean;
+  callRenderNoColor?: boolean;
+  callRenderAppearance?: string;
   callRenderThemeToken?: object;
   callRenderArgs?: unknown;
   callRenderSettledDetails?: unknown;
-  resultRenderSig?: string;
+  resultRenderValid?: boolean;
+  resultRenderRowId?: string;
+  resultRenderRevision?: number;
+  resultRenderStatus?: PreviewStatus;
+  resultRenderOutputPad?: number;
+  resultRenderExpanded?: boolean;
+  resultRenderIsPartial?: boolean;
+  resultRenderShowImages?: boolean;
+  resultRenderIncludeStatus?: boolean;
+  resultRenderExpandKeys?: string;
+  resultRenderIncludesSyntax?: boolean;
+  resultRenderNoColor?: boolean;
+  resultRenderAppearance?: string;
+  resultRenderGrammar?: string;
   resultRenderThemeToken?: object;
 }
 
@@ -531,34 +466,52 @@ export function registerRemoteToolRenderers(
         } else if (context.isPartial === false || settled) {
           state.standaloneCall = false;
         }
-        const themeToken = getImmutableThemeToken(theme);
-        const callRenderSig = [
-          toolName,
-          outputPad,
-          standaloneCall ? "1" : "0",
-          settled?.status ?? "",
-          settled?.durationMs ?? "",
-          state.preview ? state.revision : -1,
-          context.isPartial !== false ? "1" : "0",
-          context.isError ? "1" : "0",
-          context.executionStarted ? "1" : "0",
-          context.durationMs ?? "",
-          context.showImages ? "1" : "0",
-          isNoColor() ? "1" : "0",
-          themeToken ? (theme.appearance ?? "") : "",
-        ].join("\0");
+        const themeToken = getThemeMemoToken(theme);
+        const noColor = isNoColor();
+        const appearance = themeToken ? (theme.appearance ?? "") : "";
+        const previewRev = state.preview ? state.revision : -1;
+        const isPartialFlag = context.isPartial !== false;
+        const isErrorFlag = Boolean(context.isError);
+        const execStartedFlag = Boolean(context.executionStarted);
+        const showImagesFlag = Boolean(context.showImages);
         if (
           !isNewComp
+          && state.callRenderValid
           && themeToken !== undefined
           && state.callRenderThemeToken === themeToken
-          && state.callRenderSig === callRenderSig
+          && state.callRenderToolName === toolName
+          && state.callRenderOutputPad === outputPad
+          && state.callRenderStandalone === standaloneCall
+          && state.callRenderSettledStatus === settled?.status
+          && state.callRenderSettledDuration === settled?.durationMs
+          && state.callRenderPreviewRev === previewRev
+          && state.callRenderIsPartial === isPartialFlag
+          && state.callRenderIsError === isErrorFlag
+          && state.callRenderExecStarted === execStartedFlag
+          && state.callRenderDurationMs === context.durationMs
+          && state.callRenderShowImages === showImagesFlag
+          && state.callRenderNoColor === noColor
+          && state.callRenderAppearance === appearance
           && state.callRenderArgs === args
           && state.callRenderSettledDetails === settled?.details
         ) {
           return comp;
         }
+        state.callRenderValid = true;
         state.callRenderThemeToken = themeToken;
-        state.callRenderSig = callRenderSig;
+        state.callRenderToolName = toolName;
+        state.callRenderOutputPad = outputPad;
+        state.callRenderStandalone = standaloneCall;
+        state.callRenderSettledStatus = settled?.status;
+        state.callRenderSettledDuration = settled?.durationMs;
+        state.callRenderPreviewRev = previewRev;
+        state.callRenderIsPartial = isPartialFlag;
+        state.callRenderIsError = isErrorFlag;
+        state.callRenderExecStarted = execStartedFlag;
+        state.callRenderDurationMs = context.durationMs;
+        state.callRenderShowImages = showImagesFlag;
+        state.callRenderNoColor = noColor;
+        state.callRenderAppearance = appearance;
         state.callRenderArgs = args;
         state.callRenderSettledDetails = settled?.details;
 
@@ -660,42 +613,60 @@ export function registerRemoteToolRenderers(
         const headingChanged = state.lastStatusKey !== nextStatusKey;
         state.lastStatusKey = nextStatusKey;
         if (headingChanged) {
-          state.callRenderSig = undefined;
+          state.callRenderValid = false;
           state.callComponent?.invalidate();
         }
 
         const outputPad = normalizeOutputPad(context.outputPad);
-        const hintCtx = context as Partial<HostKeybindingHints>;
-        const expandKeys = typeof hintCtx.keyText === "function"
-          ? hintCtx.keyText("app.tools.expand")
-          : bindingText(services.getKeybindings?.(), "app.tools.expand");
+        const expandKeys = resolveKeyText(
+          context as Partial<HostKeybindingHints>,
+          services.getKeybindings?.(),
+          "app.tools.expand",
+        );
         const includesSyntax = Boolean(opts.expanded && activePreview.prettyJsonLines?.length);
-        const themeFp = getRemoteThemeKey(theme, skin, includesSyntax);
         const includeStatusPrefix = Boolean(state.standaloneCall);
-        const themeToken = getImmutableThemeToken(theme);
-        const resultRenderSig = [
-          rowId,
-          revision,
-          activePreview.status,
-          outputPad,
-          opts.expanded ? "1" : "0",
-          opts.isPartial ? "1" : "0",
-          showImages ? "1" : "0",
-          includeStatusPrefix ? "1" : "0",
-          expandKeys,
-          themeFp,
-        ].join("\0");
+        const themeToken = getThemeMemoToken(theme);
+        const noColor = isNoColor();
+        const appearance = themeToken ? (theme.appearance ?? "") : "";
+        const grammar = themeToken && includesSyntax ? getHighlightGrammarEpoch(theme) : "";
 
         if (
           !isNewComp
+          && state.resultRenderValid
           && themeToken !== undefined
           && state.resultRenderThemeToken === themeToken
-          && state.resultRenderSig === resultRenderSig
+          && state.resultRenderRowId === rowId
+          && state.resultRenderRevision === revision
+          && state.resultRenderStatus === activePreview.status
+          && state.resultRenderOutputPad === outputPad
+          && state.resultRenderExpanded === opts.expanded
+          && state.resultRenderIsPartial === opts.isPartial
+          && state.resultRenderShowImages === showImages
+          && state.resultRenderIncludeStatus === includeStatusPrefix
+          && state.resultRenderExpandKeys === expandKeys
+          && state.resultRenderIncludesSyntax === includesSyntax
+          && state.resultRenderNoColor === noColor
+          && state.resultRenderAppearance === appearance
+          && state.resultRenderGrammar === grammar
         ) {
           return comp;
         }
+        const themeFp = themeKey(theme, includesSyntax, skin);
+        state.resultRenderValid = true;
         state.resultRenderThemeToken = themeToken;
-        state.resultRenderSig = resultRenderSig;
+        state.resultRenderRowId = rowId;
+        state.resultRenderRevision = revision;
+        state.resultRenderStatus = activePreview.status;
+        state.resultRenderOutputPad = outputPad;
+        state.resultRenderExpanded = opts.expanded;
+        state.resultRenderIsPartial = opts.isPartial;
+        state.resultRenderShowImages = showImages;
+        state.resultRenderIncludeStatus = includeStatusPrefix;
+        state.resultRenderExpandKeys = expandKeys;
+        state.resultRenderIncludesSyntax = includesSyntax;
+        state.resultRenderNoColor = noColor;
+        state.resultRenderAppearance = appearance;
+        state.resultRenderGrammar = grammar;
 
         comp.setRenderer((width) => {
           const safeWidth = normalizeWidth(width);
@@ -706,7 +677,7 @@ export function registerRemoteToolRenderers(
           const stateId = scope ? scope.identity(state) : -1;
           const getHighlightedJson = scope
             ? (lines: readonly string[]): readonly string[] => {
-                const syntaxFp = getRemoteSyntaxKey(theme);
+                const syntaxFp = getEditSyntaxFingerprint(theme);
                 const jsonKey = `remote-json\0${stateId}\0${revision}\0${syntaxFp}`;
                 const computeJson = () => highlightCode(lines.join("\n"), "json");
                 return scope.linesForRevision

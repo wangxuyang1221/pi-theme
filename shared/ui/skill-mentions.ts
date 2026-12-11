@@ -1,5 +1,6 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequencesFast } from "./layout.js";
+import { isNoColor } from "./tool-preview-lines.js";
 
 export const INLINE_SKILLS_PROBE = "pi-ext/inline-skills/probe";
 export const INLINE_SKILLS_ANNOUNCE = "pi-ext/inline-skills/announce";
@@ -62,10 +63,6 @@ const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 const CURSOR_MARKER = "\x1b_pi:c\x07";
 
-function isNoColorEnv(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-}
-
 /**
  * Resolve zero-width ANSI open/close sequences for composer mention highlighting.
  * Never emits `\x1b[0m` so surrounding composer surface backgrounds stay intact.
@@ -75,7 +72,7 @@ export function resolveMentionPaintSequences(
   style: ComposerStyle,
   skin?: InlineSkillsSkin,
 ): { open: string; close: string } | undefined {
-  if (isNoColorEnv() || style.paint === "none") return undefined;
+  if (isNoColor() || style.paint === "none") return undefined;
   const fgToken: ThemeColor = skin?.mentionFg ?? "mdCode";
   const fg = theme.getFgAnsi(fgToken);
   if (!fg) return undefined;
@@ -107,7 +104,7 @@ function tokenizeRenderedLine(line: string): TokenChunk[] {
         const endIdx = line.indexOf(FAKE_CURSOR_END, i + FAKE_CURSOR_START.length);
         if (endIdx !== -1) {
           const raw = line.slice(i, endIdx + FAKE_CURSOR_END.length);
-          const inner = stripTerminalSequences(line.slice(i + FAKE_CURSOR_START.length, endIdx));
+          const inner = stripTerminalSequencesFast(line.slice(i + FAKE_CURSOR_START.length, endIdx));
           chunks.push({ kind: "fc", raw, visibleText: inner, visibleLength: inner.length });
           i = endIdx + FAKE_CURSOR_END.length;
           continue;
@@ -245,12 +242,14 @@ export function paintEditorFrameMentions(options: {
 
     // Resolve intersecting spans before any string work so rows without mentions stay byte-identical
     // and skip the strip/verify pass entirely.
-    const rowSpans: PaintSpan[] = [];
-    for (const m of mentions) {
+    let rowSpans: PaintSpan[] | undefined;
+    for (let mIdx = 0; mIdx < mentions.length; mIdx++) {
+      const m = mentions[mIdx]!;
       if (m.end <= sliceStart || m.start >= sliceEnd) continue;
       const localStart = Math.max(0, m.start - sliceStart);
       const localEnd = Math.min(vl.length, m.end - sliceStart);
       if (localEnd <= localStart) continue;
+      if (!rowSpans) rowSpans = [];
       rowSpans.push({
         start: paddingX + localStart,
         end: paddingX + localEnd,
@@ -258,7 +257,7 @@ export function paintEditorFrameMentions(options: {
         close: paintSeq.close,
       });
     }
-    if (rowSpans.length === 0) continue;
+    if (!rowSpans) continue;
 
     const expectedText = logicalLine.slice(vl.startCol, vl.startCol + vl.length);
     const rendered = out[row]!;

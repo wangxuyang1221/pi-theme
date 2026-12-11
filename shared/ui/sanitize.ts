@@ -402,24 +402,62 @@ function redactUrisInText(text: string): string {
   return out.join("");
 }
 
+function hasBearerWordHint(text: string): boolean {
+  const limit = text.length - 6;
+  for (let i = 0; i <= limit; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x62 || c === 0x42) { // b/B
+      const c1 = text.charCodeAt(i + 1);
+      if (c1 === 0x65 || c1 === 0x45) { // e/E
+        const c2 = text.charCodeAt(i + 2);
+        const c3 = text.charCodeAt(i + 3);
+        const c4 = text.charCodeAt(i + 4);
+        const c5 = text.charCodeAt(i + 5);
+        if (
+          (c2 === 0x61 || c2 === 0x41)
+          && (c3 === 0x72 || c3 === 0x52)
+          && (c4 === 0x65 || c4 === 0x45)
+          && (c5 === 0x72 || c5 === 0x52)
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/** Single-pass check for clean printable ASCII strings that need neither cleaning nor redaction. */
+function isCleanNonSecretAscii(text: string): boolean {
+  const len = text.length;
+  for (let i = 0; i < len; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x3a || c === 0x3d) return false; // ':' or '='
+    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) continue;
+    return false;
+  }
+  return len < 15 || !hasBearerWordHint(text);
+}
+
 /** Redact common credential patterns in display-only text without altering persisted data. */
 export function redactDisplayText(text: string): string {
   if (!text) return "";
   let pre = text;
-  if (pre.includes(":") && pre.includes(";") && pre.includes(",")) {
+  const hasColon = pre.includes(":");
+  if (hasColon && pre.includes(";") && pre.includes(",")) {
     pre = pre.replace(DATA_URI_RE, "data:$1;base64,[omitted]");
   }
-  if (pre.includes("://")) {
+  if (hasColon && pre.includes("://")) {
     pre = redactUrisInText(pre);
   }
-  const hasColonOrEq = pre.includes(":") || pre.includes("=");
+  const hasColonOrEq = hasColon || pre.includes("=");
   if (hasColonOrEq) {
     pre = pre.replace(AUTH_HEADER_RE, "$1[redacted]");
   }
-  if (pre.length >= 15) {
+  if (pre.length >= 15 && hasBearerWordHint(pre)) {
     pre = pre.replace(BEARER_RE, "$1[redacted]");
   }
-  if (!hasColonOrEq && !pre.includes(":") && !pre.includes("=")) {
+  if (!hasColonOrEq) {
     return pre;
   }
   return redactInlineSecrets(pre);
@@ -443,6 +481,7 @@ function normalizeLineSeparators(text: string): string {
 /** Sanitize and redact external text before terminal width measurement or wrapping. */
 export function sanitizeDisplayText(text: string, maxChars = 65536): string {
   const sliced = text.length > maxChars ? text.slice(0, maxChars) : text;
+  if (isCleanNonSecretAscii(sliced)) return sliced;
   return redactDisplayText(cleanTerminalText(normalizeLineSeparators(sliced)));
 }
 
@@ -460,6 +499,8 @@ export interface RedactedSnapshotResult {
 export interface RedactValueOptions {
   readonly maxDepth?: number;
   readonly maxNodes?: number;
+  /** Skip `getOwnPropertyDescriptor` when traversing freshly `JSON.parse()`'d plain data. */
+  readonly trustPlainData?: boolean;
 }
 
 /**
@@ -469,10 +510,11 @@ export interface RedactValueOptions {
 export function redactValueBounded(
   value: unknown,
   maxChars = 4096,
-  options: RedactValueOptions = {},
+  options?: RedactValueOptions,
 ): RedactedSnapshotResult {
-  const maxDepth = options.maxDepth ?? 12;
-  const maxNodes = options.maxNodes ?? 2048;
+  const maxDepth = options?.maxDepth ?? 12;
+  const maxNodes = options?.maxNodes ?? 2048;
+  const trustPlainData = options?.trustPlainData ?? false;
   let remaining = maxChars;
   let nodes = 0;
   let complete = true;
@@ -487,6 +529,7 @@ export function redactValueBounded(
       const clipped = input.length > remaining ? input.slice(0, remaining) : input;
       if (clipped.length < input.length) complete = false;
       remaining -= clipped.length;
+      if (isCleanNonSecretAscii(clipped)) return clipped;
       return redactDisplayText(cleanTerminalText(normalizeLineSeparators(clipped)));
     }
     remaining -= 8;
@@ -515,6 +558,18 @@ export function redactValueBounded(
       return "[object]";
     }
     const out: Record<string, unknown> = Object.create(null);
+    if (trustPlainData) {
+      const record = input as Record<string, unknown>;
+      for (const key in record) {
+        if (remaining <= key.length || nodes > maxNodes) {
+          complete = false;
+          break;
+        }
+        remaining -= key.length;
+        out[key] = isSecretKey(key) ? "[redacted]" : visit(record[key], depth + 1);
+      }
+      return out;
+    }
     for (const key of Object.keys(input)) {
       if (remaining <= key.length || nodes > maxNodes) {
         complete = false;

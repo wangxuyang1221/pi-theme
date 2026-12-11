@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 import {
-  Theme,
   highlightCode,
   type BashToolDetails,
   type ReadToolDetails,
+  type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import type { GroupLayout } from "./native-tools.js";
@@ -31,10 +31,12 @@ import {
   type NestedExtraRenderer,
   type PreviewStatus,
   type ToolPresentationSkin,
+  type ToolPreview,
 } from "./mcp-tool-preview.js";
 import { renderRemotePreviewBody } from "./mcp-tool-renderers.js";
 import { redactDisplayText, redactValueBounded } from "./sanitize.js";
-import { getToolThemeFingerprint } from "./theme-fingerprint.js";
+import { getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getThemeMemoToken, getToolThemeFingerprint } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
 type ToolRenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
@@ -43,46 +45,6 @@ const defaultHints = hostKeybindingHints({});
 const MAX_SCRIPT_HIGHLIGHT_LINES = 2000;
 const MAX_HIGHLIGHT_LINE_CHARS = 4096;
 const MAX_NATIVE_NESTED_TEXT = 8192;
-
-let highlightGrammarsFull = false;
-
-/** Track lazy highlight.js grammar loading in O(1) once deferred grammars have loaded. */
-export function isHighlightGrammarFull(theme: Theme): boolean {
-  if (highlightGrammarsFull) return true;
-  try {
-    const sample = "SELECT 1;";
-    if (highlightCode(sample, "sql")[0] !== theme.fg("mdCodeBlock", sample)) {
-      highlightGrammarsFull = true;
-      return true;
-    }
-  } catch {
-    // Stay in eager epoch on stub hosts without syntax highlighters.
-  }
-  return false;
-}
-
-/**
- * Return the frozen colors identity object for unmodified Pi Theme instances (including Pi's
- * global theme Proxy, whose `colors` getter returns the active underlying Theme's frozen colors).
- * Returns undefined for stub or monkey-patched themes so callers fall back to live probing.
- */
-export function getImmutableThemeToken(theme: Theme): object | undefined {
-  if (!theme || typeof theme !== "object") return undefined;
-  const proto = Theme.prototype;
-  if (
-    theme.constructor !== Theme
-    || theme.fg !== proto.fg
-    || theme.bg !== proto.bg
-    || theme.bold !== proto.bold
-    || theme.getFgAnsi !== proto.getFgAnsi
-    || theme.getBgAnsi !== proto.getBgAnsi
-    || theme.getColorMode !== proto.getColorMode
-  ) {
-    return undefined;
-  }
-  const colors = (theme as { colors?: unknown }).colors;
-  return colors !== null && typeof colors === "object" ? colors : undefined;
-}
 
 const themeKeyIntern = new Map<string, string>();
 let nextThemeKeyId = 1;
@@ -112,12 +74,12 @@ export const themeKey = (
   skin?: ToolPresentationSkin,
   extraFingerprint = "",
 ): string => {
-  const token = getImmutableThemeToken(theme);
+  const token = getThemeMemoToken(theme);
   if (token) {
     const noColor = isNoColor() ? "1" : "0";
     const appearance = theme.appearance ?? "";
     const boldSample = theme.bold("x");
-    const grammar = includesDiff ? (isHighlightGrammarFull(theme) ? "1" : "0") : "0";
+    const grammar = includesDiff ? getHighlightGrammarEpoch(theme) : "";
     const slot = `${skin?.cacheId ?? ""}\0${includesDiff ? "1" : "0"}\0${noColor}\0${appearance}\0${boldSample}\0${grammar}`;
     let bySlot = themeBaseCache.get(token);
     let baseId = bySlot?.get(slot);
@@ -152,6 +114,8 @@ export class CodemodePresentation {
   private generation = 0;
   private inspectorGeneration = 0;
   private extraFpCache = new WeakMap<CodemodeRow, { revision: number; themeToken: object; noColor: boolean; appearance: string; fp: string }>();
+  private nestedRemotePreviews = new WeakMap<CodemodeCall, { callRev: number; capRev: number | undefined; preview: ToolPreview }>();
+  private nestedMutationStates = new WeakMap<CodemodeCall, Record<string, unknown>>();
 
   constructor(
     readonly store: CodemodeStore,
@@ -170,6 +134,8 @@ export class CodemodePresentation {
     this.inspectorGeneration++;
     this.cache.clear();
     this.scope = this.cache.scope();
+    this.nestedRemotePreviews = new WeakMap();
+    this.nestedMutationStates = new WeakMap();
   }
 
   /** Invalidate only /inspect detail entries without wiping unrelated session codemode trees. */
@@ -183,7 +149,7 @@ export class CodemodePresentation {
 
   private extraThemeFingerprint(theme: Theme, row: CodemodeRow, expanded: boolean): string {
     if (!expanded || !this.nestedExtras || this.nestedExtras.size === 0) return "";
-    const themeToken = getImmutableThemeToken(theme);
+    const themeToken = getThemeMemoToken(theme);
     const noColor = isNoColor();
     const appearance = themeToken ? (theme.appearance ?? "") : "";
     if (themeToken) {
@@ -302,23 +268,31 @@ export class CodemodePresentation {
       // 2. Nested MCP & MCP resource calls (and historical tool_search) reuse the shared preview
       // even when raw child results were evicted or restored from metadata only.
       if (isRemote && this.skin) {
-        const rawContent = captured
-          ? captured.result.content
-          : (call.error ? [{ type: "text" as const, text: call.error }] : []);
-        // Let shared classifyRemoteFailureStatus classify timeout/abort errors instead of forcing "failed".
-        const statusOverride = call.status === "error" ? undefined : mapCallStatusToPreview(call.status);
-        const preview = prepareRemotePreview({
-          toolName: call.name,
-          args: call.args,
-          result: { content: rawContent, details: captured?.result.details },
-          isPartial: call.status === "running",
-          isError: call.status === "error" || call.status === "cancelled",
-          executionStarted: true,
-          durationMs: call.durationMs,
-          showImages: false,
-          statusOverride,
-          availability: captured ? (captured.complete ? "complete" : "limited") : "missing",
-        });
+        const capRev = captured?.revision;
+        let cachedPreview = this.nestedRemotePreviews.get(call);
+        let preview: ToolPreview;
+        if (cachedPreview && cachedPreview.callRev === call.revision && cachedPreview.capRev === capRev) {
+          preview = cachedPreview.preview;
+        } else {
+          const rawContent = captured
+            ? captured.result.content
+            : (call.error ? [{ type: "text" as const, text: call.error }] : []);
+          // Let shared classifyRemoteFailureStatus classify timeout/abort errors instead of forcing "failed".
+          const statusOverride = call.status === "error" ? undefined : mapCallStatusToPreview(call.status);
+          preview = prepareRemotePreview({
+            toolName: call.name,
+            args: call.args,
+            result: { content: rawContent, details: captured?.result.details },
+            isPartial: call.status === "running",
+            isError: call.status === "error" || call.status === "cancelled",
+            executionStarted: true,
+            durationMs: call.durationMs,
+            showImages: false,
+            statusOverride,
+            availability: captured ? (captured.complete ? "complete" : "limited") : "missing",
+          });
+          this.nestedRemotePreviews.set(call, { callRev: call.revision, capRev, preview });
+        }
         const head = this.skin.heading(preview, paint, width, "tree");
         const body = renderRemotePreviewBody({
           preview,
@@ -413,11 +387,16 @@ export class CodemodePresentation {
       if (call.name === "edit" || call.name === "write") {
         const renderer = this.natives.get(call.name);
         if (renderer?.renderCall && renderer.renderResult) {
+          let nestedState = this.nestedMutationStates.get(call);
+          if (!nestedState) {
+            nestedState = {};
+            this.nestedMutationStates.set(call, nestedState);
+          }
           const context: ToolRenderContext = {
             ...hints,
             toolCallId: call.id,
             args: call.args,
-            state: {},
+            state: nestedState,
             lastComponent: undefined,
             cwd,
             executionStarted: true,
@@ -437,7 +416,11 @@ export class CodemodePresentation {
             theme,
             context,
           );
-          return [...a.render(width), ...b.render(width)];
+          const out = [...a.render(width), ...b.render(width)];
+          // Release ephemeral components so nested state retains only bounded parsed diff metadata.
+          nestedState.callComponent = undefined;
+          nestedState.resultRenderComponent = undefined;
+          return out;
         }
       }
 

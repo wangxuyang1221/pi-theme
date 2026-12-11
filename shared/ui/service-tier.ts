@@ -102,7 +102,8 @@ function getBadgeWidths(badge: SpeedBadgeVariants): CachedBadgeWidths {
 }
 
 export function isNoColorEnv(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+  const value = process.env.NO_COLOR;
+  return value !== undefined && value.length > 0;
 }
 
 export function normalizeIconStyle(value: unknown): SpeedIconStyle {

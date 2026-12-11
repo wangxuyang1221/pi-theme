@@ -1,13 +1,13 @@
-import { CustomEditor, Theme, type ContextUsage, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ContextUsage, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   setKeybindings,
-  stripTerminalSequences,
   type EditorTheme,
   type TUI,
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { stripTerminalSequencesFast } from "./layout.js";
 import {
   paintEditorFrameMentions,
   resolveMentionPaintSequences,
@@ -17,30 +17,13 @@ import {
   type MentionSpan,
   type VisualLineSlice,
 } from "./skill-mentions.js";
+import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 const FAKE_CURSOR_RE = /\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g;
-
-function getImmutableEditorThemeToken(theme: Theme): object | undefined {
-  if (!theme || typeof theme !== "object") return undefined;
-  const proto = Theme.prototype;
-  if (
-    theme.constructor !== Theme
-    || theme.fg !== proto.fg
-    || theme.bg !== proto.bg
-    || theme.bold !== proto.bold
-    || theme.getFgAnsi !== proto.getFgAnsi
-    || theme.getBgAnsi !== proto.getBgAnsi
-    || theme.getColorMode !== proto.getColorMode
-  ) {
-    return undefined;
-  }
-  const colors = (theme as { colors?: unknown }).colors;
-  return colors !== null && typeof colors === "object" ? colors : undefined;
-}
 
 function shallowLinesEqual(a: readonly string[], b: readonly string[]): boolean {
   if (a.length !== b.length) return false;
@@ -91,7 +74,7 @@ export function tintFakeCursor(line: string, paint: (text: string) => string): s
   if (!line.includes(FAKE_CURSOR_START)) return line;
   return line.replace(
     FAKE_CURSOR_RE,
-    (_match, inner: string) => `${FAKE_CURSOR_START}${paint(stripTerminalSequences(inner))}${FAKE_CURSOR_END}`,
+    (_match, inner: string) => `${FAKE_CURSOR_START}${paint(stripTerminalSequencesFast(inner))}${FAKE_CURSOR_END}`,
   );
 }
 
@@ -100,9 +83,21 @@ export function tintFakeCursor(line: string, paint: (text: string) => string): s
  * `\S` excludes exactly the WhiteSpace/LineTerminator set that `trimStart` removes.
  */
 export function draftLinesStartWithBang(lines: readonly string[]): boolean {
-  for (const line of lines) {
-    const first = line.search(/\S/);
-    if (first !== -1) return line.charCodeAt(first) === 0x21;
+  for (let l = 0; l < lines.length; l++) {
+    const line = lines[l]!;
+    const len = line.length;
+    let i = 0;
+    while (i < len) {
+      const c = line.charCodeAt(i);
+      if (c === 0x20 || (c >= 0x09 && c <= 0x0d)) {
+        i++;
+        continue;
+      }
+      if (c < 0x80) return c === 0x21;
+      const first = line.search(/\S/);
+      if (first !== -1) return line.charCodeAt(first) === 0x21;
+      break;
+    }
   }
   return false;
 }
@@ -125,6 +120,12 @@ export abstract class ProfileEditor extends CustomEditor {
   private bashDraft = false;
   private cachedSourceFrame: CachedSourceFrame | undefined;
   private cachedMentionAnalysis: CachedMentionAnalysis | undefined;
+  private cachedMentionPaint: {
+    themeToken: object;
+    noColor: boolean;
+    paintMode: InlineSkillsPaintMode;
+    seq: { open: string; close: string } | undefined;
+  } | undefined;
   private readonly readThinkingLevel: (() => string) | undefined;
   private readonly readContextUsage: (() => ContextUsage | undefined) | undefined;
   private readonly getInlineSkillsHandle: (() => InlineSkillsHandle | undefined) | undefined;
@@ -174,6 +175,7 @@ export abstract class ProfileEditor extends CustomEditor {
   override invalidate(): void {
     this.cachedSourceFrame = undefined;
     this.cachedMentionAnalysis = undefined;
+    this.cachedMentionPaint = undefined;
     super.invalidate();
   }
 
@@ -299,7 +301,7 @@ export abstract class ProfileEditor extends CustomEditor {
     const style = handle?.getStyle();
     const noColor = isNoColor();
     const theme = this.getTheme();
-    const themeToken = getImmutableEditorThemeToken(theme);
+    const themeToken = getThemeMemoToken(theme);
     const paddingX = this.getEditorPaddingX(1);
     const terminalRows = this.tui.terminal.rows;
     const focused = this.focused;
@@ -349,7 +351,25 @@ export abstract class ProfileEditor extends CustomEditor {
 
     let resolvedPaintSeq: { open: string; close: string } | undefined;
     if (handle && style && bottomBorderIndex > 1) {
-      resolvedPaintSeq = resolveMentionPaintSequences(theme, style, this.inlineSkillsSkin);
+      if (
+        themeToken !== undefined
+        && this.cachedMentionPaint !== undefined
+        && this.cachedMentionPaint.themeToken === themeToken
+        && this.cachedMentionPaint.noColor === noColor
+        && this.cachedMentionPaint.paintMode === style.paint
+      ) {
+        resolvedPaintSeq = this.cachedMentionPaint.seq;
+      } else {
+        resolvedPaintSeq = resolveMentionPaintSequences(theme, style, this.inlineSkillsSkin);
+        if (themeToken !== undefined) {
+          this.cachedMentionPaint = {
+            themeToken,
+            noColor,
+            paintMode: style.paint,
+            seq: resolvedPaintSeq,
+          };
+        }
+      }
       if (resolvedPaintSeq) {
         const state = this.getGuardedEditorState();
         let analysis = this.cachedMentionAnalysis;

@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { loadThemeFromPath } from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+import {
+  initTheme,
+  loadThemeFromPath,
+  setThemeInstance,
+  theme as globalThemeProxy,
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import {
   stripTerminalSequences,
   truncateToWidth,
@@ -28,6 +33,7 @@ import {
   fitToWidth,
   formatHomePath,
   keepEnd,
+  measureVisibleWidth,
   middleEllipsis,
   paintFittedBackground,
   paintForeground,
@@ -40,9 +46,10 @@ import {
   startsWithMarkdownBlock,
   stripLeadingBlankLines,
 } from "../../shared/ui/markdown-prefix.js";
+import { draftLinesStartWithBang } from "../../shared/ui/profile-editor.js";
 import { ToolRenderCache } from "../../shared/ui/render-cache.js";
 import { ResponsiveLinesComponent } from "../../shared/ui/responsive-lines.js";
-import { redactDisplayText } from "../../shared/ui/sanitize.js";
+import { redactDisplayText, redactValueBounded, sanitizeDisplayText } from "../../shared/ui/sanitize.js";
 import {
   getSpeedBadgeVariants,
   selectFittingSpeedVariant,
@@ -50,6 +57,7 @@ import {
 import {
   canMemoizeTheme,
   getEditSyntaxFingerprint,
+  getThemeMemoToken,
 } from "../../shared/ui/syntax-palette.js";
 import { getToolThemeFingerprint } from "../../shared/ui/theme-fingerprint.js";
 import {
@@ -410,4 +418,95 @@ test("aux primitives keep exact semantics across fast paths", () => {
   assert.equal(formatKeyBindings(["escape"], { shortEscape: true }), "esc");
   assert.equal(resolveKeyText({}, undefined, "app.tools.expand"), "ctrl+o");
   assert.equal(resolveKeyHint({}, undefined, "app.tools.expand", "to expand"), "ctrl+o to expand");
+});
+
+test("second-pass fast paths stay byte-exact for CJK fitToWidth, SGR row counting, fused cleanTerminalText, global theme proxy tokens, and redaction", () => {
+  // CJK & fullwidth fast-path width + truncation parity (including odd straddling & combining marks)
+  const cjkSamples = [
+    "检查 $verify-pi-codex-ui 和 $fast-mode 在中英混合输入时的光标定位与颜色恢复。",
+    "\x1b[38;2;120;200;140m中文测试\x1b[39m「全角，标点！」abc",
+    "中\u0301文混合a\u0301bc",
+    "中文\x1b_pi:c\x07继续输入",
+  ];
+  for (const sample of cjkSamples) {
+    assert.equal(measureVisibleWidth(sample), visibleWidth(sample));
+    for (const width of [1, 2, 3, 4, 5, 7, 12, 25, 80]) {
+      for (const ellipsis of ["", "…", "..."]) {
+        for (const pad of [false, true]) {
+          assert.equal(
+            fitToWidth(sample, width, { ellipsis, pad }),
+            truncateToWidth(sample, width, ellipsis, pad),
+            `CJK fitToWidth mismatch width=${width} ellipsis=${JSON.stringify(ellipsis)} pad=${pad} sample=${JSON.stringify(sample)}`,
+          );
+        }
+      }
+    }
+  }
+
+  // Zero-alloc SGR row counting parity (including trailing spaces with active SGR & long words)
+  const sgrLines = [
+    "\x1b[38;2;180;190;254mconst\x1b[39m value = computeLongIdentifierName(alpha, beta, gamma);",
+    "\x1b[31m" + "a".repeat(25) + "   \x1b[39m",
+    "\x1b[32mhello world     ",
+    "\x1b[33m" + " ".repeat(15) + "word\x1b[39m",
+    "\x1b[4m\x1b[38;5;208munderline-long-segment-without-spaces-1234567890\x1b[0m",
+  ];
+  for (const line of sgrLines) {
+    for (const width of [1, 4, 8, 10, 12, 20, 40]) {
+      assert.equal(
+        countWrappedSingleLineFast(line, width),
+        wrapTextWithAnsi(line, width).length,
+        `countWrappedSingleLineFast mismatch width=${width} line=${JSON.stringify(line)}`,
+      );
+    }
+  }
+
+  // Fused cleanTerminalText parity including surrogate pair split across an ANSI sequence
+  assert.equal(cleanTerminalText("\ud83d\x1b[31m\ude00"), "\ud83d\ude00");
+  assert.equal(cleanTerminalText("\x1b[31mPASS\x1b[39m\t\x1b]8;;https://example.com\x07link\x1b]8;;\x07\x00\u202eok"), "PASS  linkok");
+  assert.equal(cleanTerminalText("bare\x1besc"), "bareesc");
+
+  // Zero-regex paintForeground & paintFittedBackground parity
+  const fg = "\x1b[38;2;200;200;200m";
+  const bg = "\x1b[48;2;20;24;32m";
+  assert.equal(
+    paintForeground("a\x1b[31mred\x1b[39mb\x1b[2m\x1b[22;39mc\x1b[0md\x1b[me", fg),
+    `${fg}a\x1b[31mred\x1b[39m${fg}b\x1b[2m\x1b[22;39m${fg}c\x1b[0m${fg}d\x1b[m${fg}e\x1b[39m`,
+  );
+  assert.equal(
+    paintFittedBackground("a\x1b[0mb\x1b[mc", bg, "\x1b[2m"),
+    `${bg}a\x1b[0m${bg}\x1b[2mb\x1b[m${bg}\x1b[2mc\x1b[49m`,
+  );
+
+  // getThemeMemoToken tracks Pi global theme Proxy identity across setThemeInstance switches
+  initTheme("dark", false);
+  const darkTheme = loadThemeFromPath("extensions/codex-ui/themes/codex-pi.json", "truecolor");
+  const lightTheme = loadThemeFromPath("extensions/claude-code-ui/themes/claude-code.json", "truecolor");
+  setThemeInstance(darkTheme);
+  const tokDark = getThemeMemoToken(globalThemeProxy);
+  const fpDark = getToolThemeFingerprint(globalThemeProxy, { syntax: true });
+  assert.ok(tokDark !== undefined);
+  assert.equal(tokDark, getThemeMemoToken(darkTheme));
+  assert.equal(canMemoizeTheme(globalThemeProxy), false);
+  setThemeInstance(lightTheme);
+  const tokLight = getThemeMemoToken(globalThemeProxy);
+  const fpLight = getToolThemeFingerprint(globalThemeProxy, { syntax: true });
+  assert.ok(tokLight !== undefined);
+  assert.notEqual(tokLight, tokDark);
+  assert.notEqual(fpLight, fpDark);
+  initTheme("dark", false);
+
+  // sanitizeDisplayText & redactValueBounded trustPlainData parity
+  assert.equal(sanitizeDisplayText("plain-ascii-value-12345"), "plain-ascii-value-12345");
+  assert.equal(sanitizeDisplayText("Bearer supersecret123456"), "Bearer [redacted]");
+  const parsed = JSON.parse('{"ok":true,"token":"abc","nested":{"path":"src/index.ts","note":"Bearer secret12345678"}}');
+  assert.deepEqual(
+    redactValueBounded(parsed, 4096, { trustPlainData: true }),
+    redactValueBounded(parsed, 4096),
+  );
+
+  // draftLinesStartWithBang ASCII + Unicode whitespace parity
+  assert.equal(draftLinesStartWithBang(["", "   ", "  !ls"]), true);
+  assert.equal(draftLinesStartWithBang(["\u3000!ls"]), true);
+  assert.equal(draftLinesStartWithBang(["  hello !ls"]), false);
 });

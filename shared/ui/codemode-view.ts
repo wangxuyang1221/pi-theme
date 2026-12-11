@@ -1,8 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { inline } from "./codemode-data.js";
 import type { CodemodeCall, CodemodeRow } from "./codemode-model.js";
-import { fitToWidth } from "./layout.js";
+import { fitToWidth, measureVisibleWidth, wrapSingleLineFast } from "./layout.js";
 import {
   createToolPaint,
   formatCompactRemoteArgs,
@@ -25,6 +24,7 @@ const MIN_EXPANDED_CHILD_LINES = 8;
 const MAX_EXPANDED_CHILD_LINES = 40;
 
 const OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\n(?:\n)?Output:\n/u;
+const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 const redactedOutputCache = new WeakMap<CodemodeRow, { revision: number; skinnedTrimmed?: string; unskinnedPayload?: string }>();
 
 function getMemoizedSkinnedPayload(row: CodemodeRow): string {
@@ -56,31 +56,6 @@ function getMemoizedUnskinnedPayload(row: CodemodeRow): string {
   const payload = redactDisplayText(row.output.replace(OUTPUT_HEADER_RE, ""));
   entry.unskinnedPayload = payload;
   return payload;
-}
-
-function fitsSingleLineAscii(line: string, width: number): boolean {
-  let visible = 0;
-  for (let i = 0; i < line.length; i++) {
-    const code = line.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) {
-      if (++visible > width) return false;
-      continue;
-    }
-    if (code === 0x1b && i + 1 < line.length && line.charCodeAt(i + 1) === 0x5b) {
-      let j = i + 2;
-      while (j < line.length) {
-        const c = line.charCodeAt(j);
-        if (c >= 0x20 && c <= 0x3f) { j++; continue; }
-        if (c === 0x6d) break;
-        return false;
-      }
-      if (j >= line.length) return false;
-      i = j;
-      continue;
-    }
-    return false;
-  }
-  return true;
 }
 
 export const callLabel = (call: CodemodeCall): string => {
@@ -178,7 +153,7 @@ function renderSkinnedCodemodeTree(
   if (section === "full" || section === "header" || section === "call_title") {
     lines.push(skin.scriptHeading(headingModel, paint, width, section === "call_title"));
     if (section === "header" || section === "call_title") {
-      return lines.map((line) => fitToWidth(line, width, { ellipsis: "…" }));
+      return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
     }
   }
 
@@ -196,7 +171,7 @@ function renderSkinnedCodemodeTree(
     const isLast = index === visible.length - 1 && visible.length === row.calls.length;
     if (expanded && child) {
       const prefix = skin.formatCodemodeChildPrefix(call.depth, isLast, paint);
-      const prefixWidth = visibleWidth(prefix.first);
+      const prefixWidth = measureVisibleWidth(prefix.first);
       const contentWidth = Math.max(1, width - prefixWidth);
       const body = child(call, contentWidth, theme);
       if (body.length > 0) {
@@ -302,7 +277,7 @@ function renderSkinnedCodemodeTree(
     lines.push(skin.formatCodemodeNotice("dim", "/inspect · Calls / Script / Output", paint, width));
   }
 
-  return lines.map((line) => fitToWidth(line, width, { ellipsis: "…" }));
+  return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
 }
 
 export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTreeOptions): string[] {
@@ -321,7 +296,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
       : `${expanded ? "▾" : "▸"} Codemode · ${scriptLabels[row.status]}${row.durationMs === undefined ? "" : ` · ${duration(row.durationMs)}`}`;
     lines.push(theme.fg(section === "call_title" ? "toolTitle" : color, theme.bold(label)));
     if (section === "header" || section === "call_title") {
-      return lines.map((line) => fitToWidth(line, width, { ellipsis: "…" }));
+      return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
     }
   }
 
@@ -337,11 +312,13 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   for (const [index, call] of visible.entries()) {
     const indent = "  " + "  ".repeat(Math.min(call.depth, 6));
     const branch = `${indent}${index === visible.length - 1 && visible.length === row.calls.length ? "└─" : "├─"} `;
-    const contentWidth = Math.max(1, width - visibleWidth(branch));
+    const branchWidth = measureVisibleWidth(branch);
+    const contentWidth = Math.max(1, width - branchWidth);
     const body = expanded && child ? child(call, contentWidth, theme) : [];
     if (body.length) {
+      const contIndent = " ".repeat(branchWidth);
       for (const [n, text] of body.entries()) {
-        lines.push((n === 0 ? branch : " ".repeat(visibleWidth(branch))) + text);
+        lines.push((n === 0 ? branch : contIndent) + text);
       }
     } else {
       const costPart = call.cost ? ` · ${formatModelCost(call.cost)}` : "";
@@ -408,7 +385,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   if (expanded) {
     lines.push(theme.fg("dim", "  /inspect · Calls / Script / Output"));
   }
-  return lines.map((line) => fitToWidth(line, width, { ellipsis: "…" }));
+  return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
 }
 
 export type InspectorTab = "Calls" | "Script" | "Output";
@@ -424,7 +401,7 @@ export function renderInspector(
   detail: readonly string[],
   footer: readonly [string, string] = ["Tab: view · ↑↓: call · PgUp/PgDn: scroll", "Esc: close"],
 ): string[] {
-  const fit = (line: string) => fitToWidth(line, width, { ellipsis: "…" });
+  const fit = (line: string) => fitToWidth(line, width, ELLIPSIS_OPTIONS);
   const lines = [
     theme.bold(`Codemode inspector · ${scriptLabels[row.status]}`),
     (["Calls", "Script", "Output"] as const).map((tab) => (tab === state.tab ? `[${tab}]` : tab)).join("  "),
@@ -440,9 +417,9 @@ export function renderInspector(
       const left = fitToWidth(
         call ? `${start + i === state.selected ? ">" : " "} ${callLabel(call)} · ${call.status}` : "",
         leftWidth,
-        { ellipsis: "…" },
+        ELLIPSIS_OPTIONS,
       );
-      lines.push(left + " ".repeat(Math.max(0, leftWidth - visibleWidth(left))) + " │ " + (body[i] ?? ""));
+      lines.push(left + " ".repeat(Math.max(0, leftWidth - measureVisibleWidth(left))) + " │ " + (body[i] ?? ""));
     }
   } else {
     lines.push(...body);
@@ -454,13 +431,13 @@ export function renderInspector(
 export function wrapDetail(lines: readonly string[], width: number): string[] {
   const safeWidth = Math.max(1, width);
   const out: string[] = [];
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
     if (line.length === 0) {
       out.push("");
-    } else if (fitsSingleLineAscii(line, safeWidth)) {
-      out.push(line);
     } else {
-      for (const wrapped of wrapTextWithAnsi(line, safeWidth)) out.push(wrapped);
+      const wrapped = wrapSingleLineFast(line, safeWidth);
+      for (let j = 0; j < wrapped.length; j++) out.push(wrapped[j]!);
     }
   }
   return out;

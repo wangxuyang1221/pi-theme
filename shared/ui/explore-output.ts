@@ -1,5 +1,6 @@
 import {
   fastVisibleWidth,
+  hostAnsiCodeLength,
   stripTerminalSequencesFast,
   wrapTextWithAnsiFast,
 } from "./layout.js";
@@ -41,28 +42,11 @@ function isStrippedControlOrBidi(code: number): boolean {
   return false;
 }
 
-/**
- * Strip ANSI/terminal sequences and unsafe control/bidi/lone-surrogate code points
- * while expanding tabs to 2 spaces. Single-pass zero-alloc on clean ASCII lines.
- */
-export function cleanTerminalText(text: string): string {
-  const len = text.length;
-  let i = 0;
-  while (i < len) {
-    const c = text.charCodeAt(i);
-    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
-      i++;
-    } else {
-      break;
-    }
-  }
-  if (i === len) return text;
-
-  const source = text.indexOf("\x1b", i) !== -1 ? stripTerminalSequencesFast(text) : text;
+function cleanStrippedText(source: string, startAt = 0): string {
   const sLen = source.length;
   let chunks: string[] | undefined;
   let copyFrom = 0;
-  let j = source === text ? i : 0;
+  let j = startAt;
 
   while (j < sLen) {
     const c = source.charCodeAt(j);
@@ -106,6 +90,103 @@ export function cleanTerminalText(text: string): string {
   if (!chunks) return source;
   if (copyFrom < sLen) chunks.push(source.slice(copyFrom));
   return chunks.length === 1 ? chunks[0]! : chunks.join("");
+}
+
+/**
+ * Strip ANSI/terminal sequences and unsafe control/bidi/lone-surrogate code points
+ * while expanding tabs to 2 spaces. Single-pass zero-alloc on clean ASCII lines and
+ * fused single-pass chunk-slicing on ANSI-styled lines.
+ */
+export function cleanTerminalText(text: string): string {
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (i === len) return text;
+
+  let out = "";
+  let dirty = false;
+  let copyFrom = 0;
+
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
+      i++;
+      continue;
+    }
+    if (c === 0x1b) {
+      dirty = true;
+      if (i > copyFrom) out += text.slice(copyFrom, i);
+      if (i + 1 < len) {
+        const next = text.charCodeAt(i + 1);
+        if (next === 0x5b) {
+          let j = i + 2;
+          let matched = false;
+          while (j < len) {
+            const b = text.charCodeAt(j);
+            if (b === 0x6d || b === 0x47 || b === 0x4b || b === 0x48 || b === 0x4a) {
+              i = j + 1;
+              matched = true;
+              break;
+            }
+            j++;
+          }
+          if (!matched) i++;
+        } else if (next === 0x5d || next === 0x5f) {
+          const seqLen = hostAnsiCodeLength(text, i);
+          i += seqLen > 0 ? seqLen : 1;
+        } else {
+          i++;
+        }
+      } else {
+        i++;
+      }
+      copyFrom = i;
+      continue;
+    }
+    if (c === 0x09) {
+      dirty = true;
+      out += i > copyFrom ? text.slice(copyFrom, i) + "  " : "  ";
+      i++;
+      copyFrom = i;
+      continue;
+    }
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (i + 1 < len) {
+        const low = text.charCodeAt(i + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          i += 2;
+          continue;
+        }
+        // An escape sequence between a high surrogate and a low surrogate can join them after stripping.
+        if (low === 0x1b) {
+          return cleanStrippedText(stripTerminalSequencesFast(text), 0);
+        }
+      }
+      dirty = true;
+      if (i > copyFrom) out += text.slice(copyFrom, i);
+      i++;
+      copyFrom = i;
+      continue;
+    }
+    if ((c >= 0xdc00 && c <= 0xdfff) || isStrippedControlOrBidi(c)) {
+      dirty = true;
+      if (i > copyFrom) out += text.slice(copyFrom, i);
+      i++;
+      copyFrom = i;
+      continue;
+    }
+    i++;
+  }
+
+  if (!dirty) return text;
+  return copyFrom < len ? out + text.slice(copyFrom) : out;
 }
 
 function hasUnclosedEscapeInRange(text: string, start: number, end: number): boolean {
@@ -299,9 +380,40 @@ export function parseExploreOutput(
   const hasGrepContext = kind === "grep" && typeof args.context === "number" && args.context > 0;
   let itemCount = 0;
   for (let i = 0; i < bodyLines.length; i++) {
-    const lineTrimmed = bodyLines[i]!.trim();
-    if (lineTrimmed.length === 0) continue;
-    if (hasGrepContext && lineTrimmed === "--") continue;
+    const line = bodyLines[i]!;
+    const len = line.length;
+    if (len === 0) continue;
+    // Fast-path common ASCII lines without allocating a trimmed copy.
+    let start = 0;
+    while (start < len) {
+      const c = line.charCodeAt(start);
+      if (c === 0x20 || c === 0x09) start++;
+      else break;
+    }
+    if (start === len) continue;
+    let end = len;
+    while (end > start) {
+      const c = line.charCodeAt(end - 1);
+      if (c === 0x20 || c === 0x09) end--;
+      else break;
+    }
+    const first = line.charCodeAt(start);
+    const last = line.charCodeAt(end - 1);
+    if (first >= 0x80 || last >= 0x80 || first < 0x20 || last < 0x20) {
+      const lineTrimmed = line.trim();
+      if (lineTrimmed.length === 0) continue;
+      if (hasGrepContext && lineTrimmed === "--") continue;
+      itemCount++;
+      continue;
+    }
+    if (
+      hasGrepContext
+      && end - start === 2
+      && first === 0x2d
+      && last === 0x2d
+    ) {
+      continue;
+    }
     itemCount++;
   }
   return { bodyLines, notices, itemCount, hasGrepContext };

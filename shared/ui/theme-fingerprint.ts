@@ -1,8 +1,8 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { canMemoizeTheme, getEditSyntaxFingerprint, hasOwnThemeMethodOverride } from "./syntax-palette.js";
+import { canMemoizeTheme, getEditSyntaxFingerprint, getThemeMemoToken } from "./syntax-palette.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
-export { canMemoizeTheme };
+export { canMemoizeTheme, getThemeMemoToken };
 
 const TOOL_FG_TOKENS: readonly ThemeColor[] = [
   "text",
@@ -28,7 +28,7 @@ const TOOL_BG_TOKENS: readonly ThemeBg[] = [
 
 const MAX_INTERNED_SIGNATURES = 4096;
 
-const themeIdByInstance = new WeakMap<Theme, string>();
+const themeIdByToken = new WeakMap<object, string>();
 const themeIdByPayload = new Map<string, string>();
 let nextThemeId = 0;
 
@@ -73,24 +73,21 @@ function computeStaticThemePayload(theme: Theme): string {
  */
 export function getToolThemeFingerprint(
   theme: Theme,
-  options: ThemeFingerprintOptions = {},
+  options?: ThemeFingerprintOptions,
 ): string {
-  let baseId = theme && typeof theme === "object" ? themeIdByInstance.get(theme) : undefined;
-  if (baseId !== undefined && hasOwnThemeMethodOverride(theme)) {
-    themeIdByInstance.delete(theme);
-    baseId = undefined;
-  }
+  const token = getThemeMemoToken(theme);
+  let baseId = token !== undefined ? themeIdByToken.get(token) : undefined;
   if (baseId === undefined) {
     baseId = internThemePayload(computeStaticThemePayload(theme));
-    if (canMemoizeTheme(theme)) themeIdByInstance.set(theme, baseId);
+    if (token !== undefined) themeIdByToken.set(token, baseId);
   }
 
   const noColor = isNoColor() ? "1" : "0";
   const appearance = theme.appearance ?? "";
   const bold = theme.bold("x");
   const boldTag = bold === "\x1b[1mx\x1b[22m" ? "b1" : bold === "x" ? "b0" : `:${bold}`;
-  const syntax = options.syntax ? getEditSyntaxFingerprint(theme) : "";
-  const extra = options.extra ?? "";
+  const syntax = options?.syntax ? getEditSyntaxFingerprint(theme) : "";
+  const extra = options?.extra ?? "";
 
   if (extra.length === 0) {
     return syntax.length === 0

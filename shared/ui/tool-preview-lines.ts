@@ -11,11 +11,13 @@ import { cleanTerminalText } from "./explore-output.js";
 
 const OVERLAY_BG_RESET_RE = /\x1b\[(?:0?|49)m/gu;
 const BACKGROUND_RESET = "\x1b[49m";
+const PAD_OPTIONS = { pad: true } as const;
 
 export const DEFAULT_COLLAPSED_SCAN_CHARS = 8192;
 
 export function isNoColor(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+  const value = process.env.NO_COLOR;
+  return value !== undefined && value.length > 0;
 }
 
 export interface VisualPreviewResult {
@@ -99,7 +101,7 @@ export function paintOverlayBackground(
 ): string {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
-  const fitted = fitToWidth(line, safeWidth, { pad: true });
+  const fitted = fitToWidth(line, safeWidth, PAD_OPTIONS);
   if (!bgAnsi || isNoColor()) return fitted;
   if (!fitted.includes("\x1b[0m") && !fitted.includes("\x1b[m") && !fitted.includes("\x1b[49m")) {
     return `${bgAnsi}${fitted}${BACKGROUND_RESET}`;

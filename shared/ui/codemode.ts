@@ -6,20 +6,24 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { matchesKey, type Component } from "@earendil-works/pi-tui";
 import { CodemodeStore, type CodemodeRow } from "./codemode-model.js";
-import { CodemodePresentation, getImmutableThemeToken, isHighlightGrammarFull } from "./codemode-presentation.js";
+import { CodemodePresentation } from "./codemode-presentation.js";
 import { callLabel, renderInspector, type CodemodeTreeSection, type InspectorState } from "./codemode-view.js";
 import { record } from "./codemode-data.js";
-import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
-import { fitToWidth, normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
+import { hostKeybindingHints, resolveKeyHint, resolveKeyText, type HostKeybindingHints } from "./keybinding-hints.js";
+import { fitToWidth, measureVisibleWidth, normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
 import {
   createToolPaint,
   type NestedExtraRenderer,
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
+import { getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor, paintOverlayBackground } from "./tool-preview-lines.js";
+
+const ASCII_ELLIPSIS_OPTIONS = { ellipsis: "..." } as const;
 
 type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 interface RowView extends Component {
@@ -178,10 +182,10 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         const effectiveSection = resolveSection ? resolveSection(liveRow) : this.section;
         const pad = resolveOutputPad(width, this.outputPad);
         const resultsRevision = this.expanded || current.failures.size > 0 ? current.resultsRevision : 0;
-        const themeToken = getImmutableThemeToken(this.theme);
+        const themeToken = getThemeMemoToken(this.theme);
         const noColor = isNoColor();
         const appearance = themeToken ? (this.theme.appearance ?? "") : undefined;
-        const grammarFull = themeToken && this.expanded ? isHighlightGrammarFull(this.theme) : false;
+        const grammarFull = themeToken && this.expanded ? getHighlightGrammarEpoch(this.theme) === "full" : false;
 
         if (
           paddedSource !== undefined
@@ -206,8 +210,10 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         }
 
         if (cachedExpandKey === undefined) {
-          cachedExpandKey = this.hints.keyText("app.tools.expand");
-          cachedExpandHint = cachedExpandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
+          cachedExpandKey = resolveKeyText(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys, "app.tools.expand");
+          cachedExpandHint = cachedExpandKey
+            ? resolveKeyHint(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys, "app.tools.expand", "to expand")
+            : "";
         }
         const tree = presentation.tree(
           current,
@@ -469,18 +475,18 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
                   },
                   paint,
                 )
-                .map((line) => fitToWidth(line, width, { ellipsis: "..." }));
+                .map((line) => fitToWidth(line, width, ASCII_ELLIPSIS_OPTIONS));
             }
             const body = renderInspector(row, state, theme, inner, height, detail, footer);
             const bgAnsi = typeof theme.getBgAnsi === "function" ? theme.getBgAnsi("toolPendingBg") : "";
             return [
               theme.fg("borderMuted", `┌${"─".repeat(Math.max(0, width - 2))}┐`),
               ...body.map((line) => {
-                const padded = `│ ${line}${" ".repeat(Math.max(0, inner - visibleWidth(line)))} │`;
+                const padded = `│ ${line}${" ".repeat(Math.max(0, inner - measureVisibleWidth(line)))} │`;
                 return bgAnsi ? paintOverlayBackground(padded, width, bgAnsi) : theme.bg("toolPendingBg", padded);
               }),
               theme.fg("borderMuted", `└${"─".repeat(Math.max(0, width - 2))}┘`),
-            ].map((line) => fitToWidth(line, width, { ellipsis: "..." }));
+            ].map((line) => fitToWidth(line, width, ASCII_ELLIPSIS_OPTIONS));
           },
           handleInput(data) {
             if (keys.matches(data, "tui.select.cancel")) {

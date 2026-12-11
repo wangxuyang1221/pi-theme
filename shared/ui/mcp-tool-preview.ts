@@ -481,7 +481,11 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     try {
       parsedRawJson = JSON.parse(trimmedRaw);
       hasParsedRawJson = true;
-      const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, { maxDepth: 12, maxNodes: 2048 });
+      const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, {
+        maxDepth: 12,
+        maxNodes: 2048,
+        trustPlainData: true,
+      });
       if (!redactedJson.complete) {
         availability = "limited";
       }

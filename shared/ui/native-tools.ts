@@ -1,6 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path";
 import {
-  Theme,
   createBashToolDefinition,
   createEditToolDefinition,
   createReadToolDefinition,
@@ -11,6 +10,7 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type KeybindingsManager,
+  type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
@@ -20,9 +20,13 @@ import {
   executionDefinitionCache,
   type CodexExecutionOptions,
 } from "./execution-settings.js";
-import { getEditSyntaxFingerprint } from "./syntax-palette.js";
+import {
+  getEditSyntaxFingerprint,
+  getHighlightGrammarEpoch,
+} from "./syntax-palette.js";
+import { getThemeMemoToken, getToolThemeFingerprint } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
-import { bindingText, type HostKeybindingHints } from "./keybinding-hints.js";
+import { resolveKeyText, type HostKeybindingHints } from "./keybinding-hints.js";
 import { sanitizeDiffSource } from "./diff-source.js";
 import { BashGroups, type BashGroupRowState } from "./bash-groups.js";
 import { ReadGroups } from "./read-groups.js";
@@ -38,45 +42,9 @@ import type { BashGroup } from "./bash-groups.js";
 const MAX_DIFF_HIGHLIGHT_CHARS = 4096;
 const MAX_SHORT_HIGHLIGHT_LINE_CHARS = 160;
 const MAX_SHORT_HIGHLIGHT_ENTRIES = 2048;
+const DISPLAY_DIFF_LINE_RE = /^\s*(\d+)(?:\s(.*))?$/u;
+const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;
 
-let nativeGrammarsFull = false;
-
-function isNativeHighlightGrammarFull(theme: Theme): boolean {
-  if (nativeGrammarsFull) return true;
-  try {
-    const sample = "SELECT 1;";
-    if (highlightCode(sample, "sql")[0] !== theme.fg("mdCodeBlock", sample)) {
-      nativeGrammarsFull = true;
-      return true;
-    }
-  } catch {
-    // Stay in eager epoch on stub hosts without syntax highlighters.
-  }
-  return false;
-}
-
-function getImmutableNativeThemeToken(theme: Theme): object | undefined {
-  if (!theme || typeof theme !== "object") return undefined;
-  const proto = Theme.prototype;
-  if (
-    theme.constructor !== Theme
-    || theme.fg !== proto.fg
-    || theme.bg !== proto.bg
-    || theme.bold !== proto.bold
-    || theme.getFgAnsi !== proto.getFgAnsi
-    || theme.getBgAnsi !== proto.getBgAnsi
-    || theme.getColorMode !== proto.getColorMode
-  ) {
-    return undefined;
-  }
-  const colors = (theme as { colors?: unknown }).colors;
-  return colors !== null && typeof colors === "object" ? colors : undefined;
-}
-
-const editFpIntern = new Map<string, string>();
-let nextEditFpId = 1;
-const editThemeFpCache = new WeakMap<object, Map<string, string>>();
-const editSyntaxFpCache = new WeakMap<object, Map<string, string>>();
 const shortHighlightByCache = new WeakMap<ToolRenderCache, { scope: RenderCacheScope; map: Map<string, string> }>();
 const emptyComponents = new WeakSet<ResponsiveLinesComponent>();
 const EMPTY_RENDERER = (): string[] => [];
@@ -88,52 +56,6 @@ function getShortHighlightMap(renderCache: ToolRenderCache): Map<string, string>
     shortHighlightByCache.set(renderCache, entry);
   }
   return entry.map;
-}
-
-function internEditFp(full: string): string {
-  let id = editFpIntern.get(full);
-  if (id === undefined) {
-    id = `e${nextEditFpId++}`;
-    editFpIntern.set(full, id);
-  }
-  return id;
-}
-
-function getCachedEditSyntaxKey(theme: Theme): string {
-  const token = getImmutableNativeThemeToken(theme);
-  if (!token) return getEditSyntaxFingerprint(theme);
-  const grammar = isNativeHighlightGrammarFull(theme) ? "1" : "0";
-  let bySlot = editSyntaxFpCache.get(token);
-  let id = bySlot?.get(grammar);
-  if (id === undefined) {
-    id = internEditFp(getEditSyntaxFingerprint(theme));
-    if (!bySlot) {
-      bySlot = new Map();
-      editSyntaxFpCache.set(token, bySlot);
-    }
-    bySlot.set(grammar, id);
-  }
-  return id;
-}
-
-function getCachedEditThemeKey(theme: Theme): string {
-  const token = getImmutableNativeThemeToken(theme);
-  if (!token) return getEditResultThemeFingerprint(theme);
-  const noColor = isNoColor() ? "1" : "0";
-  const appearance = theme.appearance ?? "";
-  const boldSample = theme.bold("x");
-  const slot = `${noColor}\0${appearance}\0${boldSample}`;
-  let bySlot = editThemeFpCache.get(token);
-  let id = bySlot?.get(slot);
-  if (id === undefined) {
-    id = internEditFp(getEditResultThemeFingerprint(theme));
-    if (!bySlot) {
-      bySlot = new Map();
-      editThemeFpCache.set(token, bySlot);
-    }
-    bySlot.set(slot, id);
-  }
-  return id;
 }
 
 function highlightDiffLineMemoized(
@@ -493,7 +415,7 @@ export function registerTools(
       const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
       const isNewComp = component !== state.callComponent;
       state.callComponent = component;
-      const themeToken = getImmutableNativeThemeToken(theme);
+      const themeToken = getThemeMemoToken(theme);
       const noColor = isNoColor();
       const appearance = themeToken ? (theme.appearance ?? "") : undefined;
       if (
@@ -552,7 +474,7 @@ export function registerTools(
       const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
       const isNewComp = component !== state.callComponent;
       state.callComponent = component;
-      const themeToken = getImmutableNativeThemeToken(theme);
+      const themeToken = getThemeMemoToken(theme);
       const noColor = isNoColor();
       const appearance = themeToken ? (theme.appearance ?? "") : undefined;
       if (
@@ -639,7 +561,7 @@ export function registerTools(
       }
       const outputPad = normalizeOutputPad(context.outputPad);
       const expandKeys = formatExpandKeys(services, context);
-      const themeToken = getImmutableNativeThemeToken(theme);
+      const themeToken = getThemeMemoToken(theme);
       const noColor = isNoColor();
       const appearance = themeToken ? (theme.appearance ?? "") : undefined;
       if (
@@ -702,7 +624,7 @@ export function parseDisplayDiff(diff: string): DisplayDiffLine[] {
     const body = marker === "+" || marker === "-" || marker === " "
       ? line.slice(1)
       : line;
-    const match = body.match(/^\s*(\d+)(?:\s(.*))?$/u);
+    const match = body.match(DISPLAY_DIFF_LINE_RE);
     if (!match && kind === "context" && body.trim() === "...") {
       return { kind: "hunk", lineNumber: undefined, text: "⋮" };
     }
@@ -723,16 +645,18 @@ export function parseUnifiedPatch(patch: string): DisplayDiffLine[] {
   let inHunk = false;
 
   for (const line of patch.split("\n")) {
-    const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u);
-    if (hunk) {
-      if (hunkCount > 0) {
-        parsed.push({ kind: "hunk", lineNumber: undefined, text: "⋮" });
+    if (line.charCodeAt(0) === 0x40 && line.charCodeAt(1) === 0x40) {
+      const hunk = UNIFIED_HUNK_RE.exec(line);
+      if (hunk) {
+        if (hunkCount > 0) {
+          parsed.push({ kind: "hunk", lineNumber: undefined, text: "⋮" });
+        }
+        oldLine = Number.parseInt(hunk[1] ?? "0", 10);
+        newLine = Number.parseInt(hunk[2] ?? "0", 10);
+        hunkCount += 1;
+        inHunk = true;
+        continue;
       }
-      oldLine = Number.parseInt(hunk[1] ?? "0", 10);
-      newLine = Number.parseInt(hunk[2] ?? "0", 10);
-      hunkCount += 1;
-      inHunk = true;
-      continue;
     }
     if (!inHunk || line.startsWith("\\ No newline at end of file")) continue;
 
@@ -867,10 +791,10 @@ function renderMutationResult(
     });
   }
   const component = getResponsiveComponent(context.lastComponent);
-  const themeToken = getImmutableNativeThemeToken(theme);
+  const themeToken = getThemeMemoToken(theme);
   const noColor = isNoColor();
   const appearance = themeToken ? (theme.appearance ?? "") : "";
-  const grammar = themeToken ? (isNativeHighlightGrammarFull(theme) ? "1" : "0") : "";
+  const grammar = themeToken ? getHighlightGrammarEpoch(theme) : "";
   const sig = `${path}\0${tool}\0${outputPad}\0${options.expanded ? "1" : "0"}\0${expandKeys}\0${noColor ? "1" : "0"}\0${appearance}\0${grammar}`;
   if (
     component === state.resultRenderComponent
@@ -959,8 +883,10 @@ function getEditResultLayout(
 ): string[] {
   if (!diffLines) return [layout.applied(theme, width)];
   const cache = state.cache!;
-  const syntaxKey = getCachedEditSyntaxKey(theme);
-  const themeKey = getCachedEditThemeKey(theme);
+  const syntaxKey = getEditSyntaxFingerprint(theme);
+  const themeKey = getThemeMemoToken(theme) !== undefined
+    ? getToolThemeFingerprint(theme)
+    : getEditResultThemeFingerprint(theme);
   const key = ["edit-layout", cache.identity(diffLines), width, expanded,
     path, tool, themeKey, syntaxKey, expandKeys].join("\0");
   return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, state.preparedPureAddition ?? diffLines.every(line => line.kind === "added" || line.kind === "hunk"), expanded, path, theme, width, cache, syntaxKey, expandKeys, tool, renderCache));
@@ -1002,9 +928,11 @@ function renderEditResult(
 }
 
 function formatExpandKeys(services: ToolRenderServices, context: object): string {
-  const hintCtx = context as Partial<HostKeybindingHints>;
-  if (typeof hintCtx.keyText === "function") return hintCtx.keyText("app.tools.expand");
-  return bindingText(services.getKeybindings?.(), "app.tools.expand");
+  return resolveKeyText(
+    context as Partial<HostKeybindingHints>,
+    services.getKeybindings?.(),
+    "app.tools.expand",
+  );
 }
 
 function parseEditDiff(details: MutationDiffDetails): DisplayDiffLine[] {

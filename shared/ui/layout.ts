@@ -5,9 +5,12 @@ import {
 } from "@earendil-works/pi-tui";
 
 const BACKGROUND_RESET = "\x1b[49m";
-const FULL_SGR_RESET = /\x1b\[(?:0)?m/g;
-const TEXT_COLOR_RESET = /\x1b\[(?:0?|39|22;39)m/g;
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+const PAD_OPTIONS = { pad: true } as const;
+let graphemeSegmenter: Intl.Segmenter | undefined;
+
+function getGraphemeSegmenter(): Intl.Segmenter {
+  return (graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" }));
+}
 
 declare const visualRowCountBrand: unique symbol;
 
@@ -71,10 +74,10 @@ export function padOutputLines(
  * that always form standalone width-1 grapheme clusters in host `pi-tui`.
  */
 function isSingleCellUiGlyph(code: number): boolean {
+  if (code < 0x2013) {
+    return code === 0x00b7 || code === 0x00d7 || code === 0x03c0;
+  }
   switch (code) {
-    case 0x00b7: // · (note: matches cjkBreakRegex; excluded from fast word-wrap)
-    case 0x00d7: // ×
-    case 0x03c0: // π
     case 0x2013: // –
     case 0x2014: // —
     case 0x2022: // •
@@ -134,14 +137,22 @@ function isSingleCellUiGlyph(code: number): boolean {
   }
 }
 
-function isSingleCellFastChar(code: number): boolean {
-  if (code >= 0x20 && code <= 0x7e) return true;
+function isSingleCellNonAsciiFastChar(code: number): boolean {
   if (code >= 0x2500 && code <= 0x259f) return true;
   if (code >= 0x2800 && code <= 0x28ff) return true;
   return isSingleCellUiGlyph(code);
 }
 
-/** Same as `isSingleCellFastChar` minus U+00B7 (which matches host `cjkBreakRegex`). */
+/** Verified standalone BMP CJK / fullwidth characters that always occupy 2 cells in host `pi-tui`. */
+function isWideCjkFastChar(code: number): boolean {
+  return (
+    (code >= 0x4e00 && code <= 0x9fff)
+    || (code >= 0x3000 && code <= 0x3029)
+    || (code >= 0xff01 && code <= 0xff60)
+  );
+}
+
+/** Same as single-cell fast chars minus U+00B7 (which matches host `cjkBreakRegex`). */
 function isSingleCellWrapChar(code: number): boolean {
   if (code >= 0x20 && code <= 0x7e) return true;
   if (code === 0x00b7) return false;
@@ -156,7 +167,7 @@ function isHostCsiFinalByte(code: number): boolean {
 }
 
 /** Exact length of an ANSI/OSC/APC sequence recognized by host `pi-tui`, or 0 if none. */
-function hostAnsiCodeLength(str: string, pos: number): number {
+export function hostAnsiCodeLength(str: string, pos: number): number {
   const len = str.length;
   if (pos >= len || str.charCodeAt(pos) !== 0x1b) return 0;
   const next = str.charCodeAt(pos + 1);
@@ -182,13 +193,29 @@ function hostAnsiCodeLength(str: string, pos: number): number {
 export function stripTerminalSequencesFast(text: string): string {
   let esc = text.indexOf("\x1b");
   if (esc === -1) return text;
-  let chunks: string[] | undefined;
+  const len = text.length;
+  let out = "";
+  let dirty = false;
   let copyFrom = 0;
   while (esc !== -1) {
-    const seqLen = hostAnsiCodeLength(text, esc);
+    let seqLen = 0;
+    if (esc + 1 < len) {
+      const next = text.charCodeAt(esc + 1);
+      if (next === 0x5b) {
+        for (let j = esc + 2; j < len; j++) {
+          const c = text.charCodeAt(j);
+          if (c === 0x6d || c === 0x47 || c === 0x4b || c === 0x48 || c === 0x4a) {
+            seqLen = j + 1 - esc;
+            break;
+          }
+        }
+      } else if (next === 0x5d || next === 0x5f) {
+        seqLen = hostAnsiCodeLength(text, esc);
+      }
+    }
     if (seqLen > 0) {
-      if (!chunks) chunks = [];
-      if (esc > copyFrom) chunks.push(text.slice(copyFrom, esc));
+      dirty = true;
+      if (esc > copyFrom) out += text.slice(copyFrom, esc);
       esc += seqLen;
       copyFrom = esc;
     } else {
@@ -196,9 +223,8 @@ export function stripTerminalSequencesFast(text: string): string {
     }
     esc = text.indexOf("\x1b", esc);
   }
-  if (!chunks) return text;
-  if (copyFrom < text.length) chunks.push(text.slice(copyFrom));
-  return chunks.length === 1 ? chunks[0]! : chunks.join("");
+  if (!dirty) return text;
+  return copyFrom < len ? out + text.slice(copyFrom) : out;
 }
 
 /** Skip a strict CSI (parameter/intermediate + host final byte) or APC sequence, returning end index or -1. */
@@ -245,22 +271,68 @@ function fastAnsiWidth(text: string, maxWidth: number): number {
   const length = text.length;
   while (i < length) {
     const code = text.charCodeAt(i);
-    if (isSingleCellFastChar(code)) {
+    if (code >= 0x20 && code <= 0x7e) {
+      const runStart = i;
+      i++;
+      while (i < length) {
+        const c = text.charCodeAt(i);
+        if (c >= 0x20 && c <= 0x7e) i++;
+        else break;
+      }
+      width += i - runStart;
+      if (width > maxWidth) return -1;
+      continue;
+    }
+    if (code === 0x1b) {
+      if (i + 1 >= length) return -1;
+      const introducer = text.charCodeAt(i + 1);
+      if (introducer === 0x5b) {
+        let j = i + 2;
+        while (j < length) {
+          const byte = text.charCodeAt(j);
+          if (byte >= 0x20 && byte <= 0x3f) {
+            j++;
+            continue;
+          }
+          if (byte === 0x6d || byte === 0x47 || byte === 0x4b || byte === 0x48 || byte === 0x4a) {
+            i = j + 1;
+            break;
+          }
+          return -1;
+        }
+        if (j >= length) return -1;
+        continue;
+      }
+      const next = skipFastCsiOrApc(text, i, length);
+      if (next < 0) return -1;
+      i = next;
+      continue;
+    }
+    if (isSingleCellNonAsciiFastChar(code)) {
       if (++width > maxWidth) return -1;
       i++;
       continue;
     }
-    if (code !== 0x1b) return -1;
-    const next = skipFastCsiOrApc(text, i, length);
-    if (next < 0) return -1;
-    i = next;
+    if (isWideCjkFastChar(code)) {
+      width += 2;
+      if (width > maxWidth) return -1;
+      i++;
+      continue;
+    }
+    return -1;
   }
   return width;
 }
 
-/** Exact visible width for fast single-cell/CSI/APC strings, or -1 if host `visibleWidth` is needed. */
+/** Exact visible width for fast single-cell/CJK/CSI/APC strings, or -1 if host `visibleWidth` is needed. */
 export function fastVisibleWidth(text: string): number {
   return fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+}
+
+/** Measure exact visible width using the fast path before falling back to host `visibleWidth`. */
+export function measureVisibleWidth(text: string): number {
+  const fast = fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+  return fast >= 0 ? fast : visibleWidth(text);
 }
 
 function measureWidth(text: string): number {
@@ -278,14 +350,14 @@ function fastEllipsisWidth(ellipsis: string, maxWidth: number): number {
 export function fitToWidth(
   text: string,
   width: number,
-  options: FitToWidthOptions = {},
+  options?: FitToWidthOptions,
 ): string {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
-  const pad = options.pad ?? false;
+  const pad = options?.pad ?? false;
   if (text.length === 0) return pad ? " ".repeat(safeWidth) : "";
 
-  const ellipsis = options.ellipsis ?? "";
+  const ellipsis = options?.ellipsis ?? "";
   const ellipsisWidth = fastEllipsisWidth(ellipsis, safeWidth);
   if (ellipsisWidth >= 0 && ellipsisWidth < safeWidth) {
     const targetWidth = safeWidth - ellipsisWidth;
@@ -296,8 +368,87 @@ export function fitToWidth(
     let fallback = false;
     while (i < length) {
       const code = text.charCodeAt(i);
-      if (isSingleCellFastChar(code)) {
+      if (code >= 0x20 && code <= 0x7e) {
+        const runStart = i;
+        i++;
+        while (i < length) {
+          const c = text.charCodeAt(i);
+          if (c >= 0x20 && c <= 0x7e) i++;
+          else break;
+        }
+        const nextVis = visible + (i - runStart);
+        if (nextVis >= targetWidth) {
+          if (visible < targetWidth) {
+            prefixEnd = runStart + (targetWidth - visible);
+          }
+          if (nextVis > safeWidth) {
+            const prefix = text.slice(0, prefixEnd);
+            return ellipsis.length > 0
+              ? `${prefix}\x1b[0m${ellipsis}\x1b[0m`
+              : `${prefix}\x1b[0m`;
+          }
+        }
+        visible = nextVis;
+        continue;
+      }
+      if (code === 0x1b) {
+        if (i + 1 >= length) {
+          fallback = true;
+          break;
+        }
+        const introducer = text.charCodeAt(i + 1);
+        if (introducer === 0x5b) {
+          let j = i + 2;
+          let matched = false;
+          while (j < length) {
+            const byte = text.charCodeAt(j);
+            if (byte >= 0x20 && byte <= 0x3f) {
+              j++;
+              continue;
+            }
+            if (byte === 0x6d || byte === 0x47 || byte === 0x4b || byte === 0x48 || byte === 0x4a) {
+              i = j + 1;
+              matched = true;
+            }
+            break;
+          }
+          if (!matched) {
+            fallback = true;
+            break;
+          }
+          continue;
+        }
+        const next = skipFastCsiOrApc(text, i, length);
+        if (next < 0) {
+          fallback = true;
+          break;
+        }
+        i = next;
+        continue;
+      }
+      if (isSingleCellNonAsciiFastChar(code)) {
         visible++;
+        i++;
+        if (visible >= targetWidth) {
+          if (visible === targetWidth) {
+            prefixEnd = i;
+          } else if (visible > safeWidth) {
+            const prefix = text.slice(0, prefixEnd);
+            return ellipsis.length > 0
+              ? `${prefix}\x1b[0m${ellipsis}\x1b[0m`
+              : `${prefix}\x1b[0m`;
+          }
+        }
+        continue;
+      }
+      if (isWideCjkFastChar(code)) {
+        const nextVis = visible + 2;
+        if (visible < targetWidth && nextVis > targetWidth) {
+          // Wide char straddles targetWidth (requires keptWidth padding edge case): defer to host.
+          fallback = true;
+          break;
+        }
+        visible = nextVis;
         i++;
         if (visible === targetWidth) {
           prefixEnd = i;
@@ -309,16 +460,8 @@ export function fitToWidth(
         }
         continue;
       }
-      if (code !== 0x1b) {
-        fallback = true;
-        break;
-      }
-      const next = skipFastCsiOrApc(text, i, length);
-      if (next < 0) {
-        fallback = true;
-        break;
-      }
-      i = next;
+      fallback = true;
+      break;
     }
     if (!fallback) {
       return pad && visible < safeWidth ? text + " ".repeat(safeWidth - visible) : text;
@@ -625,6 +768,103 @@ function extractSgrCodesOnly(token: string): string {
   return result;
 }
 
+let sharedSgrTracker: FastSgrTracker | undefined;
+
+/**
+ * Zero-allocation visual row counter for CSI-SGR single lines matching `wrapSgrSingleLine(line, width).length`.
+ * Returns -1 when non-SGR escapes, non-fast chars, or edge-case ANSI-only trailing space wraps need full wrapping.
+ */
+function countWrappedSgrSingleLine(line: string, width: number): number {
+  const len = line.length;
+  let rows = 0;
+  let curVis = 0;
+  let curNonEmpty = false;
+  let afterSpaceWrap = false;
+  let tokWidth = 0;
+  let tokIsSpace = false;
+  let hasTok = false;
+  let i = 0;
+
+  const commitToken = (isSpace: boolean, tWidth: number): boolean => {
+    if (!isSpace && tWidth > width) {
+      // After a whitespace wrap, active SGR codes leave `currentLine.length > 0` in `wrapSgrSingleLine`,
+      // which emits an ANSI-only line before breaking the long word; defer that edge case to full wrap.
+      if (afterSpaceWrap) return false;
+      if (curNonEmpty) {
+        rows++;
+        curVis = 0;
+        curNonEmpty = false;
+      }
+      const fullChunks = Math.floor((tWidth - 1) / width);
+      rows += fullChunks;
+      curVis = tWidth - fullChunks * width;
+      curNonEmpty = true;
+      return true;
+    }
+    const totalNeeded = curVis + tWidth;
+    if (totalNeeded > width && curVis > 0) {
+      rows++;
+      if (isSpace) {
+        curVis = 0;
+        curNonEmpty = false;
+        afterSpaceWrap = true;
+      } else {
+        curVis = tWidth;
+        curNonEmpty = true;
+        afterSpaceWrap = false;
+      }
+      return true;
+    }
+    if (isSpace && totalNeeded > width) {
+      return false;
+    }
+    curVis += tWidth;
+    curNonEmpty = true;
+    afterSpaceWrap = false;
+    return true;
+  };
+
+  while (i < len) {
+    const c = line.charCodeAt(i);
+    if (c === 0x1b) {
+      const end = scanSgrSequenceEnd(line, i, len);
+      if (end < 0) return -1;
+      i = end;
+      continue;
+    }
+    if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) return -1;
+
+    const isSpace = c === 0x20;
+    const runStart = i;
+    i++;
+    if (isSpace) {
+      while (i < len && line.charCodeAt(i) === 0x20) i++;
+    } else {
+      while (i < len) {
+        const ch = line.charCodeAt(i);
+        if (ch === 0x20 || ch === 0x1b) break;
+        if (!(ch >= 0x20 && ch <= 0x7e) && !isSingleCellWrapChar(ch)) return -1;
+        i++;
+      }
+    }
+
+    if (hasTok && tokIsSpace !== isSpace) {
+      if (!commitToken(tokIsSpace, tokWidth)) return -1;
+      tokWidth = 0;
+    }
+    tokIsSpace = isSpace;
+    tokWidth += i - runStart;
+    hasTok = true;
+  }
+
+  if (hasTok) {
+    if (!commitToken(tokIsSpace, tokWidth)) return -1;
+  }
+  if (afterSpaceWrap) return -1;
+  if (curNonEmpty) rows++;
+  return rows > 0 ? rows : 1;
+}
+
 /**
  * Fast ANSI-SGR single-line wrapper matching host `wrapSingleLine` + `breakLongWord` byte-for-byte.
  * Returns `null` if any non-SGR escape or non-fast character requires host `wrapTextWithAnsi`.
@@ -653,7 +893,7 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
       i = end;
       continue;
     }
-    if (!isSingleCellWrapChar(c)) return null;
+    if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) return null;
 
     const isSpace = c === 0x20;
     const runStart = i;
@@ -664,7 +904,7 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
       while (i < len) {
         const ch = line.charCodeAt(i);
         if (ch === 0x20 || ch === 0x1b) break;
-        if (!isSingleCellWrapChar(ch)) return null;
+        if (!(ch >= 0x20 && ch <= 0x7e) && !isSingleCellWrapChar(ch)) return null;
         i++;
       }
     }
@@ -717,7 +957,8 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
   }
 
   const wrapped: string[] = [];
-  const tracker = new FastSgrTracker();
+  const tracker = (sharedSgrTracker ??= new FastSgrTracker());
+  tracker.reset();
   let currentLine = "";
   let currentVisibleLength = 0;
 
@@ -831,7 +1072,8 @@ export function wrapSingleLineFast(line: string, width: number): string[] {
   if (!line.includes("\x1b")) {
     let allFast = true;
     for (let i = 0; i < line.length; i++) {
-      if (!isSingleCellWrapChar(line.charCodeAt(i))) {
+      const c = line.charCodeAt(i);
+      if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) {
         allFast = false;
         break;
       }
@@ -849,20 +1091,26 @@ export function wrapSingleLineFast(line: string, width: number): string[] {
 
 /**
  * Count the exact number of visual lines `wrapSingleLineFast(line, width)` would produce
- * without allocating wrapped strings for plain-text lines.
+ * without allocating wrapped strings for plain-text or CSI-SGR lines.
  */
 export function countWrappedSingleLineFast(line: string, width: number): number {
   if (!line) return 1;
   if (width >= 1 && fastAnsiWidth(line, width) >= 0) return 1;
-  if (width >= 1 && !line.includes("\x1b") && !line.includes("\n") && !line.includes("\r")) {
-    let allFast = true;
-    for (let i = 0; i < line.length; i++) {
-      if (!isSingleCellWrapChar(line.charCodeAt(i))) {
-        allFast = false;
-        break;
+  if (width >= 1 && !line.includes("\n") && !line.includes("\r")) {
+    if (!line.includes("\x1b")) {
+      let allFast = true;
+      for (let i = 0; i < line.length; i++) {
+        const c = line.charCodeAt(i);
+        if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) {
+          allFast = false;
+          break;
+        }
       }
+      if (allFast) return countWrappedPlainSingleLine(line, width);
+    } else {
+      const counted = countWrappedSgrSingleLine(line, width);
+      if (counted >= 0) return counted;
     }
-    if (allFast) return countWrappedPlainSingleLine(line, width);
   }
   const wrapped = wrapSingleLineFast(line, width);
   return wrapped.length > 0 ? wrapped.length : 1;
@@ -962,15 +1210,39 @@ export function paintFittedBackground(
   backgroundAnsi: string,
   modifierAfterReset = "",
 ): string {
-  if (!fittedLine.includes("\x1b[0m") && !fittedLine.includes("\x1b[m")) {
+  let pos = fittedLine.indexOf("\x1b[");
+  if (pos === -1) {
     return `${backgroundAnsi}${fittedLine}${BACKGROUND_RESET}`;
   }
-  const suffix = modifierAfterReset ? `${backgroundAnsi}${modifierAfterReset}` : backgroundAnsi;
-  const backgroundSafe = fittedLine.replace(
-    FULL_SGR_RESET,
-    (reset) => `${reset}${suffix}`,
-  );
-  return `${backgroundAnsi}${backgroundSafe}${BACKGROUND_RESET}`;
+  const len = fittedLine.length;
+  let suffix: string | undefined;
+  let out = "";
+  let copyFrom = 0;
+  while (pos !== -1) {
+    let resetEnd = -1;
+    if (pos + 2 < len) {
+      const c2 = fittedLine.charCodeAt(pos + 2);
+      if (c2 === 0x6d) {
+        resetEnd = pos + 3; // \x1b[m
+      } else if (c2 === 0x30 && pos + 3 < len && fittedLine.charCodeAt(pos + 3) === 0x6d) {
+        resetEnd = pos + 4; // \x1b[0m
+      }
+    }
+    if (resetEnd > 0) {
+      if (suffix === undefined) {
+        suffix = modifierAfterReset ? `${backgroundAnsi}${modifierAfterReset}` : backgroundAnsi;
+      }
+      out += fittedLine.slice(copyFrom, resetEnd) + suffix;
+      copyFrom = resetEnd;
+      pos = fittedLine.indexOf("\x1b[", resetEnd);
+    } else {
+      pos = fittedLine.indexOf("\x1b[", pos + 2);
+    }
+  }
+  if (copyFrom === 0) {
+    return `${backgroundAnsi}${fittedLine}${BACKGROUND_RESET}`;
+  }
+  return `${backgroundAnsi}${out}${fittedLine.slice(copyFrom)}${BACKGROUND_RESET}`;
 }
 
 export function paintBackground(
@@ -982,17 +1254,58 @@ export function paintBackground(
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
 
-  const fitted = fitToWidth(line, safeWidth, { pad: true });
+  const fitted = fitToWidth(line, safeWidth, PAD_OPTIONS);
   return paintFittedBackground(fitted, backgroundAnsi, modifierAfterReset);
 }
 
 /** Set a default text color while preserving nested colors and cursor attributes. */
 export function paintForeground(text: string, foregroundAnsi: string): string {
-  if (!text.includes("\x1b[")) {
+  let pos = text.indexOf("\x1b[");
+  if (pos === -1) {
     return `${foregroundAnsi}${text}\x1b[39m`;
   }
-  const restored = text.replace(TEXT_COLOR_RESET, (reset) => `${reset}${foregroundAnsi}`);
-  return `${foregroundAnsi}${restored}\x1b[39m`;
+  const len = text.length;
+  let out = "";
+  let copyFrom = 0;
+  while (pos !== -1) {
+    let resetEnd = -1;
+    if (pos + 2 < len) {
+      const c2 = text.charCodeAt(pos + 2);
+      if (c2 === 0x6d) {
+        resetEnd = pos + 3; // \x1b[m
+      } else if (c2 === 0x30 && pos + 3 < len && text.charCodeAt(pos + 3) === 0x6d) {
+        resetEnd = pos + 4; // \x1b[0m
+      } else if (
+        c2 === 0x33
+        && pos + 4 < len
+        && text.charCodeAt(pos + 3) === 0x39
+        && text.charCodeAt(pos + 4) === 0x6d
+      ) {
+        resetEnd = pos + 5; // \x1b[39m
+      } else if (
+        c2 === 0x32
+        && pos + 7 < len
+        && text.charCodeAt(pos + 3) === 0x32
+        && text.charCodeAt(pos + 4) === 0x3b
+        && text.charCodeAt(pos + 5) === 0x33
+        && text.charCodeAt(pos + 6) === 0x39
+        && text.charCodeAt(pos + 7) === 0x6d
+      ) {
+        resetEnd = pos + 8; // \x1b[22;39m
+      }
+    }
+    if (resetEnd > 0) {
+      out += text.slice(copyFrom, resetEnd) + foregroundAnsi;
+      copyFrom = resetEnd;
+      pos = text.indexOf("\x1b[", resetEnd);
+    } else {
+      pos = text.indexOf("\x1b[", pos + 2);
+    }
+  }
+  if (copyFrom === 0) {
+    return `${foregroundAnsi}${text}\x1b[39m`;
+  }
+  return `${foregroundAnsi}${out}${text.slice(copyFrom)}\x1b[39m`;
 }
 
 export function fitSegments(
@@ -1139,7 +1452,8 @@ export function formatContextLeft(usage: ContextPercent | undefined): string | u
 
 function isPlainSingleCellText(text: string): boolean {
   for (let i = 0; i < text.length; i++) {
-    if (!isSingleCellFastChar(text.charCodeAt(i))) return false;
+    const code = text.charCodeAt(i);
+    if (!(code >= 0x20 && code <= 0x7e) && !isSingleCellNonAsciiFastChar(code)) return false;
   }
   return true;
 }
@@ -1151,7 +1465,7 @@ export function keepEnd(text: string, width: number): string {
   if (isPlainSingleCellText(text)) {
     return text.length <= safeWidth ? text : text.slice(text.length - safeWidth);
   }
-  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment);
+  const graphemes = Array.from(getGraphemeSegmenter().segment(text), (part) => part.segment);
   const kept: string[] = [];
   let used = 0;
   for (let index = graphemes.length - 1; index >= 0; index--) {
