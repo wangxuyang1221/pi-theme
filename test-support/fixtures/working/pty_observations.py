@@ -14,6 +14,7 @@ SYNC_END = b"\x1b[?2026l"
 EVENT_MARKER = b"\x1b_pi-ext:working-event=%d\x1b\\"
 STATUS_TEXT = "  Status: active | Keep the second footer row intact"
 CODEX_WORKING = re.compile(r"^(•) Working \(")
+ANTIGRAVITY_WORKING = re.compile(r"^\s*(?:([━─]+|▴)\s+)?Working")
 CLAUDE_WORKING = re.compile(r"^ ([·✢✳✶✻✽]) \w+")
 COUNT = r"(?:999M\+|\d+(?:\.\d+)?[kM]?)"
 RATE = rf"≈{COUNT} t/s"
@@ -55,14 +56,21 @@ class WorkingSlots:
     status_text: str
 
     claude: bool
+    antigravity: bool = False
 
     @property
     def spinner(self):
+        if self.antigravity:
+            match = ANTIGRAVITY_WORKING.match(self.working_text)
+            return (match[1] or "Working") if match else None
         match = (CLAUDE_WORKING if self.claude else CODEX_WORKING).match(self.working_text)
         return match[1] if match else None
 
     @property
     def metric(self):
+        if self.antigravity:
+            match = re.search(RATE, self.working_text)
+            return (match[0], wcswidth(self.working_text[:match.start()])) if match else None
         match = ALIGNED_METRIC.search(self.footer_text[:-1] if self.claude else self.footer_text)
         if not match:
             return None
@@ -76,7 +84,7 @@ class WorkingSlots:
         return not self.working_text and METRIC.search(self.footer_text) is None
 
 
-def working_slots(lines, columns, *, fullscreen, input_dialog=False, claude=False):
+def working_slots(lines, columns, *, fullscreen, input_dialog=False, claude=False, antigravity=False):
     """Locate the Working row from the visible composer and the footer's status line."""
     if len(lines) < 6:
         return None
@@ -84,9 +92,10 @@ def working_slots(lines, columns, *, fullscreen, input_dialog=False, claude=Fals
     if not fullscreen:
         while status_row >= 5 and not lines[status_row].strip():
             status_row -= 1
-    status = STATUS_TEXT[:columns].rstrip()
-    if not claude and len(STATUS_TEXT) > columns:
-        status = STATUS_TEXT[:columns - 1] + "…"
+    status_text = STATUS_TEXT[1:] if antigravity else STATUS_TEXT
+    status = status_text[:columns].rstrip()
+    if not claude and len(status_text) > columns:
+        status = status_text[:columns - 1] + "…"
     if lines[status_row].rstrip() != status or status_row < 5:
         return None
 
@@ -104,13 +113,16 @@ def working_slots(lines, columns, *, fullscreen, input_dialog=False, claude=Fals
     else:
         # The journey uses a single-line composer with an auxiliary row below it.
         editor_row = footer_row - 2
-        if claude:
+        if antigravity:
+            if not lines[editor_row].lstrip().startswith("▴") or not lines[editor_row - 1].startswith("─"):
+                return None
+        elif claude:
             if not lines[editor_row].startswith(" ❯") or lines[editor_row - 1].strip() != "─" * (columns - 2):
                 return None
         elif not lines[editor_row].startswith("›") or lines[editor_row - 1].strip():
             return None
         working_row = editor_row - 2
-    return WorkingSlots(working_row, lines[working_row].rstrip(), footer_row, lines[footer_row], status_row, status, claude)
+    return WorkingSlots(working_row, lines[working_row].rstrip(), footer_row, lines[footer_row], status_row, status, claude, antigravity)
 
 
 def presented_cursor_frame(raw, *, fullscreen):

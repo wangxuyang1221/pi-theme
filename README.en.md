@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-Two independently installable terminal UI plugins for [Pi Coding Agent](https://github.com/earendil-works/pi). Each plugin ships its own layout and palette.
+Three independently installable terminal UI plugins for [Pi Coding Agent](https://github.com/earendil-works/pi). Each plugin ships its own layout and palette.
 
 ## Requirements
 
@@ -14,7 +14,7 @@ Two independently installable terminal UI plugins for [Pi Coding Agent](https://
 
 ## Install
 
-Build the workspace, then install one UI plugin. Both plugins own the editor, footer and tool renderers, so enable one per Pi session.
+Build the workspace, then install one UI plugin. Each UI plugin owns the editor, footer and tool renderers, so enable one per Pi session.
 
 ```bash
 git clone https://github.com/wangxuyang1221/pi-theme.git
@@ -27,10 +27,11 @@ pnpm run build
 | --- | --- | --- |
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
+| Antigravity UI | `antigravity-pi` | `pi install "$PWD/extensions/antigravity-ui"` |
 | Inline Skills | — (theme-less, works standalone or with either UI) | `pi install "$PWD/extensions/inline-skills"` |
 | Fast Mode | — (theme-less, works with Stock Pi or either UI) | `pi install "$PWD/extensions/fast-mode"` |
 
-Restart Pi to use the selected interface. Pi keeps a reference to the installed directory. After pulling changes, rebuild the selected plugin with `pnpm run build:codex-ui`, `pnpm run build:claude-code-ui`, `pnpm run build:inline-skills`, or `pnpm run build:fast-mode` and restart Pi.
+Restart Pi to use the selected interface. Pi keeps a reference to the installed directory. After pulling changes, rebuild the selected plugin with `pnpm run build:codex-ui`, `pnpm run build:claude-code-ui`, `pnpm run build:antigravity-ui`, `pnpm run build:inline-skills`, or `pnpm run build:fast-mode` and restart Pi.
 
 To switch plugins, use `pi list` to find the installed source, remove it with `pi remove <source>`, then install the other plugin and restart Pi. The theme picker changes colors within the loaded interface.
 
@@ -43,6 +44,15 @@ To switch plugins, use `pi list` to find the installed source, remove it with `p
 | Copy the latest completed reply's body | Submit `/copy` in the editor |
 | Activate one or more skills anywhere in a prompt (with `inline-skills`) | Type `$<skill-name>` (also supports fullwidth `＄` and IME `￥` completion); configure with `/inline-skills style fg\|chip\|none` and `/inline-skills bar on\|off` |
 | Switch Fast / Ultrafast service tiers on ChatGPT subscription models (with `fast-mode`) | Run `/fast` to pick from tiers available to the active account and model, or use `/fast off\|fast\|ultra\|status` and `--service-tier default\|priority\|ultrafast` |
+
+### Antigravity UI
+
+The `antigravity-ui` plugin provides an Antigravity CLI-inspired Prompt Cockpit layout with the Material Dark `antigravity-pi` palette.
+
+- **Prism welcome header**: borderless 5-line half-block prism **`A`** emblem paired with `Welcome to Pi vX`, model/thinking status, working directory with `⎇ branch`, and blue-key / gray-label hints; collapses cleanly to a 2-line emblem-free header below 60 columns.
+- **Live-status prompt dividers and `!` / `!!` shell mode**: transparent composer with `▴` prompt framed by top and bottom `─` dividers; the top divider embeds a 6-cell gradient thinking meter (`thinking ▰▰▰▰▱▱ high`, shifting the full rule to a static prism gradient on `max`) plus scroll and shell badges (`! shell` and no-context `!! shell · no context`), while the bottom divider embeds real Pi context usage (`ctx 84.2k/200k · 42%`).
+- **Running-light working indicator and badge-safe footer**: unidirectional blue running-light progress bar (`━`/`─` weight sweep under `NO_COLOR=1`, static `▴` under `REDUCED_MOTION=1`) with elapsed timer, streamed tokens, live receive rate, and `esc Interrupt`; footer uses a discrete candidate cascade for model, atomic `fast-mode` badges (never splitting double bolts), workspace/branch, and key hints.
+- **Messages and tools**: user messages start with `▴ `, assistant replies with `✦ `, thinking blocks with `✧ ` (`✧ Thinking · <key> to show` when collapsed); Read/Explore/Bash/Edit/Write/MCP/Codemode share unified `▹` / `▸` / `✕` / `⊘` status markers and `  │ ` body rails, with diff row highlights starting cleanly to the right of the rail.
 
 ### Claude Code UI
 

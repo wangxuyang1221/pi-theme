@@ -1,4 +1,4 @@
-import { CustomEditor, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, type ContextUsage, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   setKeybindings,
@@ -45,6 +45,8 @@ export function draftLinesStartWithBang(lines: readonly string[]): boolean {
 export interface ProfileEditorOptions {
   paddingX?: number;
   getThinkingLevel?: () => string;
+  /** Live context usage for composer chrome; undefined when the host has no estimate. */
+  getContextUsage?: () => ContextUsage | undefined;
   getInlineSkillsHandle?: () => InlineSkillsHandle | undefined;
   inlineSkillsSkin?: InlineSkillsSkin;
 }
@@ -57,6 +59,7 @@ export abstract class ProfileEditor extends CustomEditor {
   private lastBottomBorderIndex = 0;
   private bashDraft = false;
   private readonly readThinkingLevel: (() => string) | undefined;
+  private readonly readContextUsage: (() => ContextUsage | undefined) | undefined;
   private readonly getInlineSkillsHandle: (() => InlineSkillsHandle | undefined) | undefined;
   private readonly inlineSkillsSkin: InlineSkillsSkin | undefined;
 
@@ -71,12 +74,17 @@ export abstract class ProfileEditor extends CustomEditor {
   ) {
     super(tui, editorTheme, hostKeybindings, { paddingX: editorOptions?.paddingX ?? 1 });
     this.readThinkingLevel = editorOptions?.getThinkingLevel;
+    this.readContextUsage = editorOptions?.getContextUsage;
     this.getInlineSkillsHandle = editorOptions?.getInlineSkillsHandle;
     this.inlineSkillsSkin = editorOptions?.inlineSkillsSkin;
   }
 
   protected getThinkingLevel(): string {
     return this.readThinkingLevel?.() ?? "off";
+  }
+
+  protected getContextUsage(): ContextUsage | undefined {
+    return this.readContextUsage?.();
   }
 
   protected showsHardwareCursor(): boolean {

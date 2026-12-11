@@ -1,5 +1,5 @@
 #!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Drive the codex-ui Working indicator through a real, isolated Pi CLI PTY."""
+"""Drive the selected UI Working indicator through a real, isolated Pi CLI PTY."""
 import argparse
 import codecs
 import copy
@@ -23,7 +23,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument("evidence", type=Path)
 parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().parents[1] / "node_modules/.bin/pi")
 parser.add_argument("--mode", choices=["regular", "fullscreen"], default="regular")
-parser.add_argument("--extension", type=Path, help="Installed codex-ui entry for the working journey")
+parser.add_argument("--extension", type=Path, help="Built UI entry for the working journey")
 args = parser.parse_args()
 repo = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(repo / "test-support/fixtures/working"))
@@ -39,10 +39,14 @@ env = {key: os.environ[key] for key in ["PATH", "LANG", "LC_ALL"] if key in os.e
 env.update(HOME=str(runtime / "home"), TMPDIR=str(runtime / "tmp"), XDG_CACHE_HOME=str(runtime / "cache"),
            PI_CODING_AGENT_DIR=str(runtime / "agent"), PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1",
            TERM="xterm-256color", COLORTERM="truecolor", WORKING_EVIDENCE=str(root))
+profile = "antigravity-ui" if args.extension and "antigravity-ui" in args.extension.parts else "codex-ui"
+theme = {"codex-ui": "codex-pi", "antigravity-ui": "antigravity-pi"}[profile]
+env["WORKING_THEME"] = theme
 (runtime / "agent/themes").mkdir()
-shutil.copyfile(repo / "extensions/codex-ui/themes/codex-pi.json", runtime / "agent/themes/codex-pi.json")
+shutil.copyfile(repo / "extensions" / profile / "themes" / f"{theme}.json",
+                runtime / "agent/themes" / f"{theme}.json")
 (runtime / "agent/settings.json").write_text(json.dumps({
-    "quietStartup": True, "fullscreenCopyOnSelect": False, "theme": "codex-pi", "showHardwareCursor": True,
+    "quietStartup": True, "fullscreenCopyOnSelect": False, "theme": theme, "showHardwareCursor": True,
     "cacheWarming": "off", "doubleEscapeAction": "none",
     "compaction": {"enabled": True, "reserveTokens": 512, "keepRecentTokens": 512},
     "retry": {"enabled": True, "maxRetries": 2, "baseDelayMs": 3000},

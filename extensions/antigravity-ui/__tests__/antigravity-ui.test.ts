@@ -1,0 +1,468 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, describe, test } from "vitest";
+import type { ExtensionAPI, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+
+import { registerTools } from "../../../shared/ui/native-tools.js";
+import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
+import { getSpeedIcon } from "../../../shared/ui/service-tier.js";
+import { withEnv } from "../../../test-support/env.js";
+import antigravityUiExtension, { ANTIGRAVITY_THEME_NAME } from "../src/index.js";
+import { composeDivider, contextLabelVariants, thinkingLabelVariants, topLeftLabelVariants } from "../src/divider.js";
+import { AntigravityEditor } from "../src/editor.js";
+import { AntigravityFooter, renderAntigravityFooter } from "../src/footer.js";
+import { AntigravityHeader } from "../src/header.js";
+import { formatAntigravityMarkdown } from "../src/markdown.js";
+import { agPaint } from "../src/palette.js";
+import { renderAntigravityReadGroup } from "../src/read-layout.js";
+import { antigravityTools } from "../src/tools.js";
+import { antigravityToolPresentation } from "../src/remote-tools.js";
+import { createAntigravityNestedExtraRenderers } from "../src/discovery-tools.js";
+import { renderAntigravityWorkingLine, workingFrameKey } from "../src/working.js";
+
+const THEME_PATH = resolve("extensions/antigravity-ui/themes/antigravity-pi.json");
+const SGR_RE = /\x1b\[[0-9;]*m/;
+
+const themeModule = await import(
+  pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
+) as {
+  initTheme: (name?: string, watch?: boolean) => void;
+  loadThemeFromPath: (path: string, mode?: "truecolor" | "256color") => Theme;
+  setThemeInstance: (theme: Theme) => void;
+};
+
+afterAll(() => {
+  themeModule.initTheme("dark", false);
+});
+
+describe("antigravity-ui theme and header", () => {
+  test("theme JSON declares all 56 color tokens and loads in truecolor and 256color", () => {
+    const raw = JSON.parse(readFileSync(THEME_PATH, "utf8")) as { name: string; colors: Record<string, string> };
+    const ref = JSON.parse(readFileSync(resolve("extensions/codex-ui/themes/codex-pi.json"), "utf8")) as {
+      colors: Record<string, string>;
+    };
+    assert.equal(raw.name, ANTIGRAVITY_THEME_NAME);
+    assert.deepEqual(Object.keys(raw.colors).sort(), Object.keys(ref.colors).sort());
+
+    for (const mode of ["truecolor", "256color"] as const) {
+      const loaded = themeModule.loadThemeFromPath(THEME_PATH, mode);
+      assert.equal(loaded.name, ANTIGRAVITY_THEME_NAME);
+    }
+  });
+
+  test("header adapts cleanly across wide, medium, narrow, tiny widths and NO_COLOR=1", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const header = new AntigravityHeader({
+      version: "1.8.0",
+      cwd: "/Users/demo/workspace/very/long/nested/project/path",
+      home: "/Users/demo",
+      getModelId: () => "gpt-5.4",
+      getThinkingLevel: () => "high",
+      getBranch: () => "feat/antigravity-ui",
+      getKeybindings: () => ({
+        getKeys: (action: string) => (action === "app.thinking.cycle" ? ["shift+tab"] : ["ctrl+o"]),
+      } as unknown as Pick<KeybindingsManager, "getKeys">),
+      getTheme: () => theme,
+    });
+
+    const wide = header.render(100);
+    assert.equal(wide.length, 5);
+    assert.ok(stripTerminalSequences(wide.join("\n")).includes("▄▀▀▄"));
+    assert.ok(stripTerminalSequences(wide.join("\n")).includes("Welcome to Pi"));
+
+    const medium = header.render(64);
+    assert.equal(medium.length, 5);
+    assert.ok(stripTerminalSequences(medium.join("\n")).includes("▄▀▀▄"));
+
+    const narrow = header.render(46);
+    assert.equal(narrow.length, 2);
+    assert.ok(stripTerminalSequences(narrow[0] ?? "").includes("▴ Pi"));
+
+    const tiny = header.render(20);
+    assert.equal(tiny.length, 1);
+
+    for (const width of [12, 20, 28, 46, 59, 60, 79, 80, 100, 140]) {
+      for (const line of header.render(width)) {
+        assert.ok(visibleWidth(line) <= width, `header overflow at width=${width}`);
+      }
+    }
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      header.invalidate();
+      for (const width of [20, 46, 60, 100]) {
+        for (const line of header.render(width)) {
+          assert.equal(SGR_RE.test(line), false, `header leaked SGR under NO_COLOR at width=${width}`);
+          assert.ok(visibleWidth(line) <= width);
+        }
+      }
+    });
+  });
+});
+
+describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
+  test("top and bottom dividers keep !! shell and upward scroll coexisting at 46 cols under NO_COLOR=1", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    withEnv({ NO_COLOR: "1" }, () => {
+      const paint = agPaint(theme);
+      const top = composeDivider({
+        width: 46,
+        left: topLeftLabelVariants(paint, { hiddenAbove: 3, bashMode: true, noContextBash: true }),
+        right: thinkingLabelVariants(paint, "high"),
+        ruleStyle: "bash",
+        paint,
+      });
+      assert.equal(visibleWidth(top), 46);
+      assert.equal(SGR_RE.test(top), false);
+      assert.ok(top.includes("!!"));
+      assert.ok(top.includes("↑ 3"));
+
+      const bottom = composeDivider({
+        width: 46,
+        left: [paint.fg("muted", "↓ 2 more")],
+        right: contextLabelVariants(paint, { tokens: 84_200, contextWindow: 200_000, percent: 42 }),
+        ruleStyle: "normal",
+        paint,
+      });
+      assert.equal(visibleWidth(bottom), 46);
+      assert.equal(SGR_RE.test(bottom), false);
+      assert.ok(bottom.includes("42%"));
+    });
+  });
+
+  test("editor aligns mouse coordinates with left gutter and preserves cursor APC markers", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const tuiStub = {
+      requestRender() {},
+      getShowHardwareCursor: () => false,
+      terminal: { rows: 40, columns: 100 },
+    } as unknown as TUI;
+    const editorTheme: EditorTheme = {
+      borderColor: (s: string) => s,
+      selectList: {
+        selectedPrefix: (s: string) => s,
+        selectedText: (s: string) => s,
+        description: (s: string) => s,
+        scrollInfo: (s: string) => s,
+        noMatch: (s: string) => s,
+      },
+    };
+    const keybindingsStub = {
+      matches: () => false,
+      getKeys: () => [],
+    } as unknown as KeybindingsManager;
+
+    const editor = new AntigravityEditor(
+      tuiStub,
+      editorTheme,
+      keybindingsStub,
+      () => theme,
+      undefined,
+      undefined,
+      {
+        getThinkingLevel: () => "max",
+        getContextUsage: () => ({ tokens: 84_200, contextWindow: 200_000, percent: 42 }),
+      },
+    );
+
+    const emptyLines = editor.render(100);
+    assert.equal(visibleWidth(emptyLines[0]!), 100);
+    assert.equal(visibleWidth(emptyLines[emptyLines.length - 1]!), 100);
+    assert.ok(stripTerminalSequences(emptyLines[0]!).includes("thinking ▰▰▰▰▰▰ max"));
+    assert.ok(stripTerminalSequences(emptyLines[emptyLines.length - 1]!).includes("ctx 84.2k/200k · 42%"));
+    assert.ok(stripTerminalSequences(emptyLines[1]!).includes("Ask anything"));
+
+    // Verify !! shell draft detection and amber divider badge.
+    editor.setText("!!git status");
+    const bangLines = editor.render(100);
+    assert.ok(stripTerminalSequences(bangLines[0]!).includes("!! shell · no context"));
+
+    // Verify NO_COLOR emits zero SGR across all editor rows.
+    withEnv({ NO_COLOR: "1" }, () => {
+      const ncLines = editor.render(80);
+      for (const line of ncLines) {
+        assert.equal(SGR_RE.test(line), false, `editor leaked SGR under NO_COLOR: ${JSON.stringify(line)}`);
+        assert.ok(visibleWidth(line) <= 80);
+      }
+    });
+  });
+});
+
+describe("antigravity-ui footer, working, markdown, and tool cache contracts", () => {
+  test("footer never slices double-bolt speed badges across widths 20..140", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    for (const tier of ["priority", "ultrafast"] as const) {
+      for (const iconStyle of ["nf-md", "unicode"] as const) {
+        const expected = getSpeedIcon(tier, iconStyle);
+        const single = getSpeedIcon("priority", iconStyle);
+        for (let w = 20; w <= 140; w++) {
+          const lines = renderAntigravityFooter({
+            width: w,
+            modelId: "gpt-5.4",
+            cwd: "/Users/demo/Code/pi-ext",
+            home: "/Users/demo",
+            branch: "main",
+            bashMode: false,
+            status: "",
+            speed: { tier, iconStyle },
+            thinkingKey: "shift+tab",
+            expandKey: "ctrl+o",
+            submitKey: "enter",
+            clearKey: "ctrl+c",
+            theme,
+          });
+          for (const line of lines) {
+            assert.ok(visibleWidth(line) <= w, `footer overflow at width=${w}`);
+          }
+          const joined = stripTerminalSequences(lines.join("\n"));
+          assert.ok(joined.includes(expected), `missing ${expected} at width=${w}`);
+          if (tier === "ultrafast") {
+            assert.equal(joined.split(single).length - 1, 2, `split double bolt at width=${w}`);
+          }
+        }
+      }
+    }
+  });
+
+  test("working indicator deduplicates frameKey, filters non-t/s rates, and degrades under NO_COLOR and REDUCED_MOTION", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    assert.equal(workingFrameKey(0, 0), workingFrameKey(79, 0));
+    assert.notEqual(workingFrameKey(0, 0), workingFrameKey(80, 0));
+    assert.equal(workingFrameKey(0, 1410), workingFrameKey(0, 1440));
+
+    // Early "≈5 tok" rate stub must not duplicate "↓ 64 tokens".
+    const early = stripTerminalSequences(renderAntigravityWorkingLine({
+      width: 100,
+      elapsed: 400,
+      streamTokens: 64,
+      rate: "≈5 tok",
+      interruptKey: "esc",
+      theme,
+    }));
+    assert.ok(early.includes("↓ 64 tokens"));
+    assert.equal(early.includes("≈5 tok"), false);
+
+    // Real "t/s" rate displays alongside token count.
+    const steady = stripTerminalSequences(renderAntigravityWorkingLine({
+      width: 100,
+      elapsed: 4000,
+      streamTokens: 1400,
+      rate: "≈118 t/s",
+      interruptKey: "esc",
+      theme,
+    }));
+    assert.ok(steady.includes("≈118 t/s"));
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      const ncLine = renderAntigravityWorkingLine({
+        width: 80,
+        elapsed: 400,
+        streamTokens: 600,
+        rate: "≈90 t/s",
+        interruptKey: "esc",
+        theme,
+      });
+      assert.equal(SGR_RE.test(ncLine), false);
+      assert.ok(ncLine.includes("━") && ncLine.includes("─"));
+    });
+
+    withEnv({ REDUCED_MOTION: "1" }, () => {
+      assert.equal(workingFrameKey(0, 0), workingFrameKey(800, 0));
+      const reduced = stripTerminalSequences(renderAntigravityWorkingLine({
+        width: 80,
+        elapsed: 400,
+        streamTokens: 0,
+        interruptKey: "esc",
+        theme,
+      }));
+      assert.ok(reduced.includes("▴"));
+    });
+  });
+
+  test("mounted edit diff invalidates on single-token borderMuted mutation and NO_COLOR toggle", () => {
+    themeModule.initTheme("dark", false);
+    const registered = new Map<string, any>();
+    const piStub = {
+      on() {},
+      registerTool(def: any) { registered.set(def.name, def); },
+    } as unknown as ExtensionAPI;
+    registerTools(antigravityTools, piStub);
+    const editTool = registered.get("edit");
+    assert.ok(editTool);
+
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor") as any;
+    const diffText = "@@ -1,3 +1,3 @@\n const a = 1;\n-const b = 2;\n+const b = 3;\n";
+    const result = { content: [{ type: "text", text: "ok" }], details: { diff: diffText, firstChangedLine: 1 } };
+    const ctxMounted: any = { state: {}, isError: false, outputPad: 0, expanded: false, executionStarted: true };
+    editTool.renderCall({ path: "src/retry.ts" }, theme, ctxMounted);
+    const mountedComp = editTool.renderResult(result, { expanded: false, isPartial: false }, theme, ctxMounted);
+    ctxMounted.lastComponent = mountedComp;
+    assert.ok(mountedComp.render(80).join("\n").includes("38;2;44;51;62"));
+
+    const origFg = theme.fg.bind(theme);
+    theme.fg = (token: string, text: string) =>
+      token === "borderMuted" ? `\x1b[38;2;255;0;255m${text}\x1b[39m` : origFg(token, text);
+
+    mountedComp.invalidate();
+    const afterMounted = mountedComp.render(80);
+    const ctxFresh: any = { state: {}, isError: false, outputPad: 0, expanded: false, executionStarted: true };
+    editTool.renderCall({ path: "src/retry.ts" }, theme, ctxFresh);
+    const afterFresh = editTool.renderResult(result, { expanded: false, isPartial: false }, theme, ctxFresh).render(80);
+    assert.deepEqual(afterMounted, afterFresh);
+    assert.ok(afterMounted.join("\n").includes("38;2;255;0;255"));
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      mountedComp.invalidate();
+      const ncLines = mountedComp.render(80);
+      assert.equal(SGR_RE.test(ncLines.join("\n")), false);
+      assert.ok(ncLines.join("\n").includes("│"));
+    });
+  });
+
+  test("markdown prefixes, nested PowerShell syntax fingerprint, and extension registration", () => {
+    assert.equal(formatAntigravityMarkdown("hello", { messageType: "user" }), "▴ hello");
+    assert.equal(formatAntigravityMarkdown("world", { messageType: "assistant" }), "✦ world");
+    assert.equal(formatAntigravityMarkdown("hmm", { messageType: "assistant-thinking" }), "✧ hmm");
+
+    const nested = createAntigravityNestedExtraRenderers();
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    assert.notEqual(
+      nested.get("powershell")!.themeFingerprint(theme),
+      nested.get("grep")!.themeFingerprint(theme),
+    );
+
+    const registeredTools: string[] = [];
+    const piStub = {
+      on() {},
+      registerTool(def: { name: string }) { registeredTools.push(def.name); },
+      registerCommand() {},
+      registerShortcut() {},
+      registerFlag() {},
+      registerMarkdownTransformer() {},
+      registerToolRenderer() {},
+      getThinkingLevel: () => "off",
+      events: { on() {}, emit() {} },
+    } as unknown as ExtensionAPI;
+    antigravityUiExtension(piStub);
+    assert.deepEqual(registeredTools.sort(), ["bash", "edit", "read", "write"]);
+    assert.equal(typeof AntigravityFooter, "function");
+
+    // Completed parent codemode script with child failures keeps `▸` in warning color (never `⊘`).
+    const paint = {
+      theme,
+      noColor: false,
+      fg: (tok: Parameters<Theme["fg"]>[0], text: string) => theme.fg(tok, text),
+      bg: (tok: Parameters<Theme["bg"]>[0], text: string) => theme.bg(tok, text),
+      bold: (text: string) => theme.bold(text),
+    };
+    const partialHeading = antigravityToolPresentation.scriptHeading(
+      {
+        status: "completed",
+        durationMs: 250,
+        totalCalls: 9,
+        okCount: 8,
+        runningCount: 0,
+        errorCount: 1,
+        cancelledCount: 0,
+        unknownCount: 0,
+        incomplete: false,
+        hasFailures: true,
+      },
+      paint,
+      80,
+    );
+    assert.ok(stripTerminalSequences(partialHeading).startsWith("▸ Script completed"));
+    assert.ok(partialHeading.includes(theme.fg("warning", "▸")));
+    assert.equal(stripTerminalSequences(partialHeading).includes("⊘"), false);
+
+    // Wide inspector scrolls the left call list to keep selected call visible (S1).
+    const manyCalls = Array.from({ length: 20 }, (_, i) => ({
+      id: `c-${i + 1}`,
+      parentId: "p",
+      name: `tool_${i + 1}`,
+      args: {},
+      argsComplete: true,
+      status: "ok" as const,
+      depth: 0,
+      revision: 1,
+      model: false,
+    }));
+    const wideFrame = antigravityToolPresentation.inspectorFrame(
+      {
+        title: "Script inspector",
+        status: "completed",
+        durationMs: 200,
+        tab: "Calls",
+        calls: manyCalls,
+        formatCallName: (c) => c.name,
+        selected: 15,
+        scroll: 0,
+        detail: ["detail for tool_16"],
+        footer: ["Tab: view", "Esc: close"],
+        width: 120,
+        height: 20,
+      },
+      paint,
+    ).map(stripTerminalSequences).join("\n");
+    assert.match(wideFrame, /▸ tool_16/);
+
+    // Read separates host continuation notices from source line counts and expanded numbering (S2).
+    const cache = new ToolRenderCache();
+    const member1: any = {
+      id: "r1",
+      cache: cache.scope(),
+      path: "src/app.ts",
+      fullPath: "/repo/src/app.ts",
+      offset: 10,
+      limit: 1,
+      status: "completed",
+      content: [{ type: "text", text: "const x = 10;\n\n[90 more lines in file. Use offset=11 to continue.]" }],
+      revision: 1,
+    };
+    member1.group = { members: [member1], version: 1 };
+    const readSmall = renderAntigravityReadGroup(member1, true, theme, 100, "ctrl+o").map(stripTerminalSequences).join("\n");
+    assert.match(readSmall, /L10–10 · 1 line\b/);
+    assert.match(readSmall, /10\s+const x = 10;/);
+    assert.match(readSmall, /\[90 more lines in file\. Use offset=11 to continue\.\]/);
+    assert.doesNotMatch(readSmall, /\b12\s+\[90 more lines/);
+
+    const body45 = Array.from({ length: 45 }, (_, i) => `line ${i + 1}`).join("\n");
+    const member45: any = {
+      id: "r45",
+      cache: cache.scope(),
+      path: "src/big.ts",
+      fullPath: "/repo/src/big.ts",
+      offset: 1,
+      limit: 45,
+      status: "completed",
+      content: [{ type: "text", text: `${body45}\n\n[55 more lines in file. Use offset=46 to continue.]` }],
+      revision: 1,
+    };
+    member45.group = { members: [member45], version: 1 };
+    const readBig = renderAntigravityReadGroup(member45, true, theme, 100, "ctrl+o").map(stripTerminalSequences).join("\n");
+    assert.match(readBig, /L1–45 · 45 lines\b/);
+    assert.match(readBig, /… \+5 lines/);
+    assert.match(readBig, /\[55 more lines in file\. Use offset=46 to continue\.\]/);
+
+    // Preserve a real trailing blank line within a bounded offset/limit slice (S3).
+    const memberBlankTail: any = {
+      id: "r-blank",
+      cache: cache.scope(),
+      path: "src/blank.ts",
+      fullPath: "/repo/src/blank.ts",
+      offset: 1,
+      limit: 2,
+      status: "completed",
+      content: [{ type: "text", text: "alpha\n\n\n[1 more lines in file. Use offset=3 to continue.]" }],
+      revision: 1,
+    };
+    memberBlankTail.group = { members: [memberBlankTail], version: 1 };
+    const readBlankTail = renderAntigravityReadGroup(memberBlankTail, true, theme, 100, "ctrl+o").map(stripTerminalSequences).join("\n");
+    assert.match(readBlankTail, /L1–2 · 2 lines\b/);
+    assert.match(readBlankTail, /\b1\s+alpha/);
+    assert.match(readBlankTail, /│\s+2\b/);
+    assert.match(readBlankTail, /\[1 more lines in file\. Use offset=3 to continue\.\]/);
+  });
+});

@@ -24,6 +24,10 @@ import { codexTools } from "../../extensions/codex-ui/src/tools.js";
 import claudeUiExtension from "../../extensions/claude-code-ui/src/index.js";
 import { claudeToolPresentation, createClaudeNestedExtraRenderers } from "../../extensions/claude-code-ui/src/remote-tools.js";
 import { claudeTools } from "../../extensions/claude-code-ui/src/tools.js";
+import antigravityUiExtension from "../../extensions/antigravity-ui/src/index.js";
+import { antigravityToolPresentation } from "../../extensions/antigravity-ui/src/remote-tools.js";
+import { createAntigravityNestedExtraRenderers } from "../../extensions/antigravity-ui/src/discovery-tools.js";
+import { antigravityTools } from "../../extensions/antigravity-ui/src/tools.js";
 import { CodemodeStore } from "../../shared/ui/codemode-model.js";
 import { CodemodePresentation } from "../../shared/ui/codemode-presentation.js";
 import { hostKeybindingHints } from "../../shared/ui/keybinding-hints.js";
@@ -72,6 +76,7 @@ function runResolverChain(
 test.each([
   ["codex-ui", codexUiExtension],
   ["claude-code-ui", claudeUiExtension],
+  ["antigravity-ui", antigravityUiExtension],
 ] as const)("%s overrides builtin:mcp regardless of extension load order and passes unknown tools through", (_name, ext) => {
   const mcp = collectResolvers(createMcpExtension());
   const ui = collectResolvers((pi) => ext(pi));
@@ -100,6 +105,7 @@ test.each([
 test.each([
   ["codex-ui", codexUiExtension, "extensions/codex-ui/themes/codex-pi.json"],
   ["claude-code-ui", claudeUiExtension, "extensions/claude-code-ui/themes/claude-code.json"],
+  ["antigravity-ui", antigravityUiExtension, "extensions/antigravity-ui/themes/antigravity-pi.json"],
 ] as const)("%s renders valid dual-slot HTML export for direct MCP and codemode without cross-branch leakage", (_name, ext, themeFile) => {
   setThemeInstance(loadThemeFromPath(themeFile, "truecolor"));
   try {
@@ -357,6 +363,7 @@ test.each([
 test.each([
   ["codex-ui", codexUiExtension, "extensions/codex-ui/themes/codex-pi.json"],
   ["claude-code-ui", claudeUiExtension, "extensions/claude-code-ui/themes/claude-code.json"],
+  ["antigravity-ui", antigravityUiExtension, "extensions/antigravity-ui/themes/antigravity-pi.json"],
 ] as const)("%s MouseRegion click-to-expand respects 4 hit zones on self-rendered MCP cards", (_name, ext, themeFile) => {
   setThemeInstance(loadThemeFromPath(themeFile, "truecolor"));
   try {
@@ -416,6 +423,7 @@ test.each([
 test.each([
   ["codex-ui", codexToolPresentation, "extensions/codex-ui/themes/codex-pi.json"],
   ["claude-code-ui", claudeToolPresentation, "extensions/claude-code-ui/themes/claude-code.json"],
+  ["antigravity-ui", antigravityToolPresentation, "extensions/antigravity-ui/themes/antigravity-pi.json"],
 ] as const)("%s direct MCP respects width matrix, outputPad, NO_COLOR, and 500-line unspilled expanded arrays", (_name, skin, themeFile) => {
   const t = loadThemeFromPath(themeFile, "truecolor");
   const cache = new ToolRenderCache();
@@ -494,6 +502,7 @@ test.each([
 test.each([
   ["codex-ui", codexToolPresentation, codexTools, createCodexNestedExtraRenderers(), "extensions/codex-ui/themes/codex-pi.json"],
   ["claude-code-ui", claudeToolPresentation, claudeTools, createClaudeNestedExtraRenderers(), "extensions/claude-code-ui/themes/claude-code.json"],
+  ["antigravity-ui", antigravityToolPresentation, antigravityTools, createAntigravityNestedExtraRenderers(), "extensions/antigravity-ui/themes/antigravity-pi.json"],
 ] as const)("%s codemode renders nested grep, MCP, models.* cost, and follows single-token theme changes", (_name, skin, layout, extras, themeFile) => {
   const dir = mkdtempSync(join(tmpdir(), "remote-theme-"));
   const file = join(dir, "theme.json");

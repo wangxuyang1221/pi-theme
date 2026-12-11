@@ -11,7 +11,7 @@ pnpm run hooks:check
 pnpm run check
 ```
 
-`check` 校验脚本与文档链接、密钥、编译产物、源码和夹具类型、离线测试与发布清单，并用宿主分别加载三个插件的源码和 dist 入口。全新检出时先构建，再单独执行 `typecheck:tests` 或 `host:check`。
+`check` 校验脚本与文档链接、密钥、编译产物、源码和夹具类型、离线测试与发布清单，并用宿主分别加载全部插件的源码和 dist 入口。全新检出时先构建，再单独执行 `typecheck:tests` 或 `host:check`。
 
 ## Commit gates
 
@@ -48,6 +48,7 @@ Git 允许用户跳过本地 hooks；CI 会独立执行暂存快照检查。只�
 pnpm test extensions/codex-ui/__tests__/components.test.ts
 pnpm run test:codex-ui
 pnpm run test:claude-code-ui
+pnpm run test:antigravity-ui
 ```
 
 ## Terminal acceptance
@@ -59,7 +60,7 @@ conda create -n codex-py312 python=3.12
 conda run -n codex-py312 python -m pip install pyte==0.8.2
 ```
 
-`pnpm run tool-status:check` 在普通与全屏终端验证 Read、Bash、Edit 和 Write；`pnpm run codemode:check` 验证嵌套调用检查面板。Claude 的安装、布局、工具和会话恢复由[Claude Code UI 验收](../.cursor/skills/verify-pi-claude-code-ui/SKILL.md)覆盖。两条命令均会构建扩展，须串行运行。Working、编辑器、Thinking、print 和 RPC 的入口及证据位置见[验收指引](../.cursor/skills/verify-pi-codex-ui/SKILL.md)。
+`pnpm run tool-status:check` 在普通与全屏终端验证 Read、Bash、Edit 和 Write；`pnpm run codemode:check` 验证嵌套调用检查面板。Claude 的安装、布局、工具和会话恢复由[Claude Code UI 验收](../.cursor/skills/verify-pi-claude-code-ui/SKILL.md)覆盖；Antigravity 的安装、棱镜欢迎区、状态分隔线、跑马灯与工具流由[Antigravity UI 验收](../.cursor/skills/verify-pi-antigravity-ui/SKILL.md)覆盖。两条命令均会构建扩展，须串行运行。Working、编辑器、Thinking、print 和 RPC 的入口及证据位置见[验收指引](../.cursor/skills/verify-pi-codex-ui/SKILL.md)。
 
 Pi 1.7.0 已移除安装遥测。两个主题插件在 Pi 1.8.0 的[宿主边界验收](../.cursor/skills/verify-pi-codex-ui/scripts/README.md#pi-host-boundary)覆盖配置目录优先级、OSC 7577、模型配置告警、Bash 上下文估算、Alt+Enter、删除键改绑、以连字符开头的文件补全、引用列表配色、会话树回填与用量重绘。普通与全屏分别运行。Codemode 的[自定义按键旅程](../.cursor/skills/verify-pi-codex-ui/features/codemode.md)、Claude 的[改键与重载旅程](../.cursor/skills/verify-pi-claude-code-ui/features/terminal.md)和 [Working 旅程](../.cursor/skills/verify-pi-codex-ui/features/working.md)核对改绑后的提示和实际动作。
 

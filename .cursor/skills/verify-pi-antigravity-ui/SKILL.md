@@ -1,0 +1,40 @@
+---
+name: verify-pi-antigravity-ui
+description: "Verify the standalone Antigravity UI package, Prompt Cockpit, transcript, tools, and Working lifecycle on stock Pi in regular and fullscreen terminals."
+---
+
+# Verify Pi Antigravity UI
+
+## Launch
+
+在仓库根目录构建。使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git`、`rg` 和 `fd`（或 `fdfind`）。
+
+```bash
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm run build:antigravity-ui
+```
+
+每次终端旅程由驱动启动 Pi。看到 `Welcome to Pi`、`▴` 提示符与上下分隔线后，输入区可用。
+
+## Doctor
+
+```bash
+conda run -n codex-py312 python test-support/terminal/package_health.py extensions/antigravity-ui
+```
+
+检查 Pi 1.8.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
+
+## Drive
+
+```bash
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-antigravity-ui/scripts/cli.py regular
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-antigravity-ui/scripts/cli.py fullscreen
+```
+
+驱动使用 `pnpm pack` 生成发布 tarball，再将解包目录交给原生 `pi install`。每种模式各自使用空白 Pi 配置，并通过主题发现和终端画面确认加载了目标包。模型回复由离线夹具提供，文件、Bash 和会话由真实 Pi 执行。
+
+继续串行运行[远程工具验收](../verify-pi-codex-ui/features/remote-tools.md#drive)中的三个 `antigravity-ui` 入口，以及 [Working 验收](features/working.md)。[行为索引](features/README.md)列出各入口对应的可观察结果。
+
+## Evidence and cleanup
+
+在 `.tmp/test-results/antigravity-ui-cli-<mode>-<id>/` 核对 `pack.stdout`、`install.stdout`、`doctor-*.json`、`journey.json`、`events.json`、`terminal-*.ansi` 和归档的会话。用 `journey.json` 的按键记录、文本和逐列样式核对画面关联。失败时检查 `failure.txt` 和阶段快照。确认每个进程的 `stopped`、`groupStopped` 和本次 `scratchRemoved` 均为真。保留证据，重跑时使用新目录。

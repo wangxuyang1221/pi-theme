@@ -135,7 +135,7 @@ def verify_tree_leaf(journey, text, prompt, skill_body=None):
                       'Resubmission shows one activation card and injects one skill body')
 
 
-def verify_quote_and_usage(journey, prompt):
+def verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint):
     journey.request('Quote style probe', {'reply': '> - quoted item'})
     theme_file, = (journey.root / 'installed/package/themes').glob('*.json')
     theme = json.loads(theme_file.read_text())
@@ -161,43 +161,49 @@ def verify_quote_and_usage(journey, prompt):
     journey.check(entries[0] in [json.loads(line) for line in session.read_text().splitlines()],
                   'The synthetic usage entry is persisted in the session')
     model = journey.cli[journey.cli.index('--model') + 1]
-    journey.check(any(model in line and 'Context' in line for line in journey.screen.display),
-                  'The themed model and context footer survives the usage redraw')
-    journey.check('to interrupt' not in journey.view().lower(),
+    rows = journey.screen.display
+    if context_marker == 'Context':
+        status_visible = any(model in line and context_marker in line for line in rows)
+    else:
+        status_visible = any(model in line for line in rows) and any(
+            line.startswith('─') and context_marker in line for line in rows)
+    journey.check(status_visible,
+                  'The themed model and context labels survive the usage redraw')
+    journey.check(interrupt_hint.lower() not in journey.view().lower(),
                   'Appending usage leaves Working idle')
     (journey.root / 'plan.json').write_text(json.dumps({'reply': 'Redraw proof. ' * 400}))
     journey.keys(b'redraw-proof', 'Type after usage redraw')
     journey.wait(lambda: draft_visible(journey, 'redraw-proof', prompt), 'The themed editor accepts input after usage redraw')
     journey.keys(b'\r', 'Submit after usage redraw')
-    journey.wait(lambda: 'to interrupt' in journey.view() and 'Redraw proof.' in journey.view(),
+    journey.wait(lambda: interrupt_hint in journey.view() and 'Redraw proof.' in journey.view(),
                  'Themed Working is visible during the next stream')
-    journey.wait(lambda: 'to interrupt' not in journey.view() and any(
+    journey.wait(lambda: interrupt_hint not in journey.view() and any(
         e['type'] == 'agent_settled' for e in journey.records()[before:]), 'Working clears after the stream')
 
 
-def verify_pi_host(journey, header):
+def verify_pi_host(journey, header, *, prompt=None, context_marker='Context', interrupt_hint='to interrupt'):
+    prompt = prompt or ('❯' if header.startswith('Claude') else '›')
     agent = journey.root / 'agent'
     original_env = journey.env.copy()
     try:
         with preserve_file(agent / 'models.json'):
-            verify_profile_and_resume(journey, header)
+            verify_profile_and_resume(journey, header, prompt)
     finally:
         journey.env.clear()
         journey.env.update(original_env)
     settings_file = agent / 'settings.json'
-    prompt = '❯' if header.startswith('Claude') else '›'
     with preserve_file(settings_file):
         settings = json.loads(settings_file.read_text())
         settings['notices'] = {**settings.get('notices', {}), 'cacheWarming': True}
         journey.save_settings(settings)
         journey.start()
         verify_editor_inputs(journey, prompt)
-        verify_quote_and_usage(journey, prompt)
+        verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint)
         verify_tree_leaf(journey, 'Tree leaf 180', prompt)
         journey.stop()
 
 
-def verify_profile_and_resume(journey, header):
+def verify_profile_and_resume(journey, header, prompt):
     check, wait = journey.check, journey.wait
     root = journey.root
     agent = root / 'agent'
@@ -239,7 +245,7 @@ def verify_profile_and_resume(journey, header):
     wait(lambda: 'unique-path-170.txt' in journey.view(), 'file autocomplete visible')
     journey.keys(alt_enter, 'Alt+Enter applies the path')
     journey.settle()
-    check(any(re.match(r'^\s*[›❯]\s*@?unique-path-170\.txt\s*$', row) for row in journey.screen.display)
+    check(any(re.match(rf'^\s*{re.escape(prompt)}\s*@?unique-path-170\.txt\s*$', row) for row in journey.screen.display)
           and len(requests()) == baseline, 'Path remains in the editor without a model request')
     journey.snap('completed path draft')
     journey.keys(b'\x05\x15', 'clear completed draft')

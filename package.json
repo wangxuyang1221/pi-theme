@@ -1,7 +1,7 @@
 {
   "name": "pi-ext",
   "version": "0.1.0",
-  "description": "Workspace for the Codex and Claude Code Pi UI plugins",
+  "description": "Workspace for Pi Coding Agent UI and companion plugins",
   "type": "module",
   "packageManager": "pnpm@11.9.0",
   "license": "MIT",
@@ -41,10 +41,12 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json",
     "repository:check": "node ./scripts/check-repository.mjs",
     "build:claude-code-ui": "pnpm --filter claude-code-ui run build",
+    "build:antigravity-ui": "pnpm --filter antigravity-ui run build",
     "build:inline-skills": "pnpm --filter inline-skills run build",
     "build:fast-mode": "pnpm --filter fast-mode run build",
     "test:codex-ui": "pnpm test extensions/codex-ui/__tests__",
     "test:claude-code-ui": "pnpm test extensions/claude-code-ui/__tests__",
+    "test:antigravity-ui": "pnpm test extensions/antigravity-ui/__tests__",
     "test:inline-skills": "pnpm test extensions/inline-skills/__tests__",
     "test:fast-mode": "pnpm test extensions/fast-mode/__tests__"
   },

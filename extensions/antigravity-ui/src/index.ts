@@ -1,0 +1,40 @@
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { registerProfile, type UiOptions } from "../../../shared/ui/profile.js";
+import { createAntigravityNestedExtraRenderers, registerAntigravityToolRenderers } from "./discovery-tools.js";
+import { AntigravityEditor } from "./editor.js";
+import { AntigravityFooter } from "./footer.js";
+import { AntigravityHeader } from "./header.js";
+import { formatAntigravityMarkdown } from "./markdown.js";
+import { antigravityToolPresentation } from "./remote-tools.js";
+import { antigravityTools } from "./tools.js";
+import { Working, workingFrameKey } from "./working.js";
+
+export const ANTIGRAVITY_THEME_NAME = "antigravity-pi";
+export type { UiOptions as AntigravityUiOptions };
+
+export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOptions = {}): void {
+  registerProfile(pi, {
+    themeName: ANTIGRAVITY_THEME_NAME,
+    Header: AntigravityHeader,
+    Editor: AntigravityEditor,
+    Footer: AntigravityFooter,
+    tools: antigravityTools,
+    toolPresentation: antigravityToolPresentation,
+    createNestedExtraRenderers: createAntigravityNestedExtraRenderers,
+    working: {
+      widgetKey: "antigravity-ui-working",
+      Working,
+      frameKey: workingFrameKey,
+    },
+    registerToolRenderers: registerAntigravityToolRenderers,
+    transformMarkdown: formatAntigravityMarkdown,
+    hiddenThinkingLabel: (key) => (key ? `✧ Thinking · ${key} to show` : "✧ Thinking"),
+    inlineSkillsSkin: {
+      themeName: ANTIGRAVITY_THEME_NAME,
+      mentionFg: "mdCode",
+      chipBg: "selectedBg",
+      barPrefix: "▸",
+      card: "codex",
+    },
+  }, options);
+}
