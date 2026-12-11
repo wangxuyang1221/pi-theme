@@ -8,10 +8,10 @@
  *
  * Workloads per theme:
  *   1. cli_cold_rpc_boot: Real Pi 1.9.1 CLI (`cli.js --mode rpc --no-session --no-extensions -e <dist>`)
- *      from spawn until the first `get_state` RPC response arrives.
- *   2. fresh_process_e2e: Fresh Node process loading Pi 1.9.1 + built `dist/index.js` via
- *      `DefaultResourceLoader`, then executing cold render & resize (120->100->80),
- *      200 steady frames, 140 streaming chunks, 200 typing keystrokes, and dark<->light theme switches.
+ *      from spawn until the first `get_state` RPC response arrives (waits for clean child exit before next run).
+ *   2. fresh_process_e2e: Fresh Node child process running `scripts/bench-themes.mjs` with `--runs 1 --warmup 0`
+ *      (importing Pi 1.9.1 and built `dist/index.js` cold with zero warmed caches) across cold render & resize
+ *      (120->100->80), 200 steady frames, 140 streaming chunks, 200 typing keystrokes, and dark<->light switches.
  */
 import { spawn } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
@@ -92,21 +92,39 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
     let stdout = "";
     let stderr = "";
     let settled = false;
-    const finish = (err, elapsedMs) => {
+    let bootElapsedMs = null;
+    let killTimer = null;
+
+    const finalize = (err, elapsedMs) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      try { child.kill("SIGTERM"); } catch {}
+      if (killTimer !== null) clearTimeout(killTimer);
       if (err) reject(err);
       else resolvePromise(elapsedMs);
     };
 
+    const stopAndWait = (err) => {
+      try { child.stdin.end(); } catch {}
+      try { child.kill("SIGTERM"); } catch {}
+      if (killTimer === null) {
+        killTimer = setTimeout(() => {
+          try { child.kill("SIGKILL"); } catch {}
+          if (err) finalize(err);
+          else if (bootElapsedMs !== null) finalize(null, bootElapsedMs);
+        }, 5_000);
+      }
+    };
+
     const timer = setTimeout(() => {
-      finish(new Error(`RPC cold boot timed out for ${distPath}. stderr=${stderr}`));
+      const err = new Error(`RPC cold boot timed out for ${distPath}. stderr=${stderr}`);
+      stopAndWait(err);
+      finalize(err);
     }, 30_000);
 
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
+      if (bootElapsedMs !== null) return;
       stdout += chunk;
       for (const line of stdout.split("\n")) {
         const trimmed = line.trim();
@@ -114,8 +132,8 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
         try {
           const msg = JSON.parse(trimmed);
           if (msg.type === "response" && msg.command === "get_state") {
-            const elapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
-            finish(null, elapsedMs);
+            bootElapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+            stopAndWait(null);
             return;
           }
         } catch {
@@ -125,10 +143,12 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
     });
     child.stderr.setEncoding("utf8");
     child.stderr.on("data", (chunk) => { stderr += chunk; });
-    child.on("error", (err) => finish(err));
-    child.on("exit", (code) => {
-      if (!settled) {
-        finish(new Error(`Pi CLI exited early (code=${code}) before get_state response. stderr=${stderr}`));
+    child.on("error", (err) => finalize(err));
+    child.on("close", (code) => {
+      if (bootElapsedMs !== null) {
+        finalize(null, bootElapsedMs);
+      } else if (!settled) {
+        finalize(new Error(`Pi CLI exited early (code=${code}) before get_state response. stderr=${stderr}`));
       }
     });
 
