@@ -12,6 +12,7 @@ const ai = await import('@earendil-works/pi-ai');
 const codexUi = (await import('../../dist/index.js')).default;
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../../../..');
+const hostFirstRun = JSON.parse(await readFile(join(repo, 'test-support/fixtures/host-first-run-settings.json'), 'utf8'));
 const cwd = join(root, 'workspace');
 const resume = process.env.CODEMODE_RESUME === '1';
 const smoke = process.argv.includes('--smoke');
@@ -105,7 +106,7 @@ const extension = pi => {
 };
 const create = async ({ cwd, sessionManager, sessionStartEvent }) => {
   const services = await sdk.createAgentSessionServices({ cwd, agentDir: join(root, 'agent'), modelRuntime: models,
-    settingsManager: sdk.SettingsManager.inMemory({ quietStartup: true, theme: 'codex-pi', defaultTools: ['+codemode'], retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 128 }, terminal: { showImages: false } }),
+    settingsManager: sdk.SettingsManager.inMemory({ ...hostFirstRun, quietStartup: true, theme: 'codex-pi', defaultTools: ['+codemode'], retry: { enabled: false }, compaction: { enabled: false, keepRecentTokens: 128 }, terminal: { showImages: false } }),
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalThemePaths: [join(repo, 'extensions/codex-ui/themes/codex-pi.json')],
       systemPromptOverride: () => 'Offline acceptance only', extensionFactories: [sdk.createCodemodeExtension({ models: false }), sdk.createMcpExtension(), extension] },
   });

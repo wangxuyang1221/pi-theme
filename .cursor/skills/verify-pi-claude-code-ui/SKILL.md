@@ -31,9 +31,9 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-cla
 
 每种模式都将 Claude Code UI 的发布 tarball 解包到隔离目录，再通过原生 `pi install` 注册该目录。安装清单、欢迎卡、composer 与可发现主题共同证明加载了目标插件。原生按键和斜杠命令驱动 [行为索引](features/README.md)。模型响应来自离线夹具，文件、Bash 和会话由真实 Pi 执行。
 
-两种模式都验证 Pi 1.8.0 的[宿主边界](../verify-pi-codex-ui/scripts/README.md#pi-host-boundary)。同一进程更改 `keybindings.json` 并运行 `/reload`，检查欢迎卡、宽底栏、折叠思考和工具提示，并用改绑后的按键驱动实际动作。
+两种模式都验证 Pi 1.9.1 的[宿主边界](../verify-pi-codex-ui/scripts/README.md#pi-host-boundary)。同一进程更改 `keybindings.json` 并运行 `/reload`，检查欢迎卡、宽底栏、折叠思考和工具提示，并用改绑后的按键驱动实际动作。
 
-再按[双主题 MCP and Codemode 旅程](../verify-pi-codex-ui/features/remote-tools.md#drive)运行 `claude-code-ui` 的普通、全屏及无色入口。该旅程验证原生 MCP、资源发现、圆角 `/inspect` 和 HTML 导出。与上面的终端旅程串行执行。
+再按[MCP and Codemode 旅程](../verify-pi-codex-ui/features/remote-tools.md#drive)运行 `claude-code-ui` 的普通、全屏及无色入口。该旅程验证原生 MCP、资源发现、圆角 `/inspect` 和 HTML 导出。与上面的终端旅程串行执行。
 
 ## Evidence and cleanup
 

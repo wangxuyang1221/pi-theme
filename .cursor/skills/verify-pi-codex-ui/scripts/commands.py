@@ -17,9 +17,12 @@ import termios
 import time
 import tty
 import pyte
-from event_records import read_records
 
 repo = Path(__file__).resolve().parents[4]
+sys.path.insert(0, str(repo / "test-support/terminal"))
+from host_first_run import SEED, ensure_seed
+from live_event_records import read_records
+
 case, scratch, evidence, *recipe_args = sys.argv[1:]
 root, evidence = Path(scratch), Path(evidence)
 recipe = json.loads(Path(recipe_args[0]).read_text()) if recipe_args else {}
@@ -81,6 +84,7 @@ def seed(items):
 for name in ["workspace", "sessions", "agent"]:
     (root / name).mkdir(exist_ok=True)
 settings = {"quietStartup": True, "defaultProjectTrust": "never", "compaction": {"enabled": False}, "retry": {"enabled": False}, "cacheWarming": "off"}
+settings.update(SEED)
 settings.update(recipe.get("settings", {}))
 (root / "agent/settings.json").write_text(json.dumps(settings))
 env = dict(os.environ, PI_VERIFY_ROOT=str(root), TERM="xterm-256color")
@@ -97,6 +101,7 @@ args.extend(expand(arg) for arg in recipe.get("cliArgs", []))
 (root / "agent/themes").mkdir(exist_ok=True)
 shutil.copyfile(repo / "extensions/codex-ui/themes/codex-pi.json", root / "agent/themes/codex-pi.json")
 seed(recipe.get("seed", []))
+ensure_seed(root / "agent")
 if "responses" in recipe:
     (root / "responses.json").write_text(json.dumps(recipe["responses"]))
 

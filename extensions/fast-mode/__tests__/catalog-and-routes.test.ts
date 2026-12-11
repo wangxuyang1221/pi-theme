@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Api, Model } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { describe, test, vi } from "vitest";
 import { withEnv } from "../../../test-support/env.js";
@@ -293,6 +294,32 @@ describe("official URL and subscription route verification", () => {
       assert.equal(authCalls, 0);
       manager.dispose();
     });
+  });
+
+  test("builtinProviders includes openai-codex and excludes google-ai-ultra from ChatGPT subscription routing", async () => {
+    const providerIds = builtinProviders().map((provider) => provider.id);
+    assert.equal(providerIds.includes("openai-codex"), true);
+    assert.equal(providerIds.includes("google-ai-ultra"), false);
+
+    const accessToken = makeFakeJwt({
+      "https://api.openai.com/auth": { chatgpt_account_id: "acct_sub_ultra" },
+    });
+    const registry = makeFakeRegistry({
+      source: "stored",
+      credential: { type: "oauth", access: accessToken, accountId: "acct_sub_ultra" },
+      authResult: { ok: true, apiKey: accessToken },
+    });
+    const manager = new CatalogManager({ isOffline: () => false });
+    const route = await manager.resolveRoute(
+      makeModel({
+        provider: "google-ai-ultra",
+        api: "google-generative-ai",
+        baseUrl: "https://generativelanguage.googleapis.com",
+      }),
+      registry,
+    );
+    assert.equal(route, undefined);
+    manager.dispose();
   });
 });
 

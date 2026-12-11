@@ -56,7 +56,7 @@ describe("antigravity-ui theme and header", () => {
   test("header adapts cleanly across wide, medium, narrow, tiny widths and NO_COLOR=1", () => {
     const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
     const header = new AntigravityHeader({
-      version: "1.8.0",
+      version: "1.9.1",
       cwd: "/Users/demo/workspace/very/long/nested/project/path",
       home: "/Users/demo",
       getModelId: () => "gpt-5.4",

@@ -22,7 +22,7 @@ pnpm run build:antigravity-ui
 conda run -n codex-py312 python test-support/terminal/package_health.py extensions/antigravity-ui
 ```
 
-检查 Pi 1.8.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
+检查 Pi 1.9.1 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
 
 ## Drive
 

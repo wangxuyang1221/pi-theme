@@ -1,6 +1,6 @@
 ---
 name: verify-pi-inline-skills
-description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.8.0 alone and with codex-ui / claude-code-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or the theme-editor bridge in shared/ui/profile*.ts."
+description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.9.1 alone and with codex-ui / claude-code-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or the theme-editor bridge in shared/ui/profile*.ts."
 ---
 
 # Verify Pi Inline Skills
@@ -22,7 +22,7 @@ Pi 是短生命周期 TUI，没有常驻服务。每个 case 在 `.tmp/verify-pi
 conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(['inline-skills', 'codex-ui', 'claude-code-ui']), indent=2))"
 ```
 
-只读检查：Pi 宿主四个包版本一致且等于锁定的 `1.8.0`，三个插件的 `dist/index.js` 已构建，manifest 中扩展与主题入口符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把同样的结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
+只读检查：Pi 宿主四个包版本一致且等于锁定的 `1.9.1`，三个插件的 `dist/index.js` 已构建，manifest 中扩展与主题入口符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把同样的结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 
