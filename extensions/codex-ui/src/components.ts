@@ -3,6 +3,7 @@ import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import {
+  fastVisibleWidth,
   fitToWidth,
   formatHomePath,
   middleEllipsis,
@@ -10,11 +11,18 @@ import {
   paintBackground,
   paintForeground,
 } from "../../../shared/ui/layout.js";
-import { composerSurfaceBgAnsi, isNoColor, paintMaxEffortFg, paintMaxEffortPrompt } from "./codex-palette.js";
+import { canMemoizeTheme } from "../../../shared/ui/theme-fingerprint.js";
+import { colorModeOf, composerSurfaceBgAnsi, isNoColor, paintMaxEffortFg, paintMaxEffortPrompt } from "./codex-palette.js";
 
 export { CodexFooter } from "./footer.js";
 
 const DIRECTORY_INDENT = 5;
+const MAX_PAINTED_LINES = 256;
+
+function measureWidth(text: string): number {
+  const fast = fastVisibleWidth(text);
+  return fast >= 0 ? fast : visibleWidth(text);
+}
 
 /**
  * Codex CLI v0.172.0 borderless 2-line session header (history_cell/session.rs:44-50, 381-405).
@@ -24,6 +32,7 @@ export class CodexHeader implements Component {
   private cached: {
     width: number;
     theme: Theme;
+    noColor: boolean;
     lines: string[];
   } | undefined;
 
@@ -34,8 +43,9 @@ export class CodexHeader implements Component {
     if (safeWidth === 0) return [];
 
     const theme = this.options.getTheme();
+    const noColor = isNoColor();
     const cached = this.cached;
-    if (cached && cached.width === safeWidth && cached.theme === theme) {
+    if (cached && cached.width === safeWidth && cached.theme === theme && cached.noColor === noColor) {
       return cached.lines;
     }
 
@@ -49,7 +59,7 @@ export class CodexHeader implements Component {
       fitToWidth(title, safeWidth, { ellipsis: "…" }),
       fitToWidth(dirLine, safeWidth, { ellipsis: "…" }),
     ];
-    this.cached = { width: safeWidth, theme, lines };
+    this.cached = { width: safeWidth, theme, noColor, lines };
     return lines;
   }
 
@@ -60,6 +70,38 @@ export class CodexHeader implements Component {
 
 const PLACEHOLDER = "Ask Pi to do anything";
 
+interface CachedEditorFrame {
+  frame: object;
+  width: number;
+  empty: boolean;
+  bashMode: boolean;
+  thinkingLevel: string;
+  showsHardwareCursor: boolean;
+  noColor: boolean;
+  colorMode: "truecolor" | "256color";
+  appearance: unknown;
+  theme: Theme;
+  themeColors: unknown;
+  themeKey: string | undefined;
+  lines: string[];
+}
+
+function editorThemeKey(
+  theme: Theme,
+  colorMode: "truecolor" | "256color",
+  noColor: boolean,
+  bashMode: boolean,
+  isMaxEffort: boolean,
+): string {
+  const prompt = bashMode
+    ? theme.bold(theme.fg("bashMode", "›"))
+    : isMaxEffort
+      ? paintMaxEffortPrompt(theme, "›")
+      : theme.bold(theme.fg("text", "›"));
+  const maxFg = isMaxEffort && !bashMode && !noColor ? paintMaxEffortFg(theme, "x") : "";
+  return `${colorMode}\0${theme.appearance ?? ""}\0${composerSurfaceBgAnsi(theme)}\0${theme.getFgAnsi("text")}\0${theme.fg("dim", "x")}\0${prompt}\0${maxFg}`;
+}
+
 export class CodexEditor extends ProfileEditor {
   private paintedCache: {
     width: number;
@@ -67,6 +109,7 @@ export class CodexEditor extends ProfileEditor {
     background: string;
     lines: Map<string, string>;
   } | undefined;
+  private renderedCache: CachedEditorFrame | undefined;
 
   constructor(
     tui: TUI,
@@ -90,30 +133,46 @@ export class CodexEditor extends ProfileEditor {
 
   override invalidate(): void {
     this.paintedCache = undefined;
+    this.renderedCache = undefined;
     super.invalidate();
   }
 
   private paintFrame(lines: readonly string[], width: number, theme: Theme): string[] {
     const background = composerSurfaceBgAnsi(theme);
     const foreground = theme.getFgAnsi("text");
-    const previous = this.paintedCache;
-    const reusable = previous
-      && previous.width === width
-      && previous.foreground === foreground
-      && previous.background === background
-      ? previous.lines
-      : undefined;
-    const next = new Map<string, string>();
-    const painted = lines.map((line) => {
-      let result = reusable?.get(line) ?? next.get(line);
+    let cache = this.paintedCache;
+    if (
+      cache === undefined
+      || cache.width !== width
+      || cache.foreground !== foreground
+      || cache.background !== background
+    ) {
+      if (cache !== undefined) {
+        cache.width = width;
+        cache.foreground = foreground;
+        cache.background = background;
+        cache.lines.clear();
+      } else {
+        cache = { width, foreground, background, lines: new Map<string, string>() };
+        this.paintedCache = cache;
+      }
+    } else if (cache.lines.size >= MAX_PAINTED_LINES) {
+      cache.lines.clear();
+    }
+
+    const store = cache.lines;
+    const len = lines.length;
+    const painted = new Array<string>(len);
+    for (let i = 0; i < len; i++) {
+      const line = lines[i]!;
+      let result = store.get(line);
       if (result === undefined) {
         const fgLine = paintForeground(line, foreground);
         result = background ? paintBackground(fgLine, width, background) : fitToWidth(fgLine, width, { pad: true });
+        store.set(line, result);
       }
-      next.set(line, result);
-      return result;
-    });
-    this.paintedCache = { width, foreground, background, lines: next };
+      painted[i] = result;
+    }
     return painted;
   }
 
@@ -125,16 +184,90 @@ export class CodexEditor extends ProfileEditor {
     const empty = this.isEmptyDraft();
     const bashMode = this.isBashDraft();
     const thinkingLevel = this.getThinkingLevel();
-    const { lines, bottomBorderIndex, hiddenAbove, hiddenBelow } = this.sourceFrame(safeWidth);
-
-    const band = lines.slice(0, bottomBorderIndex + 1);
-    const menu = lines.slice(bottomBorderIndex + 1);
-
+    const showsHardwareCursor = this.showsHardwareCursor();
+    const noColor = isNoColor();
+    const colorMode = colorModeOf(theme);
+    const showingAutocomplete = this.isShowingAutocomplete();
+    const frame = this.sourceFrame(safeWidth);
     const isMaxEffort = thinkingLevel === "max";
+
+    if (!showingAutocomplete && frame.menuHeight === 0) {
+      const memoizable = canMemoizeTheme(theme);
+      const themeColors = memoizable ? theme.colors : undefined;
+      const appearance = theme.appearance;
+      const themeKey = memoizable ? undefined : editorThemeKey(theme, colorMode, noColor, bashMode, isMaxEffort);
+      const cached = this.renderedCache;
+      if (
+        cached !== undefined
+        && cached.frame === frame
+        && cached.width === safeWidth
+        && cached.empty === empty
+        && cached.bashMode === bashMode
+        && cached.thinkingLevel === thinkingLevel
+        && cached.showsHardwareCursor === showsHardwareCursor
+        && cached.noColor === noColor
+        && cached.colorMode === colorMode
+        && (memoizable
+          ? cached.themeKey === undefined && cached.theme === theme && cached.themeColors === themeColors && cached.appearance === appearance
+          : cached.themeKey === themeKey)
+      ) {
+        return cached.lines;
+      }
+
+      const paintedBand = this.renderBand(frame, safeWidth, theme, empty, bashMode, isMaxEffort, showsHardwareCursor, noColor);
+      this.renderedCache = {
+        frame,
+        width: safeWidth,
+        empty,
+        bashMode,
+        thinkingLevel,
+        showsHardwareCursor,
+        noColor,
+        colorMode,
+        appearance,
+        theme,
+        themeColors,
+        themeKey,
+        lines: paintedBand,
+      };
+      return paintedBand;
+    }
+
+    this.renderedCache = undefined;
+    const paintedBand = this.renderBand(frame, safeWidth, theme, empty, bashMode, isMaxEffort, showsHardwareCursor, noColor);
+    if (frame.menuHeight === 0) return paintedBand;
+    const menuStart = frame.bottomBorderIndex + 1;
+    const out = new Array<string>(paintedBand.length + (frame.lines.length - menuStart));
+    for (let i = 0; i < paintedBand.length; i++) out[i] = paintedBand[i]!;
+    for (let i = menuStart; i < frame.lines.length; i++) out[paintedBand.length + i - menuStart] = frame.lines[i]!;
+    return out;
+  }
+
+  private renderBand(
+    frame: {
+      lines: readonly string[];
+      bottomBorderIndex: number;
+      hiddenAbove: number;
+      hiddenBelow: number;
+    },
+    safeWidth: number,
+    theme: Theme,
+    empty: boolean,
+    bashMode: boolean,
+    isMaxEffort: boolean,
+    showsHardwareCursor: boolean,
+    noColor: boolean,
+  ): string[] {
+    const { lines, bottomBorderIndex, hiddenAbove, hiddenBelow } = frame;
+    const bandLen = bottomBorderIndex + 1;
+    const band = new Array<string>(bandLen);
     // Top & bottom shaded breathing rows; subtle right-aligned ↑ / ↓ when draft scrolls.
     band[0] = scrollEdgeRow(safeWidth, theme, hiddenAbove > 0 ? "↑" : "");
+    for (let i = 1; i < bottomBorderIndex; i++) {
+      band[i] = lines[i]!;
+    }
     band[bottomBorderIndex] = scrollEdgeRow(safeWidth, theme, hiddenBelow > 0 ? "↓" : "");
-    if (band.length > 1) {
+    if (bandLen > 1) {
       band[1] = addPrompt(band[1]!, theme, {
         showPlaceholder: empty && !bashMode,
         bashMode,
@@ -142,14 +275,12 @@ export class CodexEditor extends ProfileEditor {
         width: safeWidth,
       });
     }
-    if (isMaxEffort && !bashMode && !this.showsHardwareCursor() && !isNoColor()) {
+    if (isMaxEffort && !bashMode && !showsHardwareCursor && !noColor) {
       for (let index = 1; index < bottomBorderIndex; index += 1) {
         band[index] = tintFakeCursor(band[index]!, (cell) => paintMaxEffortFg(theme, cell));
       }
     }
-
-    const paintedBand = this.paintFrame(band, safeWidth, theme);
-    return menu.length > 0 ? [...paintedBand, ...menu] : paintedBand;
+    return this.paintFrame(band, safeWidth, theme);
   }
 }
 
@@ -189,6 +320,6 @@ function addPrompt(
     const withFirst = prefix.replace(fakeCursorBlank, `\x1b_pi:fc\x07${theme.fg("dim", PLACEHOLDER[0]!)}\x1b_pi:/fc\x07`);
     return fitToWidth(`${withFirst}${theme.fg("dim", PLACEHOLDER.slice(1))}`, options.width, { ellipsis: "…" });
   }
-  const gap = " ".repeat(Math.max(0, 2 - visibleWidth(prefix)));
+  const gap = " ".repeat(Math.max(0, 2 - measureWidth(prefix)));
   return fitToWidth(`${prefix}${gap}${theme.fg("dim", PLACEHOLDER)}`, options.width, { ellipsis: "…" });
 }

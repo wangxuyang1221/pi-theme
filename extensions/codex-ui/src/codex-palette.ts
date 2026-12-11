@@ -7,6 +7,7 @@ import {
   rgbColor,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { canMemoizeTheme } from "../../../shared/ui/theme-fingerprint.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 
 export type RgbTuple = readonly [number, number, number];
@@ -18,6 +19,7 @@ const RTL_OR_ARABIC_NUM_RE = /[\u0590-\u08FF\u200F\u202B\u202E\u2067\uFB1D-\uFDF
 // Codex CLI v0.172.0 reference canvas when terminal background is unknown.
 const DARK_CANVAS_RGB: RgbTuple = [24, 24, 27];
 const LIGHT_CANVAS_RGB: RgbTuple = [255, 255, 255];
+const DEFAULT_TEXT_RGB: RgbTuple = [228, 228, 231];
 const LIGHT_MAX_EFFORT_RGB: RgbTuple = [176, 98, 0];
 
 // Codex CLI v0.172.0 status-line softening parameters (status_line_style.rs:19-20).
@@ -33,6 +35,70 @@ export const SUMMARY_SHIMMER_INTERVAL_MS = 4000;
 export const BULLET_SHIMMER_PERIOD_MS = 2000;
 export const BULLET_SHIMMER_STEPS = 21;
 export const BULLET_BLINK_MS = 600;
+
+const MAX_SOFTENED_RGB_CACHE = 512;
+const MAX_STATIC_SHIMMER_CACHE = 128;
+
+const colorToRgbCache = new WeakMap<object, RgbTuple>();
+const softenedColorCache = new WeakMap<object, { tc?: string; c256?: string }>();
+const softenedRgbAnsiCache = new Map<number, string>();
+const shimmerBulletCache = new WeakMap<
+  Theme,
+  { colors: unknown; appearance: unknown; bullets: (string | undefined)[] }
+>();
+const staticSummaryShimmerCache = new Map<string, string>();
+
+// Precomputed bullet shimmer blend weights for clamped distances 0..5 (dist >= 5 => 0).
+const BULLET_ALPHA: readonly number[] = [0, 1, 2, 3, 4, 5].map(
+  (dist) => 0.5 * (1 + Math.cos(Math.PI * (dist / 5))) * 0.9,
+);
+
+const DARK_COMPOSER_BG_TC = backgroundAnsi(
+  rgbColor(
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
+  ),
+  "truecolor",
+);
+const DARK_COMPOSER_BG_256 = backgroundAnsi(
+  rgbColor(
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
+    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
+  ),
+  "256color",
+);
+const LIGHT_COMPOSER_BG_TC = backgroundAnsi(
+  rgbColor(
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[0] * 0.96),
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[1] * 0.96),
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[2] * 0.96),
+  ),
+  "truecolor",
+);
+const LIGHT_COMPOSER_BG_256 = backgroundAnsi(
+  rgbColor(
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[0] * 0.96),
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[1] * 0.96),
+    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[2] * 0.96),
+  ),
+  "256color",
+);
+
+const LIGHT_MAX_EFFORT_FG_TC = foregroundAnsi(
+  rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]),
+  "truecolor",
+);
+const LIGHT_MAX_EFFORT_FG_256 = foregroundAnsi(
+  rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]),
+  "256color",
+);
+
+const DIFF_BG_256_DARK_ADDED = backgroundAnsi(indexedColor(22), "256color");
+const DIFF_BG_256_DARK_REMOVED = backgroundAnsi(indexedColor(52), "256color");
+const DIFF_BG_256_LIGHT_ADDED = backgroundAnsi(indexedColor(194), "256color");
+const DIFF_BG_256_LIGHT_REMOVED = backgroundAnsi(indexedColor(224), "256color");
 
 const PROCESS_START_MS = Date.now();
 
@@ -64,6 +130,14 @@ export function blendRgb(fg: RgbTuple, bg: RgbTuple, alpha: number): RgbTuple {
 export function rgbOfToken(theme: Theme, token: ThemeColor, fallback: RgbTuple): RgbTuple {
   const resolved = theme.colors?.[token];
   if (!resolved) return fallback;
+  if (typeof resolved === "object" && Object.isFrozen(resolved)) {
+    let cached = colorToRgbCache.get(resolved);
+    if (cached !== undefined) return cached;
+    const rgb = colorToRgb(resolved);
+    cached = [rgb.r, rgb.g, rgb.b];
+    colorToRgbCache.set(resolved, cached);
+    return cached;
+  }
   const rgb = colorToRgb(resolved);
   return [rgb.r, rgb.g, rgb.b];
 }
@@ -83,11 +157,11 @@ export function colorModeOf(theme: Theme): "truecolor" | "256color" {
 
 export function composerSurfaceBgAnsi(theme: Theme): string {
   if (isNoColor()) return "";
-  const bg = canvasBgRgb(theme);
-  const top: RgbTuple = isLightRgb(bg) ? [0, 0, 0] : [255, 255, 255];
-  const alpha = isLightRgb(bg) ? 0.04 : 0.12;
-  const [r, g, b] = blendRgb(top, bg, alpha);
-  return backgroundAnsi(rgbColor(r, g, b), colorModeOf(theme));
+  const isTruecolor = colorModeOf(theme) === "truecolor";
+  if (theme.appearance === "light") {
+    return isTruecolor ? LIGHT_COMPOSER_BG_TC : LIGHT_COMPOSER_BG_256;
+  }
+  return isTruecolor ? DARK_COMPOSER_BG_TC : DARK_COMPOSER_BG_256;
 }
 
 /** Exact Codex v0.172.0 85% saturation luma-softening pass (status_line_style.rs:196-239). */
@@ -109,20 +183,50 @@ const STATUS_LINE_FALLBACK_RGB: Partial<Record<ThemeColor, RgbTuple>> = {
   syntaxNumber: [250, 179, 135],   // #fab387 -> softened #f2b590
 };
 
+function softenedAnsiForRgb(rgb: RgbTuple, mode: "truecolor" | "256color"): string {
+  const key = ((mode === "truecolor" ? 1 : 0) << 24) | (rgb[0] << 16) | (rgb[1] << 8) | rgb[2];
+  let ansi = softenedRgbAnsiCache.get(key);
+  if (ansi === undefined) {
+    if (softenedRgbAnsiCache.size >= MAX_SOFTENED_RGB_CACHE) {
+      softenedRgbAnsiCache.clear();
+    }
+    const [r, g, b] = softenStatusLineRgb(rgb);
+    ansi = foregroundAnsi(rgbColor(r, g, b), mode);
+    softenedRgbAnsiCache.set(key, ansi);
+  }
+  return ansi;
+}
+
 export function paintSoftenedToken(theme: Theme, token: ThemeColor, text: string): string {
   if (!text) return "";
   if (isNoColor()) return theme.fg(token, text);
-  const rgb = rgbOfToken(theme, token, STATUS_LINE_FALLBACK_RGB[token] ?? [228, 228, 231]);
-  const [r, g, b] = softenStatusLineRgb(rgb);
-  return `${foregroundAnsi(rgbColor(r, g, b), colorModeOf(theme))}${text}${ANSI_FOREGROUND_RESET}`;
+  const mode = colorModeOf(theme);
+  const resolved = theme.colors?.[token];
+  if (resolved && typeof resolved === "object" && Object.isFrozen(resolved)) {
+    let entry = softenedColorCache.get(resolved);
+    if (entry === undefined) {
+      entry = {};
+      softenedColorCache.set(resolved, entry);
+    }
+    let ansi = mode === "truecolor" ? entry.tc : entry.c256;
+    if (ansi === undefined) {
+      const rgb = rgbOfToken(theme, token, STATUS_LINE_FALLBACK_RGB[token] ?? DEFAULT_TEXT_RGB);
+      ansi = softenedAnsiForRgb(rgb, mode);
+      if (mode === "truecolor") entry.tc = ansi;
+      else entry.c256 = ansi;
+    }
+    return `${ansi}${text}${ANSI_FOREGROUND_RESET}`;
+  }
+  const rgb = rgbOfToken(theme, token, STATUS_LINE_FALLBACK_RGB[token] ?? DEFAULT_TEXT_RGB);
+  return `${softenedAnsiForRgb(rgb, mode)}${text}${ANSI_FOREGROUND_RESET}`;
 }
 
 /** Codex CLI v0.172.0 Max effort foreground tint (effort_ignition.rs:105-120). */
 export function paintMaxEffortFg(theme: Theme, text: string): string {
   if (isNoColor()) return text;
   if (theme.appearance === "light") {
-    const [r, g, b] = LIGHT_MAX_EFFORT_RGB;
-    return `${foregroundAnsi(rgbColor(r, g, b), colorModeOf(theme))}${text}${ANSI_FOREGROUND_RESET}`;
+    const prefix = colorModeOf(theme) === "truecolor" ? LIGHT_MAX_EFFORT_FG_TC : LIGHT_MAX_EFFORT_FG_256;
+    return `${prefix}${text}${ANSI_FOREGROUND_RESET}`;
   }
   return theme.fg("thinkingMax", text);
 }
@@ -134,6 +238,14 @@ export function paintMaxEffortPrompt(theme: Theme, glyph = "›"): string {
 
 export function containsRtlOrArabicNumber(text: string): boolean {
   return RTL_OR_ARABIC_NUM_RE.test(text);
+}
+
+function isPrintableAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
 }
 
 /**
@@ -160,11 +272,35 @@ export function shimmerBullet(
   const padding = 10;
   const pos = Math.floor(((processMs % BULLET_SHIMMER_PERIOD_MS) / BULLET_SHIMMER_PERIOD_MS) * BULLET_SHIMMER_STEPS);
   const dist = Math.abs(padding - pos);
-  const t = dist <= 5 ? 0.5 * (1 + Math.cos(Math.PI * (dist / 5))) : 0;
-  const baseRgb = rgbOfToken(theme, "text", [228, 228, 231]);
+  const distClamped = dist <= 5 ? dist : 5;
+
+  const memoizable = canMemoizeTheme(theme);
+  let memoEntry: { colors: unknown; appearance: unknown; bullets: (string | undefined)[] } | undefined;
+  if (memoizable) {
+    const colors = theme.colors;
+    const appearance = theme.appearance;
+    memoEntry = shimmerBulletCache.get(theme);
+    if (memoEntry && memoEntry.colors === colors && memoEntry.appearance === appearance) {
+      const cached = memoEntry.bullets[distClamped];
+      if (cached !== undefined) return cached;
+    } else {
+      memoEntry = { colors, appearance, bullets: new Array<string | undefined>(6) };
+      shimmerBulletCache.set(theme, memoEntry);
+    }
+  }
+
+  const alpha = BULLET_ALPHA[distClamped]!;
+  const inv = 1 - alpha;
+  const baseRgb = rgbOfToken(theme, "text", DEFAULT_TEXT_RGB);
   const highlightRgb = canvasBgRgb(theme);
-  const [r, g, b] = blendRgb(highlightRgb, baseRgb, t * 0.9);
-  return theme.bold(`\x1b[38;2;${r};${g};${b}m•${ANSI_FOREGROUND_RESET}`);
+  const r = Math.floor(highlightRgb[0] * alpha + baseRgb[0] * inv);
+  const g = Math.floor(highlightRgb[1] * alpha + baseRgb[1] * inv);
+  const b = Math.floor(highlightRgb[2] * alpha + baseRgb[2] * inv);
+  const painted = theme.bold(`\x1b[38;2;${r};${g};${b}m•${ANSI_FOREGROUND_RESET}`);
+  if (memoEntry) {
+    memoEntry.bullets[distClamped] = painted;
+  }
+  return painted;
 }
 
 /**
@@ -181,28 +317,72 @@ export function summaryShimmer(
   if (reducedMotion) {
     return theme.fg("text", text);
   }
-  if (isNoColor() || colorModeOf(theme) !== "truecolor" || containsRtlOrArabicNumber(text)) {
+  if (isNoColor() || colorModeOf(theme) !== "truecolor") {
     return theme.fg("dim", text);
   }
-  const fgRgb = rgbOfToken(theme, "text", [228, 228, 231]);
+  const ascii = isPrintableAscii(text);
+  if (!ascii && containsRtlOrArabicNumber(text)) {
+    return theme.fg("dim", text);
+  }
+
+  const fgRgb = rgbOfToken(theme, "text", DEFAULT_TEXT_RGB);
   const bgRgb = canvasBgRgb(theme);
-  const width = visibleWidth(text);
-  const halfWidth = Math.max(width * 0.1, 3.0);
+  const fgR = fgRgb[0];
+  const fgG = fgRgb[1];
+  const fgB = fgRgb[2];
+  const bgR = bgRgb[0];
+  const bgG = bgRgb[1];
+  const bgB = bgRgb[2];
+
   const afterDelay = Math.max(0, elapsedMs - SUMMARY_SHIMMER_DELAY_MS);
   const sweepSec = Math.min((afterDelay % SUMMARY_SHIMMER_INTERVAL_MS) / 1000, SUMMARY_SHIMMER_SWEEP_MS / 1000);
+  const isStaticPhase = sweepSec === 0 || sweepSec === 1;
+  let staticKey: string | undefined;
+  if (isStaticPhase) {
+    staticKey = `${sweepSec}\0${fgR},${fgG},${fgB}\0${bgR},${bgG},${bgB}\0${text}`;
+    const cached = staticSummaryShimmerCache.get(staticKey);
+    if (cached !== undefined) return cached;
+  }
+
+  const width = ascii ? text.length : visibleWidth(text);
+  const halfWidth = Math.max(width * 0.1, 3.0);
   const position = (sweepSec / (SUMMARY_SHIMMER_SWEEP_MS / 1000)) * (width + 2 * halfWidth) - halfWidth;
 
-  let column = 0;
   let out = "";
-  for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
-    const gw = visibleWidth(segment);
-    const center = column + gw / 2;
-    column += gw;
-    const distance = Math.min(Math.abs(center - position) / halfWidth, 1.0);
-    const intensity = 0.5 * (1.0 + Math.cos(Math.PI * distance));
-    const alpha = 0.5 + 0.5 * intensity;
-    const [r, g, b] = blendRgb(fgRgb, bgRgb, alpha);
-    out += `\x1b[38;2;${r};${g};${b}m${segment}${ANSI_FOREGROUND_RESET}`;
+  if (ascii) {
+    for (let i = 0; i < width; i++) {
+      const center = i + 0.5;
+      const distance = Math.min(Math.abs(center - position) / halfWidth, 1.0);
+      const intensity = 0.5 * (1.0 + Math.cos(Math.PI * distance));
+      const alpha = 0.5 + 0.5 * intensity;
+      const inv = 1 - alpha;
+      const r = Math.floor(fgR * alpha + bgR * inv);
+      const g = Math.floor(fgG * alpha + bgG * inv);
+      const b = Math.floor(fgB * alpha + bgB * inv);
+      out += `\x1b[38;2;${r};${g};${b}m${text[i]!}${ANSI_FOREGROUND_RESET}`;
+    }
+  } else {
+    let column = 0;
+    for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+      const gw = visibleWidth(segment);
+      const center = column + gw / 2;
+      column += gw;
+      const distance = Math.min(Math.abs(center - position) / halfWidth, 1.0);
+      const intensity = 0.5 * (1.0 + Math.cos(Math.PI * distance));
+      const alpha = 0.5 + 0.5 * intensity;
+      const inv = 1 - alpha;
+      const r = Math.floor(fgR * alpha + bgR * inv);
+      const g = Math.floor(fgG * alpha + bgG * inv);
+      const b = Math.floor(fgB * alpha + bgB * inv);
+      out += `\x1b[38;2;${r};${g};${b}m${segment}${ANSI_FOREGROUND_RESET}`;
+    }
+  }
+
+  if (staticKey !== undefined) {
+    if (staticSummaryShimmerCache.size >= MAX_STATIC_SHIMMER_CACHE) {
+      staticSummaryShimmerCache.clear();
+    }
+    staticSummaryShimmerCache.set(staticKey, out);
   }
   return out;
 }
@@ -211,10 +391,10 @@ export function summaryShimmer(
 export function diffBgAnsi(theme: Theme, kind: "added" | "removed"): string {
   if (isNoColor()) return "";
   if (colorModeOf(theme) === "256color" && theme.name === "codex-pi") {
-    const idx = theme.appearance === "light"
-      ? (kind === "added" ? 194 : 224)
-      : (kind === "added" ? 22 : 52);
-    return backgroundAnsi(indexedColor(idx), "256color");
+    if (theme.appearance === "light") {
+      return kind === "added" ? DIFF_BG_256_LIGHT_ADDED : DIFF_BG_256_LIGHT_REMOVED;
+    }
+    return kind === "added" ? DIFF_BG_256_DARK_ADDED : DIFF_BG_256_DARK_REMOVED;
   }
   return theme.getBgAnsi(kind === "added" ? "toolSuccessBg" : "toolErrorBg");
 }

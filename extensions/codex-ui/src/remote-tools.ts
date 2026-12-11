@@ -1,5 +1,4 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { CodemodeCall, ScriptStatus } from "../../../shared/ui/codemode-model.js";
 import { duration, statusColor } from "../../../shared/ui/codemode-view.js";
 import {
@@ -26,6 +25,7 @@ import {
   type ToolPreview,
 } from "../../../shared/ui/mcp-tool-preview.js";
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
+import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { isNoColor, paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 import { codexToolMarker, colorModeOf, composerSurfaceBgAnsi } from "./codex-palette.js";
@@ -209,7 +209,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
       : ` · ${paint.fg(statusColor(previewStatus), formatRemoteStatusWord(previewStatus))}`;
     const dur = duration(call.durationMs);
     const cost = formatModelCost(call.cost);
-    const meta = [dur, cost].filter(Boolean).join(" · ");
+    const meta = dur && cost ? `${dur} · ${cost}` : (dur || cost);
     const metaPart = meta ? paint.fg("dim", ` · ${meta}`) : "";
     return fitToWidth(`${branch}${glyph} ${paint.fg("text", label)}${statusTail}${metaPart}`, width, { ellipsis: "…" });
   },
@@ -289,12 +289,17 @@ export const codexToolPresentation: ToolPresentationSkin = {
 
     const top = paint.fg("borderMuted", `┌${"─".repeat(Math.max(0, safeWidth - 2))}┐`);
     const bottom = paint.fg("borderMuted", `└${"─".repeat(Math.max(0, safeWidth - 2))}┘`);
-    const middle = content.slice(0, safeHeight).map((line) => {
-      const fittedInner = fitToWidth(line, inner, { ellipsis: "…", pad: true });
-      const framed = `${paint.fg("borderMuted", "│")} ${fittedInner} ${paint.fg("borderMuted", "│")}`;
-      return paintOverlayBackground(framed, safeWidth, bgAnsi);
-    });
-    return [top, ...middle, bottom].map((l) => truncateToWidth(l, safeWidth));
+    const borderBar = paint.fg("borderMuted", "│");
+    const visibleContentCount = Math.min(content.length, safeHeight);
+    const out = new Array<string>(visibleContentCount + 2);
+    out[0] = fitToWidth(top, safeWidth, { ellipsis: "..." });
+    for (let i = 0; i < visibleContentCount; i++) {
+      const fittedInner = fitToWidth(content[i]!, inner, { ellipsis: "…", pad: true });
+      const framed = `${borderBar} ${fittedInner} ${borderBar}`;
+      out[i + 1] = fitToWidth(paintOverlayBackground(framed, safeWidth, bgAnsi), safeWidth, { ellipsis: "..." });
+    }
+    out[visibleContentCount + 1] = fitToWidth(bottom, safeWidth, { ellipsis: "..." });
+    return out;
   },
 
   themeFingerprint(theme: Theme, includesSyntax: boolean): string {
@@ -396,7 +401,9 @@ function renderCodexPowerShellNested(
   const out = [fitToWidth(`${marker} ${paint.bold(paint.fg("toolTitle", verb))} ${styledCmd}`, safeWidth, { ellipsis: "…" })];
   const elbow = safeWidth >= 6 ? "  └ " : "";
   const cont = safeWidth >= 6 ? "    " : "";
-  const lines = rawText.replace(/\r\n/gu, "\n").split("\n").filter((l) => l.trim().length > 0);
+  const lines = (rawText.includes("\r") ? rawText.replace(/\r\n/gu, "\n") : rawText)
+    .split("\n")
+    .filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
     if (status !== "running") out.push(fitToWidth(`${paint.fg("dim", `${elbow}(no output)`)}`, safeWidth, { ellipsis: "…" }));
     return out;
@@ -416,7 +423,7 @@ export function createCodexNestedExtraRenderers(): ReadonlyMap<string, NestedExt
         const rawText = captured ? extractResultText(captured.result.content) : (call.error ?? "");
         return renderCodexExploreNested(kind, call, rawText, captured?.result.details, theme, width);
       },
-      themeFingerprint: (theme) => `${colorModeOf(theme)}\0${theme.fg("accent", "x")}\0${theme.fg("toolTitle", "x")}`,
+      themeFingerprint: (theme) => getToolThemeFingerprint(theme),
     });
   }
   map.set("powershell", {
