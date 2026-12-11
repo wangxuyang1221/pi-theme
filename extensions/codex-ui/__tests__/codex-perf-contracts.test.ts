@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { test } from "vitest";
 import { initTheme, type Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
-import { getThemeByName, loadThemeFromPath } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+import { getThemeByName, loadThemeFromPath, theme as globalThemeProxy } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import type { DisplayDiffLine } from "../../../shared/ui/native-tools.js";
 import type { ReadMember } from "../../../shared/ui/read-groups.js";
@@ -14,10 +14,10 @@ import { withEnv } from "../../../test-support/env.js";
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 import { renderBashGroup } from "../src/bash-group-layout.js";
 import { composerSurfaceBgAnsi, paintSoftenedToken, shimmerBullet, summaryShimmer } from "../src/codex-palette.js";
-import { CodexEditor } from "../src/components.js";
+import { CodexEditor, CodexHeader } from "../src/components.js";
 import { CodexFooter } from "../src/footer.js";
 import { renderReadGroup } from "../src/read-group-layout.js";
-import { renderDisplayDiff } from "../src/tools.js";
+import { codexTools, renderDisplayDiff } from "../src/tools.js";
 import { Working, WorkingActivity } from "../src/working.js";
 
 initTheme("dark", false);
@@ -298,4 +298,191 @@ test("CodexFooter and renderDisplayDiff react to live NO_COLOR and width changes
   const renderedNarrow = renderDisplayDiff(diffLines, darkTheme, 40, "file.ts");
   assert.ok(renderedNarrow.length > renderedWide.length);
   assert.ok(renderedWide[0]!.includes("⋮"));
+});
+
+test("Wave 3 steady-frame caches work through Pi global theme Proxy and invalidate on theme switch and NO_COLOR", () => {
+  initTheme("dark", false);
+  try {
+    const header = new CodexHeader({
+      version: "1.9.1",
+      cwd: "/workspace/pi-ext",
+      home: "/workspace",
+      getModelId: () => "gpt-5.3-codex",
+      getThinkingLevel: () => "high",
+      getTheme: () => globalThemeProxy,
+    });
+    const hDark1 = header.render(100);
+    const hDark2 = header.render(100);
+    assert.equal(hDark2, hDark1);
+
+    const cache = new ToolRenderCache();
+    const bashGroup: { members: BashMember[] } = { members: [] };
+    const bashMember: BashMember = {
+      id: "b-proxy",
+      cache: cache.scope(),
+      command: "echo hi",
+      commandRevision: 1,
+      outputRevision: 1,
+      status: "completed",
+      content: [{ type: "text", text: "alpha\nbeta\n" }],
+      group: bashGroup as BashGroup,
+    };
+    bashGroup.members.push(bashMember);
+
+    const bDark1 = renderBashGroup(bashGroup as BashGroup, true, globalThemeProxy, 80, "ctrl+o");
+    const bDark2 = renderBashGroup(bashGroup as BashGroup, true, globalThemeProxy, 80, "ctrl+o");
+    assert.equal(bDark2, bDark1);
+
+    const readGroup: { members: ReadMember[]; version: number } = { members: [], version: 1 };
+    const readMember: ReadMember = {
+      id: "r-proxy",
+      cache: cache.scope(),
+      path: "src/app.ts",
+      fullPath: "/repo/src/app.ts",
+      status: "completed",
+      content: [{ type: "text", text: "export const a = 1;\n" }],
+      revision: 1,
+      group: readGroup,
+    };
+    readGroup.members.push(readMember);
+
+    const rDark1 = renderReadGroup(readMember, false, globalThemeProxy, 80);
+    const rDark2 = renderReadGroup(readMember, false, globalThemeProxy, 80);
+    assert.equal(rDark2, rDark1);
+
+    // Switching global theme via initTheme() updates Proxy target colors; all caches must invalidate without calling invalidate().
+    initTheme("light", false);
+    const hLight = header.render(100);
+    const bLight = renderBashGroup(bashGroup as BashGroup, true, globalThemeProxy, 80, "ctrl+o");
+    const rLight = renderReadGroup(readMember, false, globalThemeProxy, 80);
+    assert.notDeepEqual(hLight, hDark1);
+    assert.notDeepEqual(bLight, bDark1);
+    assert.notDeepEqual(rLight, rDark1);
+
+    // Live NO_COLOR toggle invalidates steady guards immediately.
+    withEnv({ NO_COLOR: "1" }, () => {
+      const bPlain = renderBashGroup(bashGroup as BashGroup, true, globalThemeProxy, 80, "ctrl+o");
+      assert.equal(bPlain.length, bLight.length);
+      assert.equal(renderBashGroup(bashGroup as BashGroup, true, globalThemeProxy, 80, "ctrl+o"), bPlain);
+    });
+  } finally {
+    initTheme("dark", false);
+  }
+});
+
+test("Wave 3 incremental expanded bash streaming and resize caches stay byte-exact across wrapping and dedent changes", () => {
+  const cache = new ToolRenderCache();
+  const group: { members: BashMember[] } = { members: [] };
+  const member: BashMember = {
+    id: "b-stream-wrap",
+    cache: cache.scope(),
+    command: "pnpm test",
+    commandRevision: 1,
+    outputRevision: 0,
+    status: "running",
+    content: [{ type: "text", text: "" }],
+    group: group as BashGroup,
+  };
+  group.members.push(member);
+
+  const chunks = [
+    "    \x1b[32mPASS\x1b[0m short line 0\n    a very long wrapped line that definitely exceeds thirty-five columns in width\n",
+    "    \n    \n    another line after collapsed blank\n",
+    "  dedent drops from 4 to 2 mid-stream\n    trailing line\n",
+  ];
+  let acc = "";
+  for (const chunk of chunks) {
+    acc += chunk;
+    member.outputRevision++;
+    member.content = [{ type: "text", text: acc }];
+    for (const width of [35, 80, 35]) {
+      const incremental = renderBashGroup(group as BashGroup, true, codexTheme, width, "ctrl+o");
+      const freshCache = new ToolRenderCache();
+      const freshGroup: { members: BashMember[] } = { members: [] };
+      freshGroup.members.push({
+        id: "b-stream-wrap",
+        cache: freshCache.scope(),
+        command: "pnpm test",
+        commandRevision: 1,
+        outputRevision: 1,
+        status: "running",
+        content: [{ type: "text", text: acc }],
+        group: freshGroup as BashGroup,
+      });
+      const fresh = renderBashGroup(freshGroup as BashGroup, true, codexTheme, width, "ctrl+o");
+      assert.deepEqual(incremental, fresh);
+    }
+  }
+
+  // Settled resize + theme switch must match fresh render byte-for-byte.
+  member.status = "completed";
+  member.outputRevision++;
+  for (const theme of [codexTheme, lightTheme, codexTheme]) {
+    for (const width of [120, 80, 40]) {
+      const actual = renderBashGroup(group as BashGroup, true, theme, width, "ctrl+o");
+      const freshCache = new ToolRenderCache();
+      const freshGroup: { members: BashMember[] } = { members: [] };
+      freshGroup.members.push({
+        id: "b-stream-wrap",
+        cache: freshCache.scope(),
+        command: "pnpm test",
+        commandRevision: 1,
+        outputRevision: 1,
+        status: "completed",
+        content: [{ type: "text", text: acc }],
+        group: freshGroup as BashGroup,
+      });
+      const expected = renderBashGroup(freshGroup as BashGroup, true, theme, width, "ctrl+o");
+      assert.deepEqual(actual, expected);
+    }
+  }
+});
+
+test("Wave 3 codexTools.diff prepared resize and collapsed count caches match fresh renderDisplayDiff byte-for-byte", () => {
+  const allLines: DisplayDiffLine[] = [
+    { kind: "hunk", lineNumber: undefined, text: "⋮" },
+    { kind: "context", lineNumber: 1, text: "export function greet(name: string) {" },
+    { kind: "removed", lineNumber: 2, text: "  return `hello ${name}`;" },
+    { kind: "added", lineNumber: 2, text: "  return `hello, ${name} — welcome to a long line with 中文字符 wrapping!`;" },
+    { kind: "context", lineNumber: 3, text: "}" },
+  ];
+  const highlighted = allLines.map((l) => l.text);
+
+  for (const theme of [darkTheme, lightTheme, darkTheme]) {
+    for (const width of [120, 80, 36, 120]) {
+      const expandedOut = codexTools.diff({
+        tool: "edit",
+        path: "src/greet.ts",
+        visible: allLines,
+        allLines,
+        collapsedLimit: 3,
+        highlighted,
+        stats: { added: 1, removed: 1 },
+        pureAddition: false,
+        expanded: true,
+        theme,
+        width,
+        expandKeys: "ctrl+o",
+      });
+      const directOut = renderDisplayDiff(allLines, theme, width, "src/greet.ts", highlighted);
+      assert.deepEqual(expandedOut, directOut);
+
+      const collapsedOut = codexTools.diff({
+        tool: "edit",
+        path: "src/greet.ts",
+        visible: allLines.slice(0, 3),
+        allLines,
+        collapsedLimit: 3,
+        highlighted: highlighted.slice(0, 3),
+        stats: { added: 1, removed: 1 },
+        pureAddition: false,
+        expanded: false,
+        theme,
+        width,
+        expandKeys: "ctrl+o",
+      });
+      assert.ok(collapsedOut.length >= 4);
+      assert.ok(stripTerminalSequences(collapsedOut.at(-1)!).includes("to expand"));
+    }
+  }
 });

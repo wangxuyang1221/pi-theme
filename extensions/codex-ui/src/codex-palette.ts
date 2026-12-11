@@ -7,13 +7,17 @@ import {
   rgbColor,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { canMemoizeTheme } from "../../../shared/ui/theme-fingerprint.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 
 export type RgbTuple = readonly [number, number, number];
 
 const ANSI_FOREGROUND_RESET = "\x1b[39m";
-const GRAPHEME_SEGMENTER = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+let graphemeSegmenter: Intl.Segmenter | undefined;
+function getGraphemeSegmenter(): Intl.Segmenter {
+  graphemeSegmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return graphemeSegmenter;
+}
 const RTL_OR_ARABIC_NUM_RE = /[\u0590-\u08FF\u200F\u202B\u202E\u2067\uFB1D-\uFDFF\uFE70-\uFEFF\u0660-\u0669\u06F0-\u06F9]/u;
 
 // Codex CLI v0.172.0 reference canvas when terminal background is unknown.
@@ -43,62 +47,32 @@ const colorToRgbCache = new WeakMap<object, RgbTuple>();
 const softenedColorCache = new WeakMap<object, { tc?: string; c256?: string }>();
 const softenedRgbAnsiCache = new Map<number, string>();
 const shimmerBulletCache = new WeakMap<
-  Theme,
-  { colors: unknown; appearance: unknown; bullets: (string | undefined)[] }
+  object,
+  { appearance: unknown; bullets: (string | undefined)[] }
 >();
 const staticSummaryShimmerCache = new Map<string, string>();
 
-// Precomputed bullet shimmer blend weights for clamped distances 0..5 (dist >= 5 => 0).
-const BULLET_ALPHA: readonly number[] = [0, 1, 2, 3, 4, 5].map(
-  (dist) => 0.5 * (1 + Math.cos(Math.PI * (dist / 5))) * 0.9,
-);
+// Precomputed bullet shimmer blend weights for clamped distances 0..5 (dist >= 5 => 0):
+// 0.5 * (1 + Math.cos(Math.PI * (dist / 5))) * 0.9.
+const BULLET_ALPHA: readonly number[] = [
+  0.9,
+  0.5 * (1 + Math.cos(Math.PI * 0.2)) * 0.9,
+  0.5 * (1 + Math.cos(Math.PI * 0.4)) * 0.9,
+  0.5 * (1 + Math.cos(Math.PI * 0.6)) * 0.9,
+  0.5 * (1 + Math.cos(Math.PI * 0.8)) * 0.9,
+  0,
+];
 
-const DARK_COMPOSER_BG_TC = backgroundAnsi(
-  rgbColor(
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
-  ),
-  "truecolor",
-);
-const DARK_COMPOSER_BG_256 = backgroundAnsi(
-  rgbColor(
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
-    Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
-  ),
-  "256color",
-);
-const LIGHT_COMPOSER_BG_TC = backgroundAnsi(
-  rgbColor(
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[0] * 0.96),
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[1] * 0.96),
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[2] * 0.96),
-  ),
-  "truecolor",
-);
-const LIGHT_COMPOSER_BG_256 = backgroundAnsi(
-  rgbColor(
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[0] * 0.96),
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[1] * 0.96),
-    Math.floor(0 * 0.04 + LIGHT_CANVAS_RGB[2] * 0.96),
-  ),
-  "256color",
-);
-
-const LIGHT_MAX_EFFORT_FG_TC = foregroundAnsi(
-  rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]),
-  "truecolor",
-);
-const LIGHT_MAX_EFFORT_FG_256 = foregroundAnsi(
-  rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]),
-  "256color",
-);
-
-const DIFF_BG_256_DARK_ADDED = backgroundAnsi(indexedColor(22), "256color");
-const DIFF_BG_256_DARK_REMOVED = backgroundAnsi(indexedColor(52), "256color");
-const DIFF_BG_256_LIGHT_ADDED = backgroundAnsi(indexedColor(194), "256color");
-const DIFF_BG_256_LIGHT_REMOVED = backgroundAnsi(indexedColor(224), "256color");
+let darkComposerBgTc: string | undefined;
+let darkComposerBg256: string | undefined;
+let lightComposerBgTc: string | undefined;
+let lightComposerBg256: string | undefined;
+let lightMaxEffortFgTc: string | undefined;
+let lightMaxEffortFg256: string | undefined;
+let diffBg256DarkAdded: string | undefined;
+let diffBg256DarkRemoved: string | undefined;
+let diffBg256LightAdded: string | undefined;
+let diffBg256LightRemoved: string | undefined;
 
 const PROCESS_START_MS = Date.now();
 
@@ -107,7 +81,8 @@ export function processElapsedMs(nowMs = Date.now()): number {
 }
 
 export function isNoColor(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
+  const value = process.env.NO_COLOR;
+  return value !== undefined && value.length > 0;
 }
 
 export function isReducedMotion(): boolean {
@@ -155,13 +130,47 @@ export function colorModeOf(theme: Theme): "truecolor" | "256color" {
   return typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
 }
 
-export function composerSurfaceBgAnsi(theme: Theme): string {
-  if (isNoColor()) return "";
+export function composerSurfaceBgAnsi(theme: Theme, noColor = isNoColor()): string {
+  if (noColor) return "";
   const isTruecolor = colorModeOf(theme) === "truecolor";
   if (theme.appearance === "light") {
-    return isTruecolor ? LIGHT_COMPOSER_BG_TC : LIGHT_COMPOSER_BG_256;
+    if (isTruecolor) {
+      return (lightComposerBgTc ??= backgroundAnsi(
+        rgbColor(
+          Math.floor(LIGHT_CANVAS_RGB[0] * 0.96),
+          Math.floor(LIGHT_CANVAS_RGB[1] * 0.96),
+          Math.floor(LIGHT_CANVAS_RGB[2] * 0.96),
+        ),
+        "truecolor",
+      ));
+    }
+    return (lightComposerBg256 ??= backgroundAnsi(
+      rgbColor(
+        Math.floor(LIGHT_CANVAS_RGB[0] * 0.96),
+        Math.floor(LIGHT_CANVAS_RGB[1] * 0.96),
+        Math.floor(LIGHT_CANVAS_RGB[2] * 0.96),
+      ),
+      "256color",
+    ));
   }
-  return isTruecolor ? DARK_COMPOSER_BG_TC : DARK_COMPOSER_BG_256;
+  if (isTruecolor) {
+    return (darkComposerBgTc ??= backgroundAnsi(
+      rgbColor(
+        Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
+        Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
+        Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
+      ),
+      "truecolor",
+    ));
+  }
+  return (darkComposerBg256 ??= backgroundAnsi(
+    rgbColor(
+      Math.floor(255 * 0.12 + DARK_CANVAS_RGB[0] * 0.88),
+      Math.floor(255 * 0.12 + DARK_CANVAS_RGB[1] * 0.88),
+      Math.floor(255 * 0.12 + DARK_CANVAS_RGB[2] * 0.88),
+    ),
+    "256color",
+  ));
 }
 
 /** Exact Codex v0.172.0 85% saturation luma-softening pass (status_line_style.rs:196-239). */
@@ -197,9 +206,9 @@ function softenedAnsiForRgb(rgb: RgbTuple, mode: "truecolor" | "256color"): stri
   return ansi;
 }
 
-export function paintSoftenedToken(theme: Theme, token: ThemeColor, text: string): string {
+export function paintSoftenedToken(theme: Theme, token: ThemeColor, text: string, noColor = isNoColor()): string {
   if (!text) return "";
-  if (isNoColor()) return theme.fg(token, text);
+  if (noColor) return theme.fg(token, text);
   const mode = colorModeOf(theme);
   const resolved = theme.colors?.[token];
   if (resolved && typeof resolved === "object" && Object.isFrozen(resolved)) {
@@ -222,18 +231,20 @@ export function paintSoftenedToken(theme: Theme, token: ThemeColor, text: string
 }
 
 /** Codex CLI v0.172.0 Max effort foreground tint (effort_ignition.rs:105-120). */
-export function paintMaxEffortFg(theme: Theme, text: string): string {
-  if (isNoColor()) return text;
+export function paintMaxEffortFg(theme: Theme, text: string, noColor = isNoColor()): string {
+  if (noColor) return text;
   if (theme.appearance === "light") {
-    const prefix = colorModeOf(theme) === "truecolor" ? LIGHT_MAX_EFFORT_FG_TC : LIGHT_MAX_EFFORT_FG_256;
+    const prefix = colorModeOf(theme) === "truecolor"
+      ? (lightMaxEffortFgTc ??= foregroundAnsi(rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]), "truecolor"))
+      : (lightMaxEffortFg256 ??= foregroundAnsi(rgbColor(LIGHT_MAX_EFFORT_RGB[0], LIGHT_MAX_EFFORT_RGB[1], LIGHT_MAX_EFFORT_RGB[2]), "256color"));
     return `${prefix}${text}${ANSI_FOREGROUND_RESET}`;
   }
   return theme.fg("thinkingMax", text);
 }
 
 /** Codex CLI v0.172.0 Max effort prompt glyph color (effort_ignition.rs:105-120). */
-export function paintMaxEffortPrompt(theme: Theme, glyph = "›"): string {
-  return theme.bold(paintMaxEffortFg(theme, glyph));
+export function paintMaxEffortPrompt(theme: Theme, glyph = "›", noColor = isNoColor()): string {
+  return theme.bold(paintMaxEffortFg(theme, glyph, noColor));
 }
 
 export function containsRtlOrArabicNumber(text: string): boolean {
@@ -257,11 +268,12 @@ export function shimmerBullet(
   theme: Theme,
   reducedMotion = isReducedMotion(),
   hiddenForReduced = true,
+  noColor = isNoColor(),
 ): string | null {
   if (reducedMotion) {
     return hiddenForReduced ? null : theme.fg("dim", "•");
   }
-  if (isNoColor()) {
+  if (noColor) {
     const blinkOn = Math.floor(processMs / BULLET_BLINK_MS) % 2 === 0;
     return blinkOn ? "•" : "◦";
   }
@@ -274,18 +286,17 @@ export function shimmerBullet(
   const dist = Math.abs(padding - pos);
   const distClamped = dist <= 5 ? dist : 5;
 
-  const memoizable = canMemoizeTheme(theme);
-  let memoEntry: { colors: unknown; appearance: unknown; bullets: (string | undefined)[] } | undefined;
-  if (memoizable) {
-    const colors = theme.colors;
+  const themeToken = getThemeMemoToken(theme);
+  let memoEntry: { appearance: unknown; bullets: (string | undefined)[] } | undefined;
+  if (themeToken !== undefined) {
     const appearance = theme.appearance;
-    memoEntry = shimmerBulletCache.get(theme);
-    if (memoEntry && memoEntry.colors === colors && memoEntry.appearance === appearance) {
+    memoEntry = shimmerBulletCache.get(themeToken);
+    if (memoEntry && memoEntry.appearance === appearance) {
       const cached = memoEntry.bullets[distClamped];
       if (cached !== undefined) return cached;
     } else {
-      memoEntry = { colors, appearance, bullets: new Array<string | undefined>(6) };
-      shimmerBulletCache.set(theme, memoEntry);
+      memoEntry = { appearance, bullets: new Array<string | undefined>(6) };
+      shimmerBulletCache.set(themeToken, memoEntry);
     }
   }
 
@@ -312,12 +323,13 @@ export function summaryShimmer(
   elapsedMs: number,
   theme: Theme,
   reducedMotion = isReducedMotion(),
+  noColor = isNoColor(),
 ): string {
   if (!text) return "";
   if (reducedMotion) {
     return theme.fg("text", text);
   }
-  if (isNoColor() || colorModeOf(theme) !== "truecolor") {
+  if (noColor || colorModeOf(theme) !== "truecolor") {
     return theme.fg("dim", text);
   }
   const ascii = isPrintableAscii(text);
@@ -363,7 +375,7 @@ export function summaryShimmer(
     }
   } else {
     let column = 0;
-    for (const { segment } of GRAPHEME_SEGMENTER.segment(text)) {
+    for (const { segment } of getGraphemeSegmenter().segment(text)) {
       const gw = visibleWidth(segment);
       const center = column + gw / 2;
       column += gw;
@@ -388,13 +400,17 @@ export function summaryShimmer(
 }
 
 /** Exact diff background ANSI honoring 256-color Codex defaults (22 / 52) on codex-pi. */
-export function diffBgAnsi(theme: Theme, kind: "added" | "removed"): string {
-  if (isNoColor()) return "";
+export function diffBgAnsi(theme: Theme, kind: "added" | "removed", noColor = isNoColor()): string {
+  if (noColor) return "";
   if (colorModeOf(theme) === "256color" && theme.name === "codex-pi") {
     if (theme.appearance === "light") {
-      return kind === "added" ? DIFF_BG_256_LIGHT_ADDED : DIFF_BG_256_LIGHT_REMOVED;
+      return kind === "added"
+        ? (diffBg256LightAdded ??= backgroundAnsi(indexedColor(194), "256color"))
+        : (diffBg256LightRemoved ??= backgroundAnsi(indexedColor(224), "256color"));
     }
-    return kind === "added" ? DIFF_BG_256_DARK_ADDED : DIFF_BG_256_DARK_REMOVED;
+    return kind === "added"
+      ? (diffBg256DarkAdded ??= backgroundAnsi(indexedColor(22), "256color"))
+      : (diffBg256DarkRemoved ??= backgroundAnsi(indexedColor(52), "256color"));
   }
   return theme.getBgAnsi(kind === "added" ? "toolSuccessBg" : "toolErrorBg");
 }

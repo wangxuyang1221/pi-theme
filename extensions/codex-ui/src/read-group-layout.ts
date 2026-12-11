@@ -1,21 +1,52 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
 import { cleanTerminalText as clean } from "../../../shared/ui/explore-output.js";
-import { fastVisibleWidth, fitToWidth, normalizeWidth, wrapTextWithAnsiFast } from "../../../shared/ui/layout.js";
+import { fitToWidth, measureVisibleWidth, normalizeWidth, wrapTextWithAnsiFast } from "../../../shared/ui/layout.js";
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
-import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
+import type { RenderCacheScope } from "../../../shared/ui/render-cache.js";
+import { getThemeMemoToken, getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { fileFailureStatus, toolStatusColor } from "../../../shared/ui/tool-status.js";
-import { codexToolMarker } from "./codex-palette.js";
+import { codexToolMarker, colorModeOf, isNoColor } from "./codex-palette.js";
 
 const PREVIEW_LINES = 3;
 const EXPANDED_LINES = 40;
 const PREVIEW_CHARS = 512;
+const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
-function measureWidth(text: string): number {
-  const fast = fastVisibleWidth(text);
-  return fast >= 0 ? fast : visibleWidth(text);
+interface SteadyReadCache {
+  scope: RenderCacheScope;
+  group: ReadMember["group"];
+  groupVersion: number;
+  width: number;
+  expanded: boolean;
+  themeToken: object;
+  appearance: unknown;
+  colorMode: "truecolor" | "256color";
+  noColor: boolean;
+  memberCount: number;
+  // Single-member fast-path fields (avoids array allocs when memberCount === 1).
+  m0Revision: number;
+  m0Status: ReadRow["status"];
+  m0Path: string;
+  m0Offset: number | undefined;
+  m0Limit: number | undefined;
+  m0Details: ReadRow["details"];
+  m0Truncated: boolean;
+  m0ImgWarn: string;
+  // Multi-member snapshot arrays (only allocated when memberCount > 1).
+  members?: readonly ReadRow[];
+  revisions?: readonly number[];
+  statuses?: readonly ReadRow["status"][];
+  paths?: readonly string[];
+  offsets?: readonly (number | undefined)[];
+  limits?: readonly (number | undefined)[];
+  details?: readonly ReadRow["details"][];
+  truncated?: readonly boolean[];
+  imgWarns?: readonly string[];
+  lines: string[];
 }
+
+const steadyReadCache = new WeakMap<ReadMember, SteadyReadCache>();
 
 function sourceKey(member: ReadRow): string {
   return `read-source\0${member.cache.identity(member)}\0${member.revision}\0${member.offset}\0${member.limit}`;
@@ -139,16 +170,16 @@ function displayNames(members: readonly ReadRow[]): string[] {
 }
 
 function elidePathToWidth(path: string, maxWidth: number): string {
-  if (measureWidth(path) <= maxWidth) return path;
+  if (measureVisibleWidth(path) <= maxWidth) return path;
   const slash = path.lastIndexOf("/");
-  if (slash <= 0) return fitToWidth(path, maxWidth, { ellipsis: "…" });
+  if (slash <= 0) return fitToWidth(path, maxWidth, ELLIPSIS_OPTIONS);
   const tail = path.slice(slash); // includes leading '/'
-  const tailWidth = measureWidth(tail);
+  const tailWidth = measureVisibleWidth(tail);
   const dirRoom = maxWidth - tailWidth;
   if (dirRoom >= 2) {
-    return `${fitToWidth(path.slice(0, slash), dirRoom, { ellipsis: "…" })}${tail}`;
+    return `${fitToWidth(path.slice(0, slash), dirRoom, ELLIPSIS_OPTIONS)}${tail}`;
   }
-  return fitToWidth(path, maxWidth, { ellipsis: "…" });
+  return fitToWidth(path, maxWidth, ELLIPSIS_OPTIONS);
 }
 
 function renderDetailedMember(
@@ -188,39 +219,174 @@ function renderDetailedMember(
     ? ` ${theme.fg(failed ? failureColor : "dim", `(${metaParts.join(" · ")})`)}`
     : "";
   // Static widths: branchPrefix is 4 cols when width >= 6 (else 0), "Read" is 4 cols, space is 1 col.
-  const fixedWidth = (width >= 6 ? 9 : 5) + (suffix ? measureWidth(suffix) : 0);
+  const fixedWidth = (width >= 6 ? 9 : 5) + (suffix ? measureVisibleWidth(suffix) : 0);
   const fittedPath = width > fixedWidth ? elidePathToWidth(path, width - fixedWidth) : path;
   const lines: string[] = [
-    fitToWidth(`${branchPrefix}${verb} ${theme.fg("text", fittedPath)}${suffix}`, width, { ellipsis: "…" }),
+    fitToWidth(`${branchPrefix}${verb} ${theme.fg("text", fittedPath)}${suffix}`, width, ELLIPSIS_OPTIONS),
   ];
 
   const subIndent = width >= 8 ? "    " : "";
   if (failed) {
     const firstNl = text.indexOf("\n");
     const firstErr = clean(firstNl < 0 ? text : text.slice(0, firstNl)) || "Read failed";
-    lines.push(fitToWidth(`${subIndent}${theme.fg(failureColor, firstErr)}`, width, { ellipsis: "…" }));
+    lines.push(fitToWidth(`${subIndent}${theme.fg(failureColor, firstErr)}`, width, ELLIPSIS_OPTIONS));
   } else if (expanded && !pending && lineCount > 0) {
     const shown = prefixes(member, text, true, lineCount);
     const offsetStart = member.offset ?? 1;
     const numberWidth = String(offsetStart + shown.length - 1).length;
     for (let index = 0; index < shown.length; index++) {
       const ln = String(offsetStart + index).padStart(numberWidth);
-      lines.push(fitToWidth(`${subIndent}${theme.fg("dim", `${ln}  `)}${theme.fg("toolOutput", shown[index]!)}`, width, { ellipsis: "…" }));
+      lines.push(fitToWidth(`${subIndent}${theme.fg("dim", `${ln}  `)}${theme.fg("toolOutput", shown[index]!)}`, width, ELLIPSIS_OPTIONS));
     }
     if (lineCount > shown.length) {
-      lines.push(fitToWidth(`${subIndent}${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, width, { ellipsis: "…" }));
+      lines.push(fitToWidth(`${subIndent}${theme.fg("dim", `… +${lineCount - shown.length} lines`)}`, width, ELLIPSIS_OPTIONS));
     }
   }
   if (notice && expanded) {
-    lines.push(fitToWidth(`${subIndent}${theme.fg("dim", clean(notice))}`, width, { ellipsis: "…" }));
+    lines.push(fitToWidth(`${subIndent}${theme.fg("dim", clean(notice))}`, width, ELLIPSIS_OPTIONS));
   }
   if (imageWarning) {
     const contentWidth = Math.max(1, width - subIndent.length);
     for (const wrapped of wrapTextWithAnsiFast(imageWarning, contentWidth)) {
-      lines.push(fitToWidth(`${subIndent}${theme.fg("warning", wrapped)}`, width, { ellipsis: "…" }));
+      lines.push(fitToWidth(`${subIndent}${theme.fg("warning", wrapped)}`, width, ELLIPSIS_OPTIONS));
     }
   }
   return lines;
+}
+
+function matchesSteadyRead(
+  steady: SteadyReadCache,
+  member: ReadMember,
+  members: readonly ReadRow[],
+  width: number,
+  expanded: boolean,
+  themeToken: object,
+  appearance: unknown,
+  colorMode: "truecolor" | "256color",
+  noColor: boolean,
+): boolean {
+  if (
+    steady.scope !== member.cache
+    || steady.group !== member.group
+    || steady.groupVersion !== member.group.version
+    || steady.width !== width
+    || steady.expanded !== expanded
+    || steady.themeToken !== themeToken
+    || steady.appearance !== appearance
+    || steady.colorMode !== colorMode
+    || steady.noColor !== noColor
+    || steady.memberCount !== members.length
+  ) {
+    return false;
+  }
+  if (members.length === 1) {
+    const item = members[0]!;
+    return (
+      steady.m0Revision === item.revision
+      && steady.m0Status === item.status
+      && steady.m0Path === item.path
+      && steady.m0Offset === item.offset
+      && steady.m0Limit === item.limit
+      && steady.m0Details === item.details
+      && steady.m0Truncated === Boolean(item.details?.truncation?.truncated)
+      && steady.m0ImgWarn === (typeof item.details?.imageUnsupportedByModel === "string" ? item.details.imageUnsupportedByModel : "")
+    );
+  }
+  const sMembers = steady.members!;
+  const sRevs = steady.revisions!;
+  const sStatuses = steady.statuses!;
+  const sPaths = steady.paths!;
+  const sOffsets = steady.offsets!;
+  const sLimits = steady.limits!;
+  const sDetails = steady.details!;
+  const sTrunc = steady.truncated!;
+  const sImgWarns = steady.imgWarns!;
+  for (let i = 0; i < members.length; i++) {
+    const item = members[i]!;
+    if (
+      sMembers[i] !== item
+      || sRevs[i] !== item.revision
+      || sStatuses[i] !== item.status
+      || sPaths[i] !== item.path
+      || sOffsets[i] !== item.offset
+      || sLimits[i] !== item.limit
+      || sDetails[i] !== item.details
+      || sTrunc[i] !== Boolean(item.details?.truncation?.truncated)
+      || sImgWarns[i] !== (typeof item.details?.imageUnsupportedByModel === "string" ? item.details.imageUnsupportedByModel : "")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function saveSteadyRead(
+  member: ReadMember,
+  members: readonly ReadRow[],
+  width: number,
+  expanded: boolean,
+  themeToken: object,
+  appearance: unknown,
+  colorMode: "truecolor" | "256color",
+  noColor: boolean,
+  lines: string[],
+): void {
+  const m0 = members[0]!;
+  const entry: SteadyReadCache = {
+    scope: member.cache,
+    group: member.group,
+    groupVersion: member.group.version,
+    width,
+    expanded,
+    themeToken,
+    appearance,
+    colorMode,
+    noColor,
+    memberCount: members.length,
+    m0Revision: m0.revision,
+    m0Status: m0.status,
+    m0Path: m0.path,
+    m0Offset: m0.offset,
+    m0Limit: m0.limit,
+    m0Details: m0.details,
+    m0Truncated: Boolean(m0.details?.truncation?.truncated),
+    m0ImgWarn: typeof m0.details?.imageUnsupportedByModel === "string" ? m0.details.imageUnsupportedByModel : "",
+    lines,
+  };
+  if (members.length > 1) {
+    const len = members.length;
+    const sMembers = new Array<ReadRow>(len);
+    const sRevs = new Array<number>(len);
+    const sStatuses = new Array<ReadRow["status"]>(len);
+    const sPaths = new Array<string>(len);
+    const sOffsets = new Array<number | undefined>(len);
+    const sLimits = new Array<number | undefined>(len);
+    const sDetails = new Array<ReadRow["details"]>(len);
+    const sTrunc = new Array<boolean>(len);
+    const sImgWarns = new Array<string>(len);
+    for (let i = 0; i < len; i++) {
+      const item = members[i]!;
+      sMembers[i] = item;
+      sRevs[i] = item.revision;
+      sStatuses[i] = item.status;
+      sPaths[i] = item.path;
+      sOffsets[i] = item.offset;
+      sLimits[i] = item.limit;
+      sDetails[i] = item.details;
+      sTrunc[i] = Boolean(item.details?.truncation?.truncated);
+      sImgWarns[i] = typeof item.details?.imageUnsupportedByModel === "string" ? item.details.imageUnsupportedByModel : "";
+    }
+    entry.members = sMembers;
+    entry.revisions = sRevs;
+    entry.statuses = sStatuses;
+    entry.paths = sPaths;
+    entry.offsets = sOffsets;
+    entry.limits = sLimits;
+    entry.details = sDetails;
+    entry.truncated = sTrunc;
+    entry.imgWarns = sImgWarns;
+  }
+  steadyReadCache.set(member, entry);
 }
 
 /**
@@ -233,6 +399,18 @@ export function renderReadGroup(member: ReadMember, expanded: boolean, theme: Th
   if (!width || member.group.members[0] !== member) return [];
 
   const members = member.group.members;
+  const themeToken = getThemeMemoToken(theme);
+  const noColor = isNoColor();
+  const colorMode = colorModeOf(theme);
+  const appearance = theme.appearance;
+
+  if (themeToken !== undefined && member.cache.active) {
+    const steady = steadyReadCache.get(member);
+    if (steady !== undefined && matchesSteadyRead(steady, member, members, width, expanded, themeToken, appearance, colorMode, noColor)) {
+      return steady.lines;
+    }
+  }
+
   const groupIdentity = member.cache.identity(member);
   let revisionSum = member.group.version;
   let membersSig = "";
@@ -267,7 +445,7 @@ export function renderReadGroup(member: ReadMember, expanded: boolean, theme: Th
       }
     }
     const marker = codexToolMarker(theme, groupStatus, "explore");
-    const header = fitToWidth(`${marker} ${theme.bold(theme.fg("toolTitle", active ? "Exploring" : "Explored"))}`, width, { ellipsis: "…" });
+    const header = fitToWidth(`${marker} ${theme.bold(theme.fg("toolTitle", active ? "Exploring" : "Explored"))}`, width, ELLIPSIS_OPTIONS);
 
     let allSimple = !expanded;
     if (allSimple) {
@@ -288,7 +466,7 @@ export function renderReadGroup(member: ReadMember, expanded: boolean, theme: Th
       const room = Math.max(1, width - firstPrefixW);
       if (uniqueNames.length === 1) {
         const fitted = elidePathToWidth(uniqueNames[0]!, room);
-        return [header, fitToWidth(`${firstPrefix}${theme.fg("text", fitted)}`, width, { ellipsis: "…" })];
+        return [header, fitToWidth(`${firstPrefix}${theme.fg("text", fitted)}`, width, ELLIPSIS_OPTIONS)];
       }
       const sep = theme.fg("dim", ", ");
       let joined = theme.fg("text", uniqueNames[0]!);
@@ -300,7 +478,7 @@ export function renderReadGroup(member: ReadMember, expanded: boolean, theme: Th
       const out = new Array<string>(1 + wrapped.length);
       out[0] = header;
       for (let idx = 0; idx < wrapped.length; idx++) {
-        out[idx + 1] = fitToWidth(`${idx === 0 ? firstPrefix : contIndent}${wrapped[idx]!}`, width, { ellipsis: "…" });
+        out[idx + 1] = fitToWidth(`${idx === 0 ? firstPrefix : contIndent}${wrapped[idx]!}`, width, ELLIPSIS_OPTIONS);
       }
       return out;
     }
@@ -313,8 +491,11 @@ export function renderReadGroup(member: ReadMember, expanded: boolean, theme: Th
     return lines;
   };
 
-  if (member.cache.linesForRevision) {
-    return member.cache.linesForRevision(`codex-read-group\0${groupIdentity}`, revisionSum, layoutKey, compute);
+  const result = member.cache.linesForRevision
+    ? member.cache.linesForRevision(`codex-read-group\0${groupIdentity}`, revisionSum, layoutKey, compute)
+    : member.cache.lines(layoutKey, compute);
+  if (themeToken !== undefined && member.cache.active) {
+    saveSteadyRead(member, members, width, expanded, themeToken, appearance, colorMode, noColor, result);
   }
-  return member.cache.lines(layoutKey, compute);
+  return result;
 }

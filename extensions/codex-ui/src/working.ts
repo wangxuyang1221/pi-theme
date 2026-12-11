@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { fitToWidth, normalizeWidth } from "../../../shared/ui/layout.js";
-import { canMemoizeTheme } from "../../../shared/ui/theme-fingerprint.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import { WORKING_FRAME_MS, WorkingActivity } from "../../../shared/ui/working-activity.js";
 import { elapsedLabel } from "../../../shared/ui/working-session.js";
 import {
@@ -24,6 +24,7 @@ export { WORKING_FRAME_MS, WorkingActivity };
 export const CODEX_WORKING_FRAME_MS = 40;
 const HEADER_TEXT = "Working";
 const DEFAULT_TEXT_RGB = [228, 228, 231] as const;
+const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
 // shimmerBullet's truecolor highlight is zero once the bullet is >= 5 steps from the sweep center.
 const BULLET_HIGHLIGHT_RADIUS = 5;
@@ -31,8 +32,7 @@ const BULLET_SWEEP_CENTER = 10;
 
 interface CachedWorkingFrame {
   width: number;
-  theme: Theme;
-  themeColors: unknown;
+  themeToken: object | undefined;
   themeKey: string | undefined;
   appearance: unknown;
   colorMode: "truecolor" | "256color";
@@ -110,10 +110,9 @@ export class Working implements Component {
       shimmerKey = cycleMs >= SUMMARY_SHIMMER_SWEEP_MS ? -1 : cycleMs;
     }
 
-    const memoizable = canMemoizeTheme(theme);
-    const themeColors = memoizable ? theme.colors : undefined;
+    const themeToken = getThemeMemoToken(theme);
     const appearance = theme.appearance;
-    const themeKey = memoizable ? undefined : workingThemeKey(theme, colorMode);
+    const themeKey = themeToken !== undefined ? undefined : workingThemeKey(theme, colorMode);
 
     const cached = this.cached;
     if (
@@ -126,26 +125,25 @@ export class Working implements Component {
       && cached.seconds === seconds
       && cached.bulletBucket === bulletBucket
       && cached.shimmerKey === shimmerKey
-      && (memoizable
-        ? cached.themeKey === undefined && cached.theme === theme && cached.themeColors === themeColors && cached.appearance === appearance
+      && (themeToken !== undefined
+        ? cached.themeKey === undefined && cached.themeToken === themeToken && cached.appearance === appearance
         : cached.themeKey === themeKey)
     ) {
       return cached.lines;
     }
 
-    const bullet = shimmerBullet(elapsed, theme, reduced, true);
-    const label = summaryShimmer(HEADER_TEXT, elapsed, theme, reduced);
+    const bullet = shimmerBullet(elapsed, theme, reduced, true, noColor);
+    const label = summaryShimmer(HEADER_TEXT, elapsed, theme, reduced, noColor);
     const elapsedText = elapsedLabel(elapsed);
     const timing = interruptKey
       ? theme.fg("dim", `(${elapsedText} • `) + theme.fg("muted", interruptKey) + theme.fg("dim", " to interrupt)")
       : theme.fg("dim", `(${elapsedText})`);
     const prefix = bullet !== null ? `${bullet} ` : "";
     const line = `${prefix}${label} ${timing}`;
-    const lines = [fitToWidth(line, safeWidth, { ellipsis: "…" })];
+    const lines = [fitToWidth(line, safeWidth, ELLIPSIS_OPTIONS)];
     this.cached = {
       width: safeWidth,
-      theme,
-      themeColors,
+      themeToken,
       themeKey,
       appearance,
       colorMode,
