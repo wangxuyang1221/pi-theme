@@ -12,7 +12,7 @@ import type { ReadMember } from "../../../shared/ui/read-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { withEnv } from "../../../test-support/env.js";
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
-import { renderBashGroup } from "../src/bash-group-layout.js";
+import { hasStreamingBashCaches, renderBashGroup } from "../src/bash-group-layout.js";
 import { composerSurfaceBgAnsi, paintSoftenedToken, shimmerBullet, summaryShimmer } from "../src/codex-palette.js";
 import { CodexEditor, CodexHeader } from "../src/components.js";
 import { CodexFooter } from "../src/footer.js";
@@ -487,48 +487,63 @@ test("Wave 3 codexTools.diff prepared resize and collapsed count caches match fr
   }
 });
 
-test("renderBashGroup streaming updates do not retain superseded physical line arrays across revisions", () => {
-  const cache = new ToolRenderCache();
-  const group: { members: BashMember[]; version: number } = { members: [], version: 1 };
-  const member: BashMember = {
-    id: "b-mem",
-    cache: cache.scope(),
-    command: "seq 1 200",
-    commandRevision: 1,
-    outputRevision: 0,
-    status: "running",
-    content: [{ type: "text", text: "" }],
-    group,
+test("renderBashGroup streaming updates release all streaming caches on completion regardless of revision or view", () => {
+  const makeMember = (id: string) => {
+    const cache = new ToolRenderCache();
+    const group: { members: BashMember[]; version: number } = { members: [], version: 1 };
+    const member: BashMember = {
+      id,
+      cache: cache.scope(),
+      command: "seq 1 120",
+      commandRevision: 1,
+      outputRevision: 0,
+      status: "running",
+      content: [{ type: "text", text: "" }],
+      group,
+    };
+    group.members.push(member);
+    return { cache, group, member };
   };
-  group.members.push(member);
 
-  let acc = "";
-  for (let i = 1; i <= 120; i++) {
-    acc += `  line ${i}\n`;
-    member.outputRevision = i;
-    member.content = [{ type: "text", text: acc }];
-    renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
-    renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+  // Case 1: Status flips to completed with unchanged outputRevision (cache hit path).
+  {
+    const { group, member } = makeMember("b-same-rev");
+    let acc = "";
+    for (let i = 1; i <= 120; i++) {
+      acc += `  line ${i}\n`;
+      member.outputRevision = i;
+      member.content = [{ type: "text", text: acc }];
+      renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+      renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+    }
+    assert.equal(hasStreamingBashCaches(member), true);
+
+    member.status = "completed";
+    const settledCompact = renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), false);
+    const settledExpanded = renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), false);
+
+    const fresh = makeMember("b-same-rev-fresh");
+    fresh.member.status = "completed";
+    fresh.member.outputRevision = 1;
+    fresh.member.content = [{ type: "text", text: acc }];
+    assert.deepEqual(settledCompact, renderBashGroup(fresh.group as BashGroup, false, codexTheme, 90, "ctrl+o"));
+    assert.deepEqual(settledExpanded, renderBashGroup(fresh.group as BashGroup, true, codexTheme, 90, "ctrl+o"));
   }
 
-  // Transition to completed releases incremental streaming state and matches a fresh render byte-for-byte.
-  member.status = "completed";
-  member.outputRevision++;
-  const settledCompact = renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
-  const settledExpanded = renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+  // Case 2: Expanded while running, then completed with bumped outputRevision while collapsed.
+  {
+    const { group, member } = makeMember("b-collapsed-settle");
+    member.outputRevision = 1;
+    member.content = [{ type: "text", text: "line 1\nline 2\nline 3\n" }];
+    renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), true);
 
-  const freshCache = new ToolRenderCache();
-  const freshGroup: { members: BashMember[]; version: number } = { members: [], version: 1 };
-  freshGroup.members.push({
-    id: "b-mem",
-    cache: freshCache.scope(),
-    command: "seq 1 200",
-    commandRevision: 1,
-    outputRevision: 1,
-    status: "completed",
-    content: [{ type: "text", text: acc }],
-    group: freshGroup,
-  });
-  assert.deepEqual(settledCompact, renderBashGroup(freshGroup as BashGroup, false, codexTheme, 90, "ctrl+o"));
-  assert.deepEqual(settledExpanded, renderBashGroup(freshGroup as BashGroup, true, codexTheme, 90, "ctrl+o"));
+    member.outputRevision = 2;
+    member.status = "completed";
+    member.content = [{ type: "text", text: "line 1\nline 2\nline 3\nline 4\n" }];
+    renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), false);
+  }
 });

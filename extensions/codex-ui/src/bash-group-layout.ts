@@ -166,6 +166,17 @@ const compactCheckpointCache = new WeakMap<BashMember, CompactCaptureCheckpoint>
 const expandedStreamCache = new WeakMap<BashMember, ExpandedStreamState>();
 const steadyBashCache = new WeakMap<BashGroup, SteadyBashCache>();
 
+function releaseStreamingCaches(member: BashMember): void {
+  incrementalPhysical.delete(member);
+  compactCheckpointCache.delete(member);
+  expandedStreamCache.delete(member);
+}
+
+/** Test inspection helper (tree-shaken from dist bundle) verifying streaming caches are released. */
+export function hasStreamingBashCaches(member: BashMember): boolean {
+  return incrementalPhysical.has(member) || compactCheckpointCache.has(member) || expandedStreamCache.has(member);
+}
+
 const EXIT_CODE_RE = /^Command exited with code (-?[1-9]\d*)$/u;
 const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/u;
 const EXTENDED_TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds\. The shell exited with code -?\d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.$/u;
@@ -1406,6 +1417,7 @@ export function renderBashGroup(group: BashGroup, expanded: boolean, theme: Them
   for (let m = 0; m < group.members.length; m++) {
     const member = group.members[m]!;
     if (member.status === "pending") continue;
+    if (!member.cache.active) releaseStreamingCaches(member);
     if (lines.length) lines.push("");
     const analysis = analyze(member);
     const cmdOut = commandLines(member, analysis, expanded, theme, width, toolThemeKey, themeToken);
@@ -1452,6 +1464,9 @@ export function renderBashGroup(group: BashGroup, expanded: boolean, theme: Them
       for (let i = 0; i < warnWrapped.length; i++) {
         lines.push(fitToWidth(indent + theme.fg("warning", warnWrapped[i]!), width, ELLIPSIS_OPTIONS));
       }
+    }
+    if (member.status !== "running") {
+      releaseStreamingCaches(member);
     }
   }
 
