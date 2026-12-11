@@ -8,10 +8,10 @@ export interface CodemodeCall {
   revision: number; model: boolean;
 }
 export interface CodemodeRow {
-  id: string; code: string; output: string; outputPath?: string; status: ScriptStatus; startedAt?: number; durationMs?: number;
+  id: string; code: string; rawCode?: string; output: string; outputPath?: string; status: ScriptStatus; startedAt?: number; durationMs?: number;
   calls: CodemodeCall[]; index: Map<string, CodemodeCall>; children: Map<string, CodemodeCall[]>; failures: Map<string, CodemodeCall>;
   counts: Record<CallStatus, number>; incomplete: boolean; evicted: boolean; restored: boolean;
-  revision: number; priority: number; generation: number; snapshotLength: number; modelSlots: Set<number>;
+  revision: number; resultsRevision: number; priority: number; generation: number; snapshotLength: number; modelSlots: Set<number>;
 }
 export interface CodemodeEvent {
   type: string; toolName: string; toolCallId: string; parentToolCallId?: string;
@@ -29,23 +29,46 @@ export class CodemodeStore {
   readonly results: ResultCache;
   readonly listeners = new Set<(row?: CodemodeRow) => void>();
   generation = 0;
-  constructor(readonly limits = { rows: 32, calls: 1024 }, results = new ResultCache(), private readonly now = () => performance.now()) { this.results = results; }
+  constructor(readonly limits = { rows: 32, calls: 1024 }, results = new ResultCache(), private readonly now = () => performance.now()) {
+    this.results = results;
+    this.results.listeners.add((id) => {
+      if (id === undefined) {
+        for (const row of this.rows.values()) row.resultsRevision++;
+        return;
+      }
+      const owner = this.owners.get(id);
+      if (owner) owner.resultsRevision++;
+    });
+  }
   get(id: string): CodemodeRow | undefined { return this.rows.get(id); }
-  latest(): CodemodeRow | undefined { return [...this.rows.values()].at(-1); }
+  latest(): CodemodeRow | undefined {
+    let last: CodemodeRow | undefined;
+    for (const row of this.rows.values()) last = row;
+    return last;
+  }
   ensure(id: string, code?: unknown): CodemodeRow {
     let row = this.rows.get(id);
     if (!row) {
       while (this.rows.size >= this.limits.rows && this.rows.size) this.evict(this.rows.values().next().value!);
-      row = { id, code: "", output: "", status: "pending", calls: [], index: new Map(), children: new Map(), failures: new Map(), counts: { running: 0, ok: 0, error: 0, cancelled: 0, unknown: 0 }, incomplete: false, evicted: false, restored: false, revision: 0, priority: 0, generation: this.generation, snapshotLength: 0, modelSlots: new Set() };
+      row = { id, code: "", rawCode: undefined, output: "", status: "pending", calls: [], index: new Map(), children: new Map(), failures: new Map(), counts: { running: 0, ok: 0, error: 0, cancelled: 0, unknown: 0 }, incomplete: false, evicted: false, restored: false, revision: 0, resultsRevision: 0, priority: 0, generation: this.generation, snapshotLength: 0, modelSlots: new Set() };
       this.rows.set(id, row);
     }
-    if (typeof code === "string" && row.code !== code) { row.code = clean(code, 65536); if (code.length > 65536) row.incomplete = true; row.revision++; }
+    if (typeof code === "string" && row.rawCode !== code) {
+      row.rawCode = code;
+      const cleaned = clean(code, 65536);
+      const clipped = code.length > 65536;
+      if (row.code !== cleaned || (clipped && !row.incomplete)) {
+        row.code = cleaned;
+        if (clipped) row.incomplete = true;
+        row.revision++;
+      }
+    }
     return row;
   }
   private evict(row: CodemodeRow): void {
     for (const call of row.calls) { this.owners.delete(call.id); this.results.delete(call.id); }
-    row.calls = []; row.index.clear(); row.children.clear(); row.failures.clear(); row.modelSlots.clear(); row.code = ""; row.output = row.output.slice(0, 512);
-    row.incomplete = true; row.evicted = true; row.revision++;
+    row.calls = []; row.index.clear(); row.children.clear(); row.failures.clear(); row.modelSlots.clear(); row.code = ""; row.rawCode = undefined; row.output = row.output.slice(0, 512);
+    row.incomplete = true; row.evicted = true; row.revision++; row.resultsRevision++;
     this.rows.delete(row.id); this.notify(row);
   }
   clear(): void {
@@ -60,7 +83,10 @@ export class CodemodeStore {
     const existing = row.index.get(id); if (existing) return existing;
     if (row.calls.length >= this.limits.calls) { row.incomplete = true; return undefined; }
     while (this.owners.size >= 4096) {
-      const victim = [...this.rows.values()].find(item => item !== row);
+      let victim: CodemodeRow | undefined;
+      for (const item of this.rows.values()) {
+        if (item !== row) { victim = item; break; }
+      }
       if (!victim) { row.incomplete = true; return undefined; }
       this.evict(victim);
     }

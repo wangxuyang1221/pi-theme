@@ -1,4 +1,4 @@
-import { CustomEditor, type ContextUsage, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { CustomEditor, Theme, type ContextUsage, type KeybindingsManager } from "@earendil-works/pi-coding-agent";
 import {
   getKeybindings,
   setKeybindings,
@@ -12,14 +12,79 @@ import {
   paintEditorFrameMentions,
   resolveMentionPaintSequences,
   type InlineSkillsHandle,
+  type InlineSkillsPaintMode,
   type InlineSkillsSkin,
+  type MentionSpan,
   type VisualLineSlice,
 } from "./skill-mentions.js";
+import { isNoColor } from "./tool-preview-lines.js";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 const FAKE_CURSOR_RE = /\x1b_pi:fc\x07([\s\S]*?)\x1b_pi:\/fc\x07/g;
+
+function getImmutableEditorThemeToken(theme: Theme): object | undefined {
+  if (!theme || typeof theme !== "object") return undefined;
+  const proto = Theme.prototype;
+  if (
+    theme.constructor !== Theme
+    || theme.fg !== proto.fg
+    || theme.bg !== proto.bg
+    || theme.bold !== proto.bold
+    || theme.getFgAnsi !== proto.getFgAnsi
+    || theme.getBgAnsi !== proto.getBgAnsi
+    || theme.getColorMode !== proto.getColorMode
+  ) {
+    return undefined;
+  }
+  const colors = (theme as { colors?: unknown }).colors;
+  return colors !== null && typeof colors === "object" ? colors : undefined;
+}
+
+function shallowLinesEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+interface SourceFrameResult {
+  lines: readonly string[];
+  bottomBorderIndex: number;
+  menuHeight: number;
+  hiddenAbove: number;
+  hiddenBelow: number;
+}
+
+interface CachedSourceFrame {
+  width: number;
+  terminalRows: number;
+  focused: boolean;
+  showsHardwareCursor: boolean;
+  paddingX: number;
+  scrollOffset: number;
+  cursorLine: number;
+  cursorCol: number;
+  borderColor: unknown;
+  lines: string[];
+  handle: InlineSkillsHandle | undefined;
+  paintMode: InlineSkillsPaintMode | undefined;
+  paintOpen: string | undefined;
+  paintClose: string | undefined;
+  themeToken: object | undefined;
+  noColor: boolean;
+  frame: SourceFrameResult;
+}
+
+interface CachedMentionAnalysis {
+  handle: InlineSkillsHandle;
+  lines: string[];
+  mentions: readonly MentionSpan[];
+  visualWidth: number;
+  visualLines: VisualLineSlice[] | undefined;
+}
 
 /** Tint Pi's software reverse-video cursor cell while keeping adjacent CURSOR_MARKER intact. */
 export function tintFakeCursor(line: string, paint: (text: string) => string): string {
@@ -58,6 +123,8 @@ export abstract class ProfileEditor extends CustomEditor {
   private lastLeftReserveCols = 0;
   private lastBottomBorderIndex = 0;
   private bashDraft = false;
+  private cachedSourceFrame: CachedSourceFrame | undefined;
+  private cachedMentionAnalysis: CachedMentionAnalysis | undefined;
   private readonly readThinkingLevel: (() => string) | undefined;
   private readonly readContextUsage: (() => ContextUsage | undefined) | undefined;
   private readonly getInlineSkillsHandle: (() => InlineSkillsHandle | undefined) | undefined;
@@ -104,12 +171,20 @@ export abstract class ProfileEditor extends CustomEditor {
     return this.bashDraft;
   }
 
+  override invalidate(): void {
+    this.cachedSourceFrame = undefined;
+    this.cachedMentionAnalysis = undefined;
+    super.invalidate();
+  }
+
   override setText(text: string): void {
+    this.cachedSourceFrame = undefined;
     super.setText(text);
     this.syncBashDraft(true);
   }
 
   override insertTextAtCursor(text: string): void {
+    this.cachedSourceFrame = undefined;
     super.insertTextAtCursor(text);
     this.syncBashDraft(true);
   }
@@ -212,13 +287,53 @@ export abstract class ProfileEditor extends CustomEditor {
     }
   }
 
-  protected sourceFrame(width: number): {
-    lines: readonly string[];
-    bottomBorderIndex: number;
-    menuHeight: number;
-    hiddenAbove: number;
-    hiddenBelow: number;
-  } {
+  protected sourceFrame(width: number): SourceFrameResult {
+    const raw = this as unknown as {
+      state?: { lines: string[]; cursorLine: number; cursorCol: number };
+      scrollOffset?: number;
+      lastWidth?: number;
+      borderColor?: unknown;
+    };
+    const showingAutocomplete = this.isShowingAutocomplete();
+    const handle = this.getInlineSkillsHandle?.();
+    const style = handle?.getStyle();
+    const noColor = isNoColor();
+    const theme = this.getTheme();
+    const themeToken = getImmutableEditorThemeToken(theme);
+    const paddingX = this.getEditorPaddingX(1);
+    const terminalRows = this.tui.terminal.rows;
+    const focused = this.focused;
+    const showsHardwareCursor = this.showsHardwareCursor();
+    const scrollOffset = typeof raw.scrollOffset === "number" ? raw.scrollOffset : 0;
+    const currentLines = raw.state?.lines ?? this.getLines();
+    const cursorLine = raw.state?.cursorLine ?? this.getCursor().line;
+    const cursorCol = raw.state?.cursorCol ?? this.getCursor().col;
+    const borderColor = raw.borderColor;
+
+    // Fast-path unmodified real Theme instances (including Pi's global theme Proxy) on steady frames.
+    const cached = this.cachedSourceFrame;
+    if (
+      !showingAutocomplete
+      && cached !== undefined
+      && themeToken !== undefined
+      && cached.themeToken === themeToken
+      && cached.width === width
+      && cached.terminalRows === terminalRows
+      && cached.focused === focused
+      && cached.showsHardwareCursor === showsHardwareCursor
+      && cached.paddingX === paddingX
+      && cached.scrollOffset === scrollOffset
+      && cached.cursorLine === cursorLine
+      && cached.cursorCol === cursorCol
+      && cached.borderColor === borderColor
+      && cached.handle === handle
+      && cached.paintMode === style?.paint
+      && cached.noColor === noColor
+      && shallowLinesEqual(cached.lines, currentLines)
+    ) {
+      return cached.frame;
+    }
+
     this.capturingBorders = true;
     this.capturedHiddenAbove = 0;
     this.capturedHiddenBelow = 0;
@@ -232,38 +347,78 @@ export abstract class ProfileEditor extends CustomEditor {
     const bottomBorderIndex = markerIndex >= 0 ? markerIndex : lines.length - 1;
     const menuHeight = Math.max(0, lines.length - 1 - bottomBorderIndex);
 
-    const handle = this.getInlineSkillsHandle?.();
-    if (handle && bottomBorderIndex > 1) {
-      const style = handle.getStyle();
-      const paintSeq = resolveMentionPaintSequences(this.getTheme(), style, this.inlineSkillsSkin);
-      if (paintSeq) {
+    let resolvedPaintSeq: { open: string; close: string } | undefined;
+    if (handle && style && bottomBorderIndex > 1) {
+      resolvedPaintSeq = resolveMentionPaintSequences(theme, style, this.inlineSkillsSkin);
+      if (resolvedPaintSeq) {
         const state = this.getGuardedEditorState();
-        const mentions = handle.findMentions(state.lines.join("\n"));
-        if (mentions.length > 0) {
+        let analysis = this.cachedMentionAnalysis;
+        if (!analysis || analysis.handle !== handle || !shallowLinesEqual(analysis.lines, state.lines)) {
+          const mentions = handle.findMentions(state.lines.join("\n"));
+          const visualLines = mentions.length > 0 ? state.buildVisualLineMap?.(state.lastWidth) : undefined;
+          analysis = {
+            handle,
+            lines: [...state.lines],
+            mentions,
+            visualWidth: state.lastWidth,
+            visualLines,
+          };
+          this.cachedMentionAnalysis = analysis;
+        } else if (analysis.mentions.length > 0 && (analysis.visualWidth !== state.lastWidth || analysis.visualLines === undefined)) {
+          analysis.visualWidth = state.lastWidth;
+          analysis.visualLines = state.buildVisualLineMap?.(state.lastWidth);
+        }
+        if (analysis.mentions.length > 0) {
           const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
-          const effectivePaddingX = Math.min(this.getEditorPaddingX(1), maxPadding);
-          const visualLines = state.buildVisualLineMap?.(state.lastWidth);
+          const effectivePaddingX = Math.min(paddingX, maxPadding);
           lines = paintEditorFrameMentions({
             lines,
             bottomBorderIndex,
             hiddenAbove: this.capturedHiddenAbove,
             paddingX: effectivePaddingX,
             logicalLines: state.lines,
-            visualLines,
-            mentions,
-            paintSeq,
+            visualLines: analysis.visualLines,
+            mentions: analysis.mentions,
+            paintSeq: resolvedPaintSeq,
           });
         }
       }
     }
 
-    return {
+    const frame: SourceFrameResult = {
       lines,
       bottomBorderIndex,
       menuHeight,
       hiddenAbove: this.capturedHiddenAbove,
       hiddenBelow: this.capturedHiddenBelow,
     };
+
+    if (!showingAutocomplete) {
+      const postScrollOffset = typeof raw.scrollOffset === "number" ? raw.scrollOffset : scrollOffset;
+      this.cachedSourceFrame = {
+        width,
+        terminalRows,
+        focused,
+        showsHardwareCursor,
+        paddingX,
+        scrollOffset: postScrollOffset,
+        cursorLine,
+        cursorCol,
+        borderColor,
+        lines: [...currentLines],
+        handle,
+        paintMode: style?.paint,
+        paintOpen: resolvedPaintSeq?.open,
+        paintClose: resolvedPaintSeq?.close,
+        themeToken,
+        noColor,
+        frame,
+      };
+    } else {
+      this.cachedSourceFrame = undefined;
+    }
+
+    return frame;
   }
 
   /** Render the base editor narrowed by `reservedLeftCols` and keep mouse hit-testing aligned to the same offset. */

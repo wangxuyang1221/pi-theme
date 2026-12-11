@@ -1,5 +1,6 @@
 import { isAbsolute, relative, sep } from "node:path";
 import {
+  Theme,
   createBashToolDefinition,
   createEditToolDefinition,
   createReadToolDefinition,
@@ -10,7 +11,6 @@ import {
   type ExtensionAPI,
   type ExtensionContext,
   type KeybindingsManager,
-  type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
@@ -22,7 +22,7 @@ import {
 } from "./execution-settings.js";
 import { getEditSyntaxFingerprint } from "./syntax-palette.js";
 import { isNoColor } from "./tool-preview-lines.js";
-import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
+import { bindingText, type HostKeybindingHints } from "./keybinding-hints.js";
 import { sanitizeDiffSource } from "./diff-source.js";
 import { BashGroups, type BashGroupRowState } from "./bash-groups.js";
 import { ReadGroups } from "./read-groups.js";
@@ -36,6 +36,140 @@ import type { ReadMember } from "./read-groups.js";
 import type { BashGroup } from "./bash-groups.js";
 
 const MAX_DIFF_HIGHLIGHT_CHARS = 4096;
+const MAX_SHORT_HIGHLIGHT_LINE_CHARS = 160;
+const MAX_SHORT_HIGHLIGHT_ENTRIES = 2048;
+
+let nativeGrammarsFull = false;
+
+function isNativeHighlightGrammarFull(theme: Theme): boolean {
+  if (nativeGrammarsFull) return true;
+  try {
+    const sample = "SELECT 1;";
+    if (highlightCode(sample, "sql")[0] !== theme.fg("mdCodeBlock", sample)) {
+      nativeGrammarsFull = true;
+      return true;
+    }
+  } catch {
+    // Stay in eager epoch on stub hosts without syntax highlighters.
+  }
+  return false;
+}
+
+function getImmutableNativeThemeToken(theme: Theme): object | undefined {
+  if (!theme || typeof theme !== "object") return undefined;
+  const proto = Theme.prototype;
+  if (
+    theme.constructor !== Theme
+    || theme.fg !== proto.fg
+    || theme.bg !== proto.bg
+    || theme.bold !== proto.bold
+    || theme.getFgAnsi !== proto.getFgAnsi
+    || theme.getBgAnsi !== proto.getBgAnsi
+    || theme.getColorMode !== proto.getColorMode
+  ) {
+    return undefined;
+  }
+  const colors = (theme as { colors?: unknown }).colors;
+  return colors !== null && typeof colors === "object" ? colors : undefined;
+}
+
+const editFpIntern = new Map<string, string>();
+let nextEditFpId = 1;
+const editThemeFpCache = new WeakMap<object, Map<string, string>>();
+const editSyntaxFpCache = new WeakMap<object, Map<string, string>>();
+const shortHighlightByCache = new WeakMap<ToolRenderCache, { scope: RenderCacheScope; map: Map<string, string> }>();
+const emptyComponents = new WeakSet<ResponsiveLinesComponent>();
+const EMPTY_RENDERER = (): string[] => [];
+
+function getShortHighlightMap(renderCache: ToolRenderCache): Map<string, string> {
+  let entry = shortHighlightByCache.get(renderCache);
+  if (!entry || !entry.scope.active) {
+    entry = { scope: renderCache.scope(), map: new Map() };
+    shortHighlightByCache.set(renderCache, entry);
+  }
+  return entry.map;
+}
+
+function internEditFp(full: string): string {
+  let id = editFpIntern.get(full);
+  if (id === undefined) {
+    id = `e${nextEditFpId++}`;
+    editFpIntern.set(full, id);
+  }
+  return id;
+}
+
+function getCachedEditSyntaxKey(theme: Theme): string {
+  const token = getImmutableNativeThemeToken(theme);
+  if (!token) return getEditSyntaxFingerprint(theme);
+  const grammar = isNativeHighlightGrammarFull(theme) ? "1" : "0";
+  let bySlot = editSyntaxFpCache.get(token);
+  let id = bySlot?.get(grammar);
+  if (id === undefined) {
+    id = internEditFp(getEditSyntaxFingerprint(theme));
+    if (!bySlot) {
+      bySlot = new Map();
+      editSyntaxFpCache.set(token, bySlot);
+    }
+    bySlot.set(grammar, id);
+  }
+  return id;
+}
+
+function getCachedEditThemeKey(theme: Theme): string {
+  const token = getImmutableNativeThemeToken(theme);
+  if (!token) return getEditResultThemeFingerprint(theme);
+  const noColor = isNoColor() ? "1" : "0";
+  const appearance = theme.appearance ?? "";
+  const boldSample = theme.bold("x");
+  const slot = `${noColor}\0${appearance}\0${boldSample}`;
+  let bySlot = editThemeFpCache.get(token);
+  let id = bySlot?.get(slot);
+  if (id === undefined) {
+    id = internEditFp(getEditResultThemeFingerprint(theme));
+    if (!bySlot) {
+      bySlot = new Map();
+      editThemeFpCache.set(token, bySlot);
+    }
+    bySlot.set(slot, id);
+  }
+  return id;
+}
+
+function highlightDiffLineMemoized(
+  text: string,
+  language: string,
+  syntaxKey: string,
+  localCache: Map<string, string>,
+  sessionLru: Map<string, string>,
+): string {
+  let end = Math.min(text.length, MAX_DIFF_HIGHLIGHT_CHARS);
+  if (end > 0 && end < text.length) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end--;
+  }
+  const prefix = end === text.length ? text : text.slice(0, end);
+  let highlightedPrefix = localCache.get(prefix);
+  if (highlightedPrefix === undefined) {
+    const useSessionLru = prefix.length <= MAX_SHORT_HIGHLIGHT_LINE_CHARS;
+    const lruKey = useSessionLru ? `${language}\0${syntaxKey}\0${prefix}` : "";
+    if (useSessionLru) {
+      highlightedPrefix = sessionLru.get(lruKey);
+    }
+    if (highlightedPrefix === undefined) {
+      highlightedPrefix = highlightCode(prefix, language)[0] ?? prefix;
+      if (useSessionLru) {
+        if (sessionLru.size >= MAX_SHORT_HIGHLIGHT_ENTRIES) {
+          const oldest = sessionLru.keys().next().value;
+          if (oldest !== undefined) sessionLru.delete(oldest);
+        }
+        sessionLru.set(lruKey, highlightedPrefix);
+      }
+    }
+    localCache.set(prefix, highlightedPrefix);
+  }
+  return end === text.length ? highlightedPrefix : highlightedPrefix + text.slice(end);
+}
 
 export interface ToolFactories {
   read: typeof createReadToolDefinition;
@@ -83,14 +217,35 @@ export interface EditState {
   settledTitle?: string;
   callComponent?: ResponsiveLinesComponent;
   preparedDetails?: MutationDiffDetails;
+  preparedPatch?: string;
+  preparedDiffText?: string;
   preparedPath?: string;
   preparedTheme?: Theme;
   preparedDiff?: DisplayDiffLine[];
   preparedStats?: { added: number; removed: number };
+  preparedPureAddition?: boolean;
+  callRenderThemeToken?: object;
+  callRenderPath?: string;
+  callRenderOutputPad?: number;
+  callRenderStarted?: boolean;
+  callRenderNoColor?: boolean;
+  callRenderAppearance?: string;
+  resultRenderComponent?: ResponsiveLinesComponent;
+  resultRenderThemeToken?: object;
+  resultRenderDiff?: DisplayDiffLine[];
+  resultRenderSig?: string;
 }
 
 interface BashState extends BashGroupRowState {
   callComponent?: ResponsiveLinesComponent;
+  wasBashFollower?: boolean;
+  callRenderThemeToken?: object;
+  callRenderGroup?: BashGroup;
+  callRenderExpanded?: boolean;
+  callRenderOutputPad?: number;
+  callRenderExpandKeys?: string;
+  callRenderNoColor?: boolean;
+  callRenderAppearance?: string;
 }
 
 const DEFAULT_FACTORIES: ToolFactories = {
@@ -198,9 +353,11 @@ export function registerTools(
     lastMessageContent = undefined;
     lastContentLength = -1;
   };
-  const readSnapshot = (event: unknown, ctx: ExtensionContext) => (
-    services.readContextMessages ? [...services.readContextMessages(event, ctx)] : undefined
-  );
+  const readSnapshot = (event: unknown, ctx: ExtensionContext) => {
+    if (!services.readContextMessages) return undefined;
+    const messages = services.readContextMessages(event, ctx);
+    return Array.isArray(messages) ? messages : [...messages];
+  };
   const rebuildGroups = (event: unknown, ctx: ExtensionContext) => {
     resetRendering();
     const messages = ctx?.mode === "tui" ? readSnapshot(event, ctx) : undefined;
@@ -210,24 +367,32 @@ export function registerTools(
   let firstSessionStart = true;
   let lastMessageContent: unknown[] | undefined;
   let lastContentLength = -1;
-  const isSafeNonToolDelta = (event: { message: { role: string; content?: unknown }; assistantMessageEvent?: { type?: string; contentIndex?: number } }): boolean => {
+  const handleFastMessageDelta = (event: { message: { role: string; content?: unknown }; assistantMessageEvent?: { type?: string; contentIndex?: number } }): boolean => {
     const sub = event.assistantMessageEvent;
     if (!sub || event.message.role !== "assistant" || !Array.isArray(event.message.content)) return false;
-    if (
-      sub.type !== "text_start"
-      && sub.type !== "text_delta"
-      && sub.type !== "text_end"
-      && sub.type !== "thinking_start"
-      && sub.type !== "thinking_delta"
-      && sub.type !== "thinking_end"
-    ) {
-      return false;
-    }
     if (event.message.content !== lastMessageContent || event.message.content.length !== lastContentLength) return false;
     const index = sub.contentIndex;
     if (typeof index !== "number") return false;
-    const block = event.message.content[index] as { type?: unknown } | undefined;
-    return block !== undefined && block.type !== "toolCall";
+    const block = event.message.content[index] as { type?: unknown; name?: unknown; id?: unknown; arguments?: unknown } | undefined;
+    if (block === undefined) return false;
+    if (
+      sub.type === "text_start"
+      || sub.type === "text_delta"
+      || sub.type === "text_end"
+      || sub.type === "thinking_start"
+      || sub.type === "thinking_delta"
+      || sub.type === "thinking_end"
+    ) {
+      return block.type !== "toolCall";
+    }
+    if (sub.type === "toolcall_delta" && block.type === "toolCall" && typeof block.id === "string") {
+      // bashGroups never reads toolCall arguments; readGroups only tracks arguments for `read`.
+      if (block.name !== "read") return true;
+      if (readGroups.updateArgs(block.id, block.arguments)) return true;
+      readGroups.discover(event.message);
+      return true;
+    }
+    return false;
   };
   pi.on("session_start", (event, ctx) => {
     executionSettings.clear();
@@ -255,7 +420,7 @@ export function registerTools(
   });
   pi.on("message_update", (event, ctx) => {
     if (ctx?.mode === "tui") {
-      if (isSafeNonToolDelta(event)) return;
+      if (handleFastMessageDelta(event)) return;
       bashGroups.discover(event.message);
       readGroups.discover(event.message);
       lastMessageContent = event.message.role === "assistant" && Array.isArray(event.message.content) ? event.message.content : undefined;
@@ -304,7 +469,7 @@ export function registerTools(
     },
     renderResult(result, options, theme, context) {
       readGroups.bind(context).updateResult(result, options.isPartial, context.isError);
-      return updateComponent(context.lastComponent, () => []);
+      return getEmptyComponent(context.lastComponent);
     },
   };
   pi.registerTool(readTool);
@@ -320,17 +485,43 @@ export function registerTools(
       const state = context.state as unknown as EditState;
       const path = formatToolPath(args.path, context.cwd);
       const outputPad = normalizeOutputPad(context.outputPad);
-      if (state.path !== path) {
+      const pathChanged = state.path !== path;
+      if (pathChanged) {
         state.path = path;
         state.settledTitle = undefined;
       }
       const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
+      const isNewComp = component !== state.callComponent;
       state.callComponent = component;
+      const themeToken = getImmutableNativeThemeToken(theme);
+      const noColor = isNoColor();
+      const appearance = themeToken ? (theme.appearance ?? "") : undefined;
+      if (
+        !isNewComp
+        && !pathChanged
+        && themeToken !== undefined
+        && state.callRenderThemeToken === themeToken
+        && state.callRenderPath === path
+        && state.callRenderOutputPad === outputPad
+        && state.callRenderStarted === context.executionStarted
+        && state.callRenderNoColor === noColor
+        && state.callRenderAppearance === appearance
+      ) {
+        return component;
+      }
+      state.callRenderThemeToken = themeToken;
+      state.callRenderPath = path;
+      state.callRenderOutputPad = outputPad;
+      state.callRenderStarted = context.executionStarted;
+      state.callRenderNoColor = noColor;
+      state.callRenderAppearance = appearance;
+      emptyComponents.delete(component);
+      const started = context.executionStarted;
       component.setRenderer(
         (width) => {
           const pad = resolveOutputPad(width, outputPad);
           const innerWidth = width - pad * 2;
-          return padOutputLines([layout.editHeading(state, path, theme, innerWidth, context.executionStarted)], width, pad);
+          return padOutputLines([layout.editHeading(state, path, theme, innerWidth, started)], width, pad);
         },
         { linesAlreadyFit: true },
       );
@@ -358,12 +549,38 @@ export function registerTools(
       const outputPad = normalizeOutputPad(context.outputPad);
       // Throw in the slot callback, never from the deferred component paint.
       if (context.argsComplete && typeof args.content !== "string") throw new TypeError();
-      state.callComponent = updateComponent(context.lastComponent, (width) => {
+      const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
+      const isNewComp = component !== state.callComponent;
+      state.callComponent = component;
+      const themeToken = getImmutableNativeThemeToken(theme);
+      const noColor = isNoColor();
+      const appearance = themeToken ? (theme.appearance ?? "") : undefined;
+      if (
+        !isNewComp
+        && themeToken !== undefined
+        && state.callRenderThemeToken === themeToken
+        && state.callRenderPath === path
+        && state.callRenderOutputPad === outputPad
+        && state.callRenderStarted === context.executionStarted
+        && state.callRenderNoColor === noColor
+        && state.callRenderAppearance === appearance
+      ) {
+        return component;
+      }
+      state.callRenderThemeToken = themeToken;
+      state.callRenderPath = path;
+      state.callRenderOutputPad = outputPad;
+      state.callRenderStarted = context.executionStarted;
+      state.callRenderNoColor = noColor;
+      state.callRenderAppearance = appearance;
+      emptyComponents.delete(component);
+      const started = context.executionStarted;
+      component.setRenderer((width) => {
         const pad = resolveOutputPad(width, outputPad);
         const innerWidth = width - pad * 2;
-        return padOutputLines([layout.writeHeading(state, path, theme, innerWidth, context.executionStarted)], width, pad);
-      });
-      return state.callComponent;
+        return padOutputLines([layout.writeHeading(state, path, theme, innerWidth, started)], width, pad);
+      }, { linesAlreadyFit: true });
+      return component;
     },
     renderResult(result, options, theme, context) {
       const state = context.state as unknown as WriteState;
@@ -412,15 +629,49 @@ export function registerTools(
     renderCall(args, theme, context) {
       const state = context.state as unknown as BashState;
       const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
+      const isNewComp = component !== state.callComponent;
       state.callComponent = component;
       const member = bashGroups.bind(context as unknown as Parameters<BashGroups["bind"]>[0]);
       bashGroups.updateCall(member, context, component);
+      const isFollower = member.group.members[0] !== member;
+      if (isFollower && !isNewComp && state.wasBashFollower) {
+        return component;
+      }
       const outputPad = normalizeOutputPad(context.outputPad);
+      const expandKeys = formatExpandKeys(services, context);
+      const themeToken = getImmutableNativeThemeToken(theme);
+      const noColor = isNoColor();
+      const appearance = themeToken ? (theme.appearance ?? "") : undefined;
+      if (
+        !isNewComp
+        && !isFollower
+        && state.wasBashFollower === false
+        && themeToken !== undefined
+        && state.callRenderThemeToken === themeToken
+        && state.callRenderGroup === member.group
+        && state.callRenderExpanded === context.expanded
+        && state.callRenderOutputPad === outputPad
+        && state.callRenderExpandKeys === expandKeys
+        && state.callRenderNoColor === noColor
+        && state.callRenderAppearance === appearance
+      ) {
+        return component;
+      }
+      state.wasBashFollower = isFollower;
+      state.callRenderThemeToken = themeToken;
+      state.callRenderGroup = member.group;
+      state.callRenderExpanded = context.expanded;
+      state.callRenderOutputPad = outputPad;
+      state.callRenderExpandKeys = expandKeys;
+      state.callRenderNoColor = noColor;
+      state.callRenderAppearance = appearance;
+      emptyComponents.delete(component);
+      const expanded = context.expanded;
       component.setRenderer((width) => {
         if (member.group.members[0] !== member) return [];
         const pad = resolveOutputPad(width, outputPad);
         return padOutputLines(
-          layout.bash(member.group, context.expanded, theme, width - pad * 2, formatExpandKeys(services, context)),
+          layout.bash(member.group, expanded, theme, width - pad * 2, expandKeys),
           width,
           pad,
         );
@@ -430,7 +681,7 @@ export function registerTools(
     renderResult(result, options, theme, context) {
       const member = bashGroups.bind(context as unknown as Parameters<BashGroups["bind"]>[0]);
       bashGroups.updateResult(member, result);
-      return updateComponent(context.lastComponent, () => []);
+      return getEmptyComponent(context.lastComponent);
     },
   };
   pi.registerTool(bashTool);
@@ -512,12 +763,16 @@ export function highlightDiffLine(text: string, language: string): string {
 }
 
 export function getDisplayLineNumberWidth(lines: readonly DisplayDiffLine[]): number {
-  let lineNumberWidth = 1;
+  let maxLine = 0;
+  let minLine = 0;
   for (const line of lines) {
-    if (line.lineNumber === undefined) continue;
-    lineNumberWidth = Math.max(lineNumberWidth, String(line.lineNumber).length);
+    const n = line.lineNumber;
+    if (n === undefined) continue;
+    if (n > maxLine) maxLine = n;
+    else if (n < minLine) minLine = n;
   }
-  return lineNumberWidth;
+  const maxWidth = maxLine > 0 ? String(maxLine).length : 1;
+  return minLine < 0 ? Math.max(maxWidth, String(minLine).length) : maxWidth;
 }
 
 function createDefinitionCache<T>(factory: (cwd: string) => T): (cwd: string) => T {
@@ -537,11 +792,22 @@ function getResponsiveComponent(previous: Component | undefined): ResponsiveLine
     : new ResponsiveLinesComponent();
 }
 
+function getEmptyComponent(previous: Component | undefined): ResponsiveLinesComponent {
+  if (previous instanceof ResponsiveLinesComponent && emptyComponents.has(previous)) {
+    return previous;
+  }
+  const component = getResponsiveComponent(previous);
+  component.setRenderer(EMPTY_RENDERER, { linesAlreadyFit: true });
+  emptyComponents.add(component);
+  return component;
+}
+
 function updateComponent(
   previous: Component | undefined,
   renderer: (width: number) => string[],
 ): ResponsiveLinesComponent {
   const component = getResponsiveComponent(previous);
+  emptyComponents.delete(component);
   component.setRenderer(
     renderer,
     { linesAlreadyFit: true },
@@ -573,12 +839,14 @@ function renderMutationResult(
   };
   if (options.isPartial) {
     updateHeading();
-    return updateComponent(context.lastComponent, () => []);
+    state.resultRenderSig = undefined;
+    return getEmptyComponent(context.lastComponent);
   }
   const failure = tool === "write" ? "Write failed" : "Edit failed";
   const error = context.isError ? getMutationFailure(result.content, failure) : undefined;
   state.failureStatus = error?.status;
   if (error !== undefined) {
+    state.resultRenderSig = undefined;
     updateHeading(error.status, layout.failureTitle?.(failure, path, theme, error.status));
     const color = toolStatusColor(error.status);
     return updateComponent(context.lastComponent, (width) => {
@@ -588,23 +856,46 @@ function renderMutationResult(
     });
   }
   state.cache ??= renderCache.scope();
-  const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details, path, theme) : undefined;
+  const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details) : undefined;
   updateHeading("completed", layout.successTitle?.(action, path, theme, diff ? state.preparedStats : undefined));
   if (tool === "write" && !diff) {
+    state.resultRenderSig = undefined;
     return updateComponent(context.lastComponent, (width) => {
       const pad = resolveOutputPad(width, outputPad);
       const inner = width - pad * 2;
       return padOutputLines([layout.notice("Diff unavailable", "dim", theme, inner)], width, pad);
     });
   }
-  return updateComponent(context.lastComponent, (width) => {
+  const component = getResponsiveComponent(context.lastComponent);
+  const themeToken = getImmutableNativeThemeToken(theme);
+  const noColor = isNoColor();
+  const appearance = themeToken ? (theme.appearance ?? "") : "";
+  const grammar = themeToken ? (isNativeHighlightGrammarFull(theme) ? "1" : "0") : "";
+  const sig = `${path}\0${tool}\0${outputPad}\0${options.expanded ? "1" : "0"}\0${expandKeys}\0${noColor ? "1" : "0"}\0${appearance}\0${grammar}`;
+  if (
+    component === state.resultRenderComponent
+    && themeToken !== undefined
+    && state.resultRenderThemeToken === themeToken
+    && state.resultRenderDiff === diff
+    && state.resultRenderSig === sig
+  ) {
+    return component;
+  }
+  state.resultRenderComponent = component;
+  state.resultRenderThemeToken = themeToken;
+  state.resultRenderDiff = diff;
+  state.resultRenderSig = sig;
+  const expanded = options.expanded;
+  emptyComponents.delete(component);
+  component.setRenderer((width) => {
     const pad = resolveOutputPad(width, outputPad);
     return padOutputLines(
-      getEditResultLayout(layout, state, diff, options.expanded, path, theme, width - pad * 2, expandKeys, tool),
+      getEditResultLayout(layout, state, diff, expanded, path, theme, width - pad * 2, expandKeys, tool, renderCache),
       width,
       pad,
     );
-  });
+  }, { linesAlreadyFit: true });
+  return component;
 }
 
 function getMutationFailure(content: Array<{ type: string; text?: string }>, fallback: string): { text: string; status: ToolFailureStatus } {
@@ -664,36 +955,44 @@ function getEditResultLayout(
   width: number,
   expandKeys: string,
   tool: MutationTool,
+  renderCache: ToolRenderCache,
 ): string[] {
   if (!diffLines) return [layout.applied(theme, width)];
   const cache = state.cache!;
-  const syntaxFingerprint = getEditSyntaxFingerprint(theme);
+  const syntaxKey = getCachedEditSyntaxKey(theme);
+  const themeKey = getCachedEditThemeKey(theme);
   const key = ["edit-layout", cache.identity(diffLines), width, expanded,
-    path, tool, theme.name ?? "", cache.identity(theme), getEditResultThemeFingerprint(theme), syntaxFingerprint, expandKeys].join("\0");
-  return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, expanded, path, theme, width, cache, syntaxFingerprint, expandKeys, tool));
+    path, tool, themeKey, syntaxKey, expandKeys].join("\0");
+  return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, state.preparedPureAddition ?? diffLines.every(line => line.kind === "added" || line.kind === "hunk"), expanded, path, theme, width, cache, syntaxKey, expandKeys, tool, renderCache));
 }
 
 function renderEditResult(
   layout: ToolLayout,
   diffLines: readonly DisplayDiffLine[],
   stats: DiffStats,
+  pureAddition: boolean,
   expanded: boolean,
   path: string,
   theme: Theme,
   width: number,
   cache: RenderCacheScope,
-  syntaxFingerprint: string,
+  syntaxKey: string,
   expandKeys: string,
   tool: MutationTool,
+  renderCache: ToolRenderCache,
 ): string[] {
-  const pureAddition = diffLines.every(line => line.kind === "added" || line.kind === "hunk");
   const collapsedLimit = layout.collapsedLines(tool, pureAddition);
   const maximum = expanded ? diffLines.length : collapsedLimit;
   const visible = diffLines.slice(0, maximum);
   const language = getLanguageFromPath(path);
-  const highlighted = cache.prefix(["edit-syntax", cache.identity(diffLines), path, syntaxFingerprint].join("\0"), visible.length, (index) => {
+  let localHighlightCache: Map<string, string> | undefined;
+  let sessionLru: Map<string, string> | undefined;
+  const highlighted = cache.prefix(["edit-syntax", cache.identity(diffLines), path, syntaxKey].join("\0"), visible.length, (index) => {
     const line = visible[index]!;
-    return line.kind !== "hunk" && language ? highlightDiffLine(line.text, language) : line.text;
+    if (line.kind === "hunk" || !language) return line.text;
+    localHighlightCache ??= new Map();
+    sessionLru ??= getShortHighlightMap(renderCache);
+    return highlightDiffLineMemoized(line.text, language, syntaxKey, localHighlightCache, sessionLru);
   });
 
   return layout.diff({
@@ -703,7 +1002,9 @@ function renderEditResult(
 }
 
 function formatExpandKeys(services: ToolRenderServices, context: object): string {
-  return hostKeybindingHints(context as Partial<HostKeybindingHints>, services.getKeybindings?.()).keyText("app.tools.expand");
+  const hintCtx = context as Partial<HostKeybindingHints>;
+  if (typeof hintCtx.keyText === "function") return hintCtx.keyText("app.tools.expand");
+  return bindingText(services.getKeybindings?.(), "app.tools.expand");
 }
 
 function parseEditDiff(details: MutationDiffDetails): DisplayDiffLine[] {
@@ -717,35 +1018,41 @@ function parseEditDiff(details: MutationDiffDetails): DisplayDiffLine[] {
 function getPreparedEditDiff(
   state: EditState,
   details: MutationDiffDetails,
-  path: string,
-  theme: Theme,
 ): DisplayDiffLine[] {
   if (
     state.preparedDiff
     && state.preparedDetails === details
-    && state.preparedPath === path
-    && state.preparedTheme === theme
+    && state.preparedPatch === details.patch
+    && state.preparedDiffText === details.diff
   ) {
     return state.preparedDiff;
   }
 
   const prepared = parseEditDiff(details);
+  const { added, removed, pureAddition } = countDiffStats(prepared);
   state.preparedDetails = details;
-  state.preparedPath = path;
-  state.preparedTheme = theme;
+  state.preparedPatch = details.patch;
+  state.preparedDiffText = details.diff;
   state.preparedDiff = prepared;
-  state.preparedStats = countDiffStats(prepared);
+  state.preparedStats = { added, removed };
+  state.preparedPureAddition = pureAddition;
   return prepared;
 }
 
-function countDiffStats(lines: readonly DisplayDiffLine[]): { added: number; removed: number } {
+function countDiffStats(lines: readonly DisplayDiffLine[]): { added: number; removed: number; pureAddition: boolean } {
   let added = 0;
   let removed = 0;
+  let pureAddition = true;
   for (const line of lines) {
     if (line.kind === "added") added += 1;
-    if (line.kind === "removed") removed += 1;
+    else if (line.kind === "removed") {
+      removed += 1;
+      pureAddition = false;
+    } else if (line.kind !== "hunk") {
+      pureAddition = false;
+    }
   }
-  return { added, removed };
+  return { added, removed, pureAddition };
 }
 
 function extractText(content: Array<{ type: string; text?: string }>): string {

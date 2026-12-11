@@ -31,6 +31,7 @@ interface MutableMember extends ReadFields {
   group: { members: readonly ReadMember[]; version: number };
   origin: ResultOrigin;
   hasImage?: boolean;
+  lastCwd?: string;
 }
 // Source calls without execution/result facts stay standalone, even when a view exists.
 interface ReadRecord extends MutableMember { known: boolean }
@@ -84,19 +85,38 @@ export class ReadGroups {
   discover(message: SourceMessage, start = false): void {
     if (message.role !== "assistant" || !Array.isArray(message.content)) return;
     if (start) { this.activeCounts = new Map(); this.activeKeys = []; }
+    if (this.activeCounts.size === 0 && this.activeKeys.length === 0) {
+      let hasToolCall = false;
+      for (const block of message.content) {
+        if (block?.type === "toolCall" && typeof block.id === "string") {
+          hasToolCall = true;
+          break;
+        }
+      }
+      if (!hasToolCall) return;
+    }
     const counts = new Map<string, number>();
     for (const block of message.content) if (block?.type === "toolCall" && typeof block.id === "string") {
       counts.set(block.id, (counts.get(block.id) ?? 0) + 1);
     }
     const dirty = new Set<number>();
     // Updates/end are snapshots of the current assistant message, not new occurrences.
-    for (const id of new Set([...this.activeCounts.keys(), ...counts.keys()])) {
-      const delta = (counts.get(id) ?? 0) - (this.activeCounts.get(id) ?? 0);
-      if (!delta) continue;
-      const total = (this.occurrences.get(id) ?? 0) + delta;
-      if (total) this.occurrences.set(id, total); else this.occurrences.delete(id);
-      const key = this.membership.get(id);
-      if (key !== undefined) dirty.add(key);
+    if (this.activeCounts.size === 0) {
+      for (const [id, count] of counts) {
+        const total = (this.occurrences.get(id) ?? 0) + count;
+        if (total) this.occurrences.set(id, total); else this.occurrences.delete(id);
+        const key = this.membership.get(id);
+        if (key !== undefined) dirty.add(key);
+      }
+    } else {
+      for (const id of new Set([...this.activeCounts.keys(), ...counts.keys()])) {
+        const delta = (counts.get(id) ?? 0) - (this.activeCounts.get(id) ?? 0);
+        if (!delta) continue;
+        const total = (this.occurrences.get(id) ?? 0) + delta;
+        if (total) this.occurrences.set(id, total); else this.occurrences.delete(id);
+        const key = this.membership.get(id);
+        if (key !== undefined) dirty.add(key);
+      }
     }
     this.activeCounts = counts;
     const next: string[][] = [];
@@ -132,6 +152,16 @@ export class ReadGroups {
     }
     this.activeKeys = keys;
     for (const key of dirty) this.reflow(key);
+  }
+
+  /** O(1) incremental argument update for a streaming `read` toolcall_delta with unchanged blocks. */
+  updateArgs(id: string, args: unknown): boolean {
+    if (!this.activeCounts.has(id)) return false;
+    const record = this.unique(id);
+    if (record && RESULT_PRIORITY[record.origin] < RESULT_PRIORITY.execution) {
+      this.setArgs(record, args, this.cwd);
+    }
+    return true;
   }
 
   start(id: string, args: unknown): void {
@@ -209,9 +239,17 @@ export class ReadGroups {
   private setArgs(member: MutableMember, input: unknown, cwd: string): void {
     const args = input as { path?: unknown; offset?: number; limit?: number } | undefined;
     const fullPath = typeof args?.path === "string" ? args.path : "";
+    const offset = args?.offset;
+    const limit = args?.limit;
+    if (member.lastCwd === cwd && member.fullPath === fullPath && member.offset === offset && member.limit === limit) return;
     const path = this.formatPath(fullPath, cwd);
-    if (member.path === path && member.fullPath === fullPath && member.offset === args?.offset && member.limit === args?.limit) return;
-    Object.assign(member, { path, fullPath, offset: args?.offset, limit: args?.limit }); this.changed(member);
+    member.lastCwd = cwd;
+    if (member.path === path && member.fullPath === fullPath && member.offset === offset && member.limit === limit) return;
+    member.path = path;
+    member.fullPath = fullPath;
+    member.offset = offset;
+    member.limit = limit;
+    this.changed(member);
   }
 
   private setResult(member: MutableMember, result: ReadResult, partial: boolean, error: boolean, origin: ResultOrigin): void {

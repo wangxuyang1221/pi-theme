@@ -1,9 +1,9 @@
 import { resolve } from "node:path";
 import {
+  Theme,
   highlightCode,
   type BashToolDetails,
   type ReadToolDetails,
-  type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import type { GroupLayout } from "./native-tools.js";
@@ -44,6 +44,59 @@ const MAX_SCRIPT_HIGHLIGHT_LINES = 2000;
 const MAX_HIGHLIGHT_LINE_CHARS = 4096;
 const MAX_NATIVE_NESTED_TEXT = 8192;
 
+let highlightGrammarsFull = false;
+
+/** Track lazy highlight.js grammar loading in O(1) once deferred grammars have loaded. */
+export function isHighlightGrammarFull(theme: Theme): boolean {
+  if (highlightGrammarsFull) return true;
+  try {
+    const sample = "SELECT 1;";
+    if (highlightCode(sample, "sql")[0] !== theme.fg("mdCodeBlock", sample)) {
+      highlightGrammarsFull = true;
+      return true;
+    }
+  } catch {
+    // Stay in eager epoch on stub hosts without syntax highlighters.
+  }
+  return false;
+}
+
+/**
+ * Return the frozen colors identity object for unmodified Pi Theme instances (including Pi's
+ * global theme Proxy, whose `colors` getter returns the active underlying Theme's frozen colors).
+ * Returns undefined for stub or monkey-patched themes so callers fall back to live probing.
+ */
+export function getImmutableThemeToken(theme: Theme): object | undefined {
+  if (!theme || typeof theme !== "object") return undefined;
+  const proto = Theme.prototype;
+  if (
+    theme.constructor !== Theme
+    || theme.fg !== proto.fg
+    || theme.bg !== proto.bg
+    || theme.bold !== proto.bold
+    || theme.getFgAnsi !== proto.getFgAnsi
+    || theme.getBgAnsi !== proto.getBgAnsi
+    || theme.getColorMode !== proto.getColorMode
+  ) {
+    return undefined;
+  }
+  const colors = (theme as { colors?: unknown }).colors;
+  return colors !== null && typeof colors === "object" ? colors : undefined;
+}
+
+const themeKeyIntern = new Map<string, string>();
+let nextThemeKeyId = 1;
+const themeBaseCache = new WeakMap<object, Map<string, string>>();
+
+function internThemeKey(full: string): string {
+  let id = themeKeyIntern.get(full);
+  if (id === undefined) {
+    id = `t${nextThemeKeyId++}`;
+    themeKeyIntern.set(full, id);
+  }
+  return id;
+}
+
 /**
  * Value fingerprint of the hints that codemode rows and nested renderers can show. Nested
  * renderers (codemode children, native read/bash/edit/write) only query `app.tools.expand`, via
@@ -59,6 +112,26 @@ export const themeKey = (
   skin?: ToolPresentationSkin,
   extraFingerprint = "",
 ): string => {
+  const token = getImmutableThemeToken(theme);
+  if (token) {
+    const noColor = isNoColor() ? "1" : "0";
+    const appearance = theme.appearance ?? "";
+    const boldSample = theme.bold("x");
+    const grammar = includesDiff ? (isHighlightGrammarFull(theme) ? "1" : "0") : "0";
+    const slot = `${skin?.cacheId ?? ""}\0${includesDiff ? "1" : "0"}\0${noColor}\0${appearance}\0${boldSample}\0${grammar}`;
+    let bySlot = themeBaseCache.get(token);
+    let baseId = bySlot?.get(slot);
+    if (baseId === undefined) {
+      const skinFp = skin ? `${skin.cacheId}\0${skin.themeFingerprint(theme, includesDiff)}` : "";
+      baseId = internThemeKey(getToolThemeFingerprint(theme, { syntax: includesDiff, extra: skinFp }));
+      if (!bySlot) {
+        bySlot = new Map();
+        themeBaseCache.set(token, bySlot);
+      }
+      bySlot.set(slot, baseId);
+    }
+    return extraFingerprint ? `${baseId}\0${extraFingerprint}` : baseId;
+  }
   const skinFp = skin ? `${skin.cacheId}\0${skin.themeFingerprint(theme, includesDiff)}` : "";
   const extra = extraFingerprint ? `${skinFp}\0${extraFingerprint}` : skinFp;
   return getToolThemeFingerprint(theme, { syntax: includesDiff, extra });
@@ -76,6 +149,9 @@ function mapCallStatusToPreview(status: CodemodeCall["status"]): PreviewStatus {
 export class CodemodePresentation {
   private cache = new ToolRenderCache({ layoutBytes: 4 * 1024 * 1024, countBytes: 128 * 1024 });
   private scope = this.cache.scope();
+  private generation = 0;
+  private inspectorGeneration = 0;
+  private extraFpCache = new WeakMap<CodemodeRow, { revision: number; themeToken: object; noColor: boolean; appearance: string; fp: string }>();
 
   constructor(
     readonly store: CodemodeStore,
@@ -85,9 +161,20 @@ export class CodemodePresentation {
     private readonly nestedExtras?: ReadonlyMap<string, NestedExtraRenderer>,
   ) {}
 
+  get cacheGeneration(): number {
+    return this.generation;
+  }
+
   clear(): void {
+    this.generation++;
+    this.inspectorGeneration++;
     this.cache.clear();
     this.scope = this.cache.scope();
+  }
+
+  /** Invalidate only /inspect detail entries without wiping unrelated session codemode trees. */
+  clearInspector(): void {
+    this.inspectorGeneration++;
   }
 
   stats() {
@@ -96,6 +183,21 @@ export class CodemodePresentation {
 
   private extraThemeFingerprint(theme: Theme, row: CodemodeRow, expanded: boolean): string {
     if (!expanded || !this.nestedExtras || this.nestedExtras.size === 0) return "";
+    const themeToken = getImmutableThemeToken(theme);
+    const noColor = isNoColor();
+    const appearance = themeToken ? (theme.appearance ?? "") : "";
+    if (themeToken) {
+      const cached = this.extraFpCache.get(row);
+      if (
+        cached
+        && cached.revision === row.revision
+        && cached.themeToken === themeToken
+        && cached.noColor === noColor
+        && cached.appearance === appearance
+      ) {
+        return cached.fp;
+      }
+    }
     const parts: string[] = [];
     const seen = new Set<string>();
     for (const call of row.calls) {
@@ -106,7 +208,11 @@ export class CodemodePresentation {
         parts.push(`${call.name}:${renderer.themeFingerprint(theme)}`);
       }
     }
-    return parts.join("\0");
+    const fp = parts.length > 0 ? internThemeKey(parts.join("\0")) : "";
+    if (themeToken) {
+      this.extraFpCache.set(row, { revision: row.revision, themeToken, noColor, appearance, fp });
+    }
+    return fp;
   }
 
   tree(
@@ -128,7 +234,7 @@ export class CodemodePresentation {
       this.scope.identity(row),
       row.generation,
       row.revision,
-      expanded || row.failures.size > 0 ? this.store.results.version : 0,
+      expanded || row.failures.size > 0 ? row.resultsRevision : 0,
       width,
       expanded,
       cwd,
@@ -248,8 +354,9 @@ export class CodemodePresentation {
           lines.push(paint.fg("dim", call.status === "running" ? "Running…" : "Raw result unavailable; history or cache limit"));
         } else {
           const prefix = redactDisplayText(captured.result.content.map((block) => clean(block.text, 8192)).join("\n"));
-          for (const line of prefix.split("\n").slice(0, 16)) lines.push(line);
-          if (!captured.complete || prefix.split("\n").length > 16) {
+          const prefixLines = prefix.split("\n");
+          for (let i = 0; i < Math.min(16, prefixLines.length); i++) lines.push(prefixLines[i]!);
+          if (!captured.complete || prefixLines.length > 16) {
             lines.push(paint.fg("dim", "Preview limited; inspect captured output"));
           }
         }
@@ -360,6 +467,7 @@ export class CodemodePresentation {
     const hintKey = hintsKey(hints);
     const key = [
       "inspect",
+      this.inspectorGeneration,
       this.scope.identity(row),
       state.tab,
       state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision,

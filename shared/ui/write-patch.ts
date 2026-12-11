@@ -46,22 +46,27 @@ export function buildWriteUnifiedPatch(path: string, oldContent: string, newCont
   }
 
   const ids = new Map<string, number>();
-  const intern = (tokens: readonly string[]): Int32Array => {
-    const result = new Int32Array(tokens.length);
-    for (let index = 0; index < tokens.length; index++) {
-      const token = tokens[index]!;
+  const oldEnd = oldTokens.length - suffix;
+  const newEnd = newTokens.length - suffix;
+  const internSlice = (tokens: readonly string[], start: number, end: number): Int32Array => {
+    const length = end - start;
+    const result = new Int32Array(length);
+    for (let i = 0; i < length; i++) {
+      const token = tokens[start + i]!;
       let id = ids.get(token);
       if (id === undefined) {
         id = ids.size;
         ids.set(token, id);
       }
-      result[index] = id;
+      result[i] = id;
     }
     return result;
   };
-  const differ = new LineDiffer(intern(oldTokens), intern(newTokens));
+  const oldMiddle = internSlice(oldTokens, prefix, oldEnd);
+  const newMiddle = internSlice(newTokens, prefix, newEnd);
+  const differ = new LineDiffer(oldMiddle, newMiddle, ids.size);
   differ.script.equal(prefix);
-  differ.diffCore(prefix, oldTokens.length - suffix, prefix, newTokens.length - suffix, 0);
+  differ.diffCore(0, oldMiddle.length, 0, newMiddle.length, 0);
   differ.script.equal(suffix);
   differ.script.flush();
   return formatPatch(path, oldTokens, newTokens, differ.script.kinds, differ.script.counts);
@@ -124,8 +129,23 @@ class EditScript {
 class LineDiffer {
   readonly script = new EditScript();
   private myersWork = 0;
+  private readonly seenMark: Int32Array;
+  private seenStamp = 0;
+  private readonly oldCountMark: Int32Array;
+  private readonly oldCounts: Int32Array;
+  private readonly oldPositions: Int32Array;
+  private readonly newCountMark: Int32Array;
+  private readonly newCounts: Int32Array;
+  private patienceStamp = 0;
 
-  constructor(private readonly a: Int32Array, private readonly b: Int32Array) {}
+  constructor(private readonly a: Int32Array, private readonly b: Int32Array, uniqueIds: number) {
+    this.seenMark = new Int32Array(uniqueIds);
+    this.oldCountMark = new Int32Array(uniqueIds);
+    this.oldCounts = new Int32Array(uniqueIds);
+    this.oldPositions = new Int32Array(uniqueIds);
+    this.newCountMark = new Int32Array(uniqueIds);
+    this.newCounts = new Int32Array(uniqueIds);
+  }
 
   /** Align old[oLo, oHi) with new[nLo, nHi), trimming shared edges first. */
   diffRange(oLo: number, oHi: number, nLo: number, nHi: number, depth: number): void {
@@ -171,11 +191,11 @@ class LineDiffer {
 
   /** Return true when old[oLo..oHi) and new[nLo..nHi) share zero line IDs. */
   private hasNoCommonLines(oLo: number, oHi: number, nLo: number, nHi: number): boolean {
-    const { a, b } = this;
-    const oldSet = new Set<number>();
-    for (let i = oLo; i < oHi; i++) oldSet.add(a[i]!);
+    const { a, b, seenMark } = this;
+    const stamp = ++this.seenStamp;
+    for (let i = oLo; i < oHi; i++) seenMark[a[i]!] = stamp;
     for (let j = nLo; j < nHi; j++) {
-      if (oldSet.has(b[j]!)) return false;
+      if (seenMark[b[j]!] === stamp) return false;
     }
     return true;
   }
@@ -398,25 +418,33 @@ class LineDiffer {
 
   /** Anchor on lines unique to both sides, keeping the longest in-order subsequence. */
   private patience(oLo: number, oHi: number, nLo: number, nHi: number, depth: number): boolean {
-    const { a, b } = this;
-    const oldCounts = new Map<number, number>();
-    const oldPositions = new Map<number, number>();
+    const { a, b, oldCountMark, oldCounts, oldPositions, newCountMark, newCounts } = this;
+    const stamp = ++this.patienceStamp;
     for (let index = oLo; index < oHi; index++) {
       const id = a[index]!;
-      oldCounts.set(id, (oldCounts.get(id) ?? 0) + 1);
-      oldPositions.set(id, index);
+      if (oldCountMark[id] !== stamp) {
+        oldCountMark[id] = stamp;
+        oldCounts[id] = 1;
+      } else {
+        oldCounts[id]!++;
+      }
+      oldPositions[id] = index;
     }
-    const newCounts = new Map<number, number>();
     for (let index = nLo; index < nHi; index++) {
       const id = b[index]!;
-      newCounts.set(id, (newCounts.get(id) ?? 0) + 1);
+      if (newCountMark[id] !== stamp) {
+        newCountMark[id] = stamp;
+        newCounts[id] = 1;
+      } else {
+        newCounts[id]!++;
+      }
     }
     const candidateOld: number[] = [];
     const candidateNew: number[] = [];
     for (let index = nLo; index < nHi; index++) {
       const id = b[index]!;
-      if (newCounts.get(id) === 1 && oldCounts.get(id) === 1) {
-        candidateOld.push(oldPositions.get(id)!);
+      if (newCounts[id] === 1 && oldCountMark[id] === stamp && oldCounts[id] === 1) {
+        candidateOld.push(oldPositions[id]!);
         candidateNew.push(index);
       }
     }

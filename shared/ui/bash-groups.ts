@@ -62,17 +62,27 @@ export class BashGroups {
   discover(message: SourceMessage, start = false): void {
     if (message.role !== "assistant" || !Array.isArray(message.content)) return;
     if (start) this.activeCandidates = [];
+    if (this.activeCandidates.length === 0) {
+      let hasBash = false;
+      for (const block of message.content) {
+        if (block?.type === "toolCall" && block.name === "bash" && typeof block.id === "string") {
+          hasBash = true;
+          break;
+        }
+      }
+      if (!hasBash) return;
+    }
     const next: string[][] = [];
     let current: string[] | undefined;
     const seen = new Set<string>();
-    const activeKeys = new Set(this.activeCandidates);
+    const activeKeys = this.activeCandidates.length > 0 ? new Set(this.activeCandidates) : undefined;
     for (const block of message.content) {
       if (block?.type !== "toolCall" || block.name !== "bash" || typeof block.id !== "string") {
         current = undefined;
         continue;
       }
       const existingKey = this.membership.get(block.id);
-      const historical = existingKey !== undefined && !activeKeys.has(existingKey);
+      const historical = existingKey !== undefined && !(activeKeys?.has(existingKey));
       if (seen.has(block.id) || historical) {
         // Even an unbound first occurrence reserves its historical slot.
         // Existing owners stay put; no later binding may claim an ambiguous ID.

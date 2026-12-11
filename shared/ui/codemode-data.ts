@@ -1,10 +1,76 @@
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { isSecretKey } from "./sanitize.js";
 
 export type RecordValue = Record<string, unknown>;
 export const record = (value: unknown): RecordValue | undefined => value !== null && typeof value === "object" && !Array.isArray(value) ? value as RecordValue : undefined;
-export const clean = (value: unknown, limit = 4096): string => stripTerminalSequences(String(value ?? "").slice(0, limit))
-  .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "").replace(/\t/gu, "  ");
+
+function ansiCodeLength(str: string, pos: number): number {
+  const length = str.length;
+  if (pos + 1 >= length) return 0;
+  const next = str.charCodeAt(pos + 1);
+  // CSI sequence: ESC [ ... m/G/K/H/J (matches host pi-tui stripTerminalSequences)
+  if (next === 0x5b) {
+    for (let j = pos + 2; j < length; j++) {
+      const c = str.charCodeAt(j);
+      if (c === 0x6d || c === 0x47 || c === 0x4b || c === 0x48 || c === 0x4a) {
+        return j + 1 - pos;
+      }
+    }
+    return 0;
+  }
+  // OSC (ESC ]) and APC (ESC _) terminated by BEL or ST (ESC \)
+  if (next === 0x5d || next === 0x5f) {
+    for (let j = pos + 2; j < length; j++) {
+      const c = str.charCodeAt(j);
+      if (c === 0x07) return j + 1 - pos;
+      if (c === 0x1b && j + 1 < length && str.charCodeAt(j + 1) === 0x5c) return j + 2 - pos;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+export function clean(value: unknown, limit = 4096): string {
+  const raw = typeof value === "string" ? value : String(value ?? "");
+  const text = raw.length > limit ? raw.slice(0, limit) : raw;
+  const length = text.length;
+  let out = "";
+  let start = 0;
+  let dirty = false;
+  for (let i = 0; i < length; i++) {
+    const code = text.charCodeAt(i);
+    if ((code >= 0x20 && code <= 0x7e) || code === 0x0a) continue;
+    if (code === 0x09) {
+      out += text.slice(start, i) + "  ";
+      start = i + 1;
+      dirty = true;
+      continue;
+    }
+    if (code === 0x1b) {
+      const ansiLen = ansiCodeLength(text, i);
+      out += text.slice(start, i);
+      if (ansiLen > 0) {
+        i += ansiLen - 1;
+      }
+      start = i + 1;
+      dirty = true;
+      continue;
+    }
+    if (
+      code <= 0x08
+      || (code >= 0x0b && code <= 0x1f)
+      || (code >= 0x7f && code <= 0x9f)
+      || (code >= 0x202a && code <= 0x202e)
+      || (code >= 0x2066 && code <= 0x2069)
+    ) {
+      out += text.slice(start, i);
+      start = i + 1;
+      dirty = true;
+    }
+  }
+  if (!dirty) return text;
+  return start < length ? out + text.slice(start) : out;
+}
+
 export const inline = (value: unknown, limit = 512): string => clean(value, limit).replace(/\s+/gu, " ").trim();
 /** Clipped prefixes shorter than their source by at least this many code units are copied out. */
 const DETACH_MIN_DROPPED = 1024;
@@ -60,8 +126,12 @@ export class ResultCache {
   private entries = new Map<string, ResultCapture>();
   bytes = 0;
   version = 0;
+  readonly listeners = new Set<(id?: string) => void>();
   private revision = 0;
   constructor(readonly budget = 4 * 1024 * 1024, readonly perResult = 64 * 1024) {}
+  private notify(id?: string): void {
+    for (const listener of this.listeners) listener(id);
+  }
   set(id: string, input: unknown): void {
     this.delete(id);
     const obj = record(input);
@@ -95,10 +165,25 @@ export class ResultCache {
     while (this.bytes + entry.bytes > this.budget && this.entries.size) this.delete(this.entries.keys().next().value!);
     this.entries.set(id, entry); this.bytes += entry.bytes;
     this.version++;
+    this.notify(id);
   }
   get(id: string): ResultCapture | undefined { return this.entries.get(id); }
-  delete(id: string): void { const entry = this.entries.get(id); if (entry) { this.bytes -= entry.bytes; this.entries.delete(id); this.version++; } }
-  clear(): void { if (this.entries.size) this.version++; this.entries.clear(); this.bytes = 0; }
+  delete(id: string): void {
+    const entry = this.entries.get(id);
+    if (entry) {
+      this.bytes -= entry.bytes;
+      this.entries.delete(id);
+      this.version++;
+      this.notify(id);
+    }
+  }
+  clear(): void {
+    const hadEntries = this.entries.size > 0;
+    if (hadEntries) this.version++;
+    this.entries.clear();
+    this.bytes = 0;
+    if (hadEntries) this.notify(undefined);
+  }
   get size(): number { return this.entries.size; }
 }
 

@@ -6,20 +6,20 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { matchesKey, visibleWidth, type Component } from "@earendil-works/pi-tui";
 import { CodemodeStore, type CodemodeRow } from "./codemode-model.js";
-import { CodemodePresentation } from "./codemode-presentation.js";
+import { CodemodePresentation, getImmutableThemeToken, isHighlightGrammarFull } from "./codemode-presentation.js";
 import { callLabel, renderInspector, type CodemodeTreeSection, type InspectorState } from "./codemode-view.js";
 import { record } from "./codemode-data.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
-import { normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
+import { fitToWidth, normalizeOutputPad, padOutputLines, resolveOutputPad } from "./layout.js";
 import {
   createToolPaint,
   type NestedExtraRenderer,
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
-import { paintOverlayBackground } from "./tool-preview-lines.js";
+import { isNoColor, paintOverlayBackground } from "./tool-preview-lines.js";
 
 type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 interface RowView extends Component {
@@ -130,11 +130,26 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
   ): RowView => {
     let hintContext = context;
     let hintKeys = services.getKeybindings?.();
+    let cachedExpandKey: string | undefined;
+    let cachedExpandHint = "";
     // Steady frames reuse the padded array while the cached tree, width and pad are unchanged.
     let paddedSource: readonly string[] | undefined;
     let paddedWidth = 0;
     let paddedPad = 0;
     let padded: string[] = [];
+    let lastPresentationGen = -1;
+    let lastRow: CodemodeRow | undefined;
+    let lastRowRevision = -1;
+    let lastRowGeneration = -1;
+    let lastResultsRevision = -1;
+    let lastSection: CodemodeTreeSection | undefined;
+    let lastExpanded = false;
+    let lastCwd = "";
+    let lastHints: HostKeybindingHints | undefined;
+    let lastThemeToken: object | undefined;
+    let lastAppearance: string | undefined;
+    let lastNoColor = false;
+    let lastGrammarFull = false;
     return {
       row,
       generation: store.generation,
@@ -147,6 +162,8 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
       section,
       invalidate() {
         paddedSource = undefined;
+        lastRow = undefined;
+        cachedExpandKey = undefined;
       },
       render(width) {
         const keys = services.getKeybindings?.();
@@ -154,20 +171,51 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           hintContext = this.context;
           hintKeys = keys;
           this.hints = hostKeybindingHints(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys);
+          cachedExpandKey = undefined;
         }
         const liveRow = useLiveStore ? store.get(this.row.id) : undefined;
         const current = liveRow ?? this.row;
         const effectiveSection = resolveSection ? resolveSection(liveRow) : this.section;
         const pad = resolveOutputPad(width, this.outputPad);
-        const expandKey = this.hints.keyText("app.tools.expand");
-        const expandHint = expandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
+        const resultsRevision = this.expanded || current.failures.size > 0 ? current.resultsRevision : 0;
+        const themeToken = getImmutableThemeToken(this.theme);
+        const noColor = isNoColor();
+        const appearance = themeToken ? (this.theme.appearance ?? "") : undefined;
+        const grammarFull = themeToken && this.expanded ? isHighlightGrammarFull(this.theme) : false;
+
+        if (
+          paddedSource !== undefined
+          && themeToken !== undefined
+          && themeToken === lastThemeToken
+          && appearance === lastAppearance
+          && noColor === lastNoColor
+          && grammarFull === lastGrammarFull
+          && presentation.cacheGeneration === lastPresentationGen
+          && current === lastRow
+          && current.revision === lastRowRevision
+          && current.generation === lastRowGeneration
+          && resultsRevision === lastResultsRevision
+          && effectiveSection === lastSection
+          && width === paddedWidth
+          && pad === paddedPad
+          && this.expanded === lastExpanded
+          && this.cwd === lastCwd
+          && this.hints === lastHints
+        ) {
+          return padded;
+        }
+
+        if (cachedExpandKey === undefined) {
+          cachedExpandKey = this.hints.keyText("app.tools.expand");
+          cachedExpandHint = cachedExpandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
+        }
         const tree = presentation.tree(
           current,
           this.theme,
           width - pad * 2,
           this.expanded,
           this.cwd,
-          expandHint,
+          cachedExpandHint,
           this.hints,
           effectiveSection,
         );
@@ -177,6 +225,19 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           paddedWidth = width;
           paddedPad = pad;
         }
+        lastPresentationGen = presentation.cacheGeneration;
+        lastRow = current;
+        lastRowRevision = current.revision;
+        lastRowGeneration = current.generation;
+        lastResultsRevision = resultsRevision;
+        lastSection = effectiveSection;
+        lastExpanded = this.expanded;
+        lastCwd = this.cwd;
+        lastHints = this.hints;
+        lastThemeToken = themeToken;
+        lastAppearance = appearance;
+        lastNoColor = noColor;
+        lastGrammarFull = grammarFull;
         return padded;
       },
     };
@@ -346,6 +407,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           const closeLine = cancelKey ? `${cancelKey}: close` : "";
           return [nav, closeLine];
         };
+        const footer = formatFooter();
         const state: InspectorState = {
           tab: "Calls",
           selected: 0,
@@ -369,7 +431,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         store.listeners.add(update);
         return {
           invalidate() {
-            presentation.clear();
+            presentation.clearInspector();
           },
           dispose() {
             store.listeners.delete(update);
@@ -387,7 +449,6 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
             state.selectedId = row.calls[state.selected]?.id;
             const detailWidth = state.tab === "Calls" && inner >= 90 ? inner - Math.floor(inner * 0.4) - 3 : inner;
             const detail = presentation.detail(row, state, theme, detailWidth, ctx.cwd, hints);
-            const footer = formatFooter();
             if (services.skin) {
               const paint = createToolPaint(theme);
               return services.skin
@@ -408,7 +469,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
                   },
                   paint,
                 )
-                .map((line) => truncateToWidth(line, width));
+                .map((line) => fitToWidth(line, width, { ellipsis: "..." }));
             }
             const body = renderInspector(row, state, theme, inner, height, detail, footer);
             const bgAnsi = typeof theme.getBgAnsi === "function" ? theme.getBgAnsi("toolPendingBg") : "";
@@ -419,7 +480,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
                 return bgAnsi ? paintOverlayBackground(padded, width, bgAnsi) : theme.bg("toolPendingBg", padded);
               }),
               theme.fg("borderMuted", `└${"─".repeat(Math.max(0, width - 2))}┘`),
-            ].map((line) => truncateToWidth(line, width));
+            ].map((line) => fitToWidth(line, width, { ellipsis: "..." }));
           },
           handleInput(data) {
             if (keys.matches(data, "tui.select.cancel")) {

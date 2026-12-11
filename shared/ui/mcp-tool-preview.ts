@@ -228,16 +228,14 @@ export function formatRemoteStatusWord(status: PreviewStatus): string {
   }
 }
 
-export function formatCompactRemoteArgs(args: Record<string, unknown> | undefined, maxLen = 72): string | undefined {
-  if (!args) return undefined;
-  const { value } = redactValueBounded(args, 2048);
-  const safe = record(value);
-  if (!safe) return undefined;
+function formatCompactArgsFromRedacted(safe: Record<string, unknown>, maxLen = 72): string | undefined {
   const pairs: string[] = [];
-  for (const [k, v] of Object.entries(safe)) {
+  for (const key in safe) {
+    if (!Object.prototype.hasOwnProperty.call(safe, key)) continue;
+    const v = safe[key];
     if (v === undefined) continue;
     const formatted = typeof v === "string" ? JSON.stringify(sanitizeInlineText(v, 96)) : JSON.stringify(v);
-    pairs.push(`${k}=${formatted ?? String(v)}`);
+    pairs.push(`${key}=${formatted ?? String(v)}`);
     if (pairs.length >= 8) break;
   }
   if (pairs.length === 0) return undefined;
@@ -245,17 +243,37 @@ export function formatCompactRemoteArgs(args: Record<string, unknown> | undefine
   return joined.length <= maxLen ? joined : `${joined.slice(0, Math.max(1, maxLen - 1))}…`;
 }
 
-export function formatExpandedRemoteArgs(args: Record<string, unknown> | undefined): string[] {
-  if (!args) return [];
-  const { value, complete } = redactValueBounded(args, 4096);
-  const safe = record(value);
-  if (!safe || Object.keys(safe).length === 0) return [];
+function formatExpandedArgsFromRedacted(safe: Record<string, unknown>, complete: boolean): string[] {
+  let hasKey = false;
+  for (const key in safe) {
+    if (Object.prototype.hasOwnProperty.call(safe, key)) {
+      hasKey = true;
+      break;
+    }
+  }
+  if (!hasKey) return [];
   const lines = JSON.stringify(safe, null, 2).split("\n");
   if (lines.length <= MAX_EXPANDED_ARG_LINES) {
     if (!complete) lines.push("… (arguments truncated)");
     return lines;
   }
   return [...lines.slice(0, MAX_EXPANDED_ARG_LINES), `… +${lines.length - MAX_EXPANDED_ARG_LINES} more arg lines`];
+}
+
+export function formatCompactRemoteArgs(args: Record<string, unknown> | undefined, maxLen = 72): string | undefined {
+  if (!args) return undefined;
+  const { value } = redactValueBounded(args, 2048);
+  const safe = record(value);
+  if (!safe) return undefined;
+  return formatCompactArgsFromRedacted(safe, maxLen);
+}
+
+export function formatExpandedRemoteArgs(args: Record<string, unknown> | undefined): string[] {
+  if (!args) return [];
+  const { value, complete } = redactValueBounded(args, 4096);
+  const safe = record(value);
+  if (!safe) return [];
+  return formatExpandedArgsFromRedacted(safe, complete);
 }
 
 /**
@@ -343,12 +361,35 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     label: sanitizeInlineText(input.toolName, 128),
     authoritative: false,
   };
-  const rawArgs = record(input.args) ?? {};
-  // Redact once so headings (e.g. read_mcp_resource URI) and expanded args never expose raw secrets.
-  const redactedArgsSnap = redactValueBounded(rawArgs, 4096);
-  const safeArgs = record(redactedArgsSnap.value) ?? {};
-  const argumentSummary = formatCompactRemoteArgs(safeArgs);
-  const argumentLines = formatExpandedRemoteArgs(rawArgs);
+  const rawArgs = record(input.args);
+  let safeArgs: Record<string, unknown>;
+  let argsComplete = true;
+  let argumentSummary: string | undefined;
+  let hasArgs = false;
+  if (rawArgs) {
+    for (const key in rawArgs) {
+      if (Object.prototype.hasOwnProperty.call(rawArgs, key)) {
+        hasArgs = true;
+        break;
+      }
+    }
+  }
+  if (hasArgs && rawArgs) {
+    // Redact once so headings (e.g. read_mcp_resource URI), compact summary, and expanded args share one snapshot.
+    const redactedArgsSnap = redactValueBounded(rawArgs, 4096);
+    safeArgs = record(redactedArgsSnap.value) ?? {};
+    argsComplete = redactedArgsSnap.complete;
+    argumentSummary = formatCompactArgsFromRedacted(safeArgs);
+  } else {
+    safeArgs = {};
+  }
+  let cachedArgumentLines: string[] | undefined;
+  const getArgumentLines = (): readonly string[] => {
+    if (cachedArgumentLines === undefined) {
+      cachedArgumentLines = hasArgs ? formatExpandedArgsFromRedacted(safeArgs, argsComplete) : [];
+    }
+    return cachedArgumentLines;
+  };
 
   let status: PreviewStatus;
   if (input.statusOverride) {
@@ -382,7 +423,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
       authoritative: identity.authoritative,
       args: safeArgs,
       argumentSummary,
-      argumentLines,
+      get argumentLines() { return getArgumentLines(); },
       status,
       durationMs: undefined,
       progress,
@@ -401,7 +442,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
   const fullOutputPath = rawFullOutputPath ? sanitizeInlineText(rawFullOutputPath, 1024) : undefined;
   const notices: string[] = [];
 
-  let body = rawText.replace(/\r\n/gu, "\n");
+  let body = rawText.includes("\r\n") ? rawText.replace(/\r\n/gu, "\n") : rawText;
   if (rawFullOutputPath) {
     const expectedTail = `\n\n[Full output: ${rawFullOutputPath} (read it with offset/limit)]`;
     if (body.endsWith(expectedTail)) {
@@ -425,24 +466,29 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   // Parse bounded complete JSON BEFORE text-level redaction so field keys (including `token`
   // and `api_key`) are redacted structurally into valid JSON shared by collapsed & expanded views.
-  let prettyJsonLines: string[] | undefined;
+  let parsedRawJson: unknown;
+  let hasParsedRawJson = false;
+  let redactedJsonValue: unknown;
+  let hasRedactedJson = false;
   let sanitizedBody: string | undefined;
   const trimmedRaw = body.trim();
   if (
     availability === "complete"
     && trimmedRaw.length > 0
     && trimmedRaw.length <= MAX_JSON_PARSE_CHARS
-    && (trimmedRaw.startsWith("{") || trimmedRaw.startsWith("["))
+    && (trimmedRaw.charCodeAt(0) === 0x7b || trimmedRaw.charCodeAt(0) === 0x5b)
   ) {
     try {
-      const parsed = JSON.parse(trimmedRaw);
-      const redactedJson = redactValueBounded(parsed, MAX_PREVIEW_TEXT_CHARS, { maxDepth: 12, maxNodes: 2048 });
+      parsedRawJson = JSON.parse(trimmedRaw);
+      hasParsedRawJson = true;
+      const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, { maxDepth: 12, maxNodes: 2048 });
       if (!redactedJson.complete) {
         availability = "limited";
       }
       if (redactedJson.value !== undefined) {
-        prettyJsonLines = JSON.stringify(redactedJson.value, null, 2).split("\n");
-        sanitizedBody = JSON.stringify(redactedJson.value);
+        redactedJsonValue = redactedJson.value;
+        hasRedactedJson = true;
+        sanitizedBody = JSON.stringify(redactedJsonValue);
       }
     } catch {
       // Not valid JSON; fall back to text sanitization below.
@@ -460,7 +506,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
       authoritative: identity.authoritative,
       args: safeArgs,
       argumentSummary,
-      argumentLines,
+      get argumentLines() { return getArgumentLines(); },
       status,
       durationMs: input.durationMs,
       items: [],
@@ -498,7 +544,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
         authoritative: identity.authoritative,
         args: safeArgs,
         argumentSummary,
-        argumentLines,
+        get argumentLines() { return getArgumentLines(); },
         status,
         durationMs: input.durationMs,
         summary,
@@ -514,10 +560,9 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   // Structured MCP resources / templates listing (only when bounded complete JSON)
   if ((identity.kind === "mcp-list-resources" || identity.kind === "mcp-list-templates") && !rawFullOutputPath) {
-    const trimmed = body.trim();
-    if (trimmed.length > 0 && trimmed.length <= MAX_JSON_PARSE_CHARS && trimmed.startsWith("{")) {
+    if (trimmedRaw.length > 0 && trimmedRaw.length <= MAX_JSON_PARSE_CHARS && trimmedRaw.charCodeAt(0) === 0x7b) {
       try {
-        const parsed = JSON.parse(trimmed) as {
+        const parsed = (hasParsedRawJson ? parsedRawJson : JSON.parse(trimmedRaw)) as {
           resources?: Array<{ server?: string; uri?: string; name?: string; mimeType?: string }>;
           resourceTemplates?: Array<{ server?: string; uriTemplate?: string; name?: string; mimeType?: string }>;
           nextCursor?: string;
@@ -558,7 +603,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
             authoritative: identity.authoritative,
             args: safeArgs,
             argumentSummary,
-            argumentLines,
+            get argumentLines() { return getArgumentLines(); },
             status,
             durationMs: input.durationMs,
             summary: parts.join(" · "),
@@ -576,6 +621,15 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     }
   }
 
+  let cachedPrettyJsonLines: string[] | undefined;
+  const getPrettyJsonLines = (): readonly string[] | undefined => {
+    if (!hasRedactedJson) return undefined;
+    if (cachedPrettyJsonLines === undefined) {
+      cachedPrettyJsonLines = JSON.stringify(redactedJsonValue, null, 2).split("\n");
+    }
+    return cachedPrettyJsonLines;
+  };
+
   return {
     kind: identity.kind,
     rawName: identity.rawName,
@@ -585,12 +639,12 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     authoritative: identity.authoritative,
     args: safeArgs,
     argumentSummary,
-    argumentLines,
+    get argumentLines() { return getArgumentLines(); },
     status,
     durationMs: input.durationMs,
     items: [],
     bodyText: sanitizedBody,
-    prettyJsonLines,
+    get prettyJsonLines() { return getPrettyJsonLines(); },
     media,
     fullOutputPath,
     notices,
