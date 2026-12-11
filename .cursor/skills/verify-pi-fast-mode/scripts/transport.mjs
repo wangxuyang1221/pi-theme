@@ -55,6 +55,24 @@ function completion(serviceTier) {
   });
 }
 
+async function respond(request) {
+  const encoding = request.headers.get("content-encoding");
+  const bytes = Buffer.from(await request.arrayBuffer());
+  const body = JSON.parse((encoding === "zstd" ? zstdDecompressSync(bytes) : bytes).toString("utf8"));
+  const tier = body.service_tier ?? null;
+  const rejection = fixture.rejectUltrafast && tier === "ultrafast";
+  record("response", {
+    model: body.model, tier, hasTier: Object.hasOwn(body, "service_tier"), encoding, status: rejection ? 400 : 200,
+  });
+  if (rejection) {
+    return Response.json({ error: {
+      message: "Fixture service tier rejected before generation.", type: "invalid_request_error",
+      param: "service_tier", code: "unsupported_value",
+    } }, { status: 400 });
+  }
+  return completion(tier ?? "default");
+}
+
 async function fixtureFetch(input, init) {
   const request = new Request(input, init);
   const url = new URL(request.url);
@@ -66,8 +84,12 @@ async function fixtureFetch(input, init) {
   if (url.origin === "https://pi.dev" && method === "GET" && url.pathname.startsWith("/api/models/providers/")) {
     return Response.json([]);
   }
+  if (url.origin === "https://gateway.invalid" && method === "POST" && url.pathname === "/v1/responses" &&
+      process.env.VERIFY_GATEWAY_KEY && headers.get("authorization") === `Bearer ${process.env.VERIFY_GATEWAY_KEY}`) {
+    return respond(request);
+  }
   if (url.origin !== origin) return unexpected({ operation: "fetch" });
-  if (headers.get("authorization") !== `Bearer ${credentials.access}` ||
+  if (!credentials || headers.get("authorization") !== `Bearer ${credentials.access}` ||
       headers.get("chatgpt-account-id") !== credentials.accountId) {
     return unexpected({ operation: "fixture auth mismatch" });
   }
@@ -86,19 +108,7 @@ async function fixtureFetch(input, init) {
     return status === 200 ? catalog() : Response.json({ error: "Fixture catalog unavailable." }, { status });
   }
   if (method === "POST" && url.pathname === "/backend-api/codex/responses") {
-    const encoding = headers.get("content-encoding");
-    const bytes = Buffer.from(await request.arrayBuffer());
-    const body = JSON.parse((encoding === "zstd" ? zstdDecompressSync(bytes) : bytes).toString("utf8"));
-    const tier = body.service_tier ?? null;
-    const rejection = fixture.rejectUltrafast && tier === "ultrafast";
-    record("response", { model: body.model, tier, encoding, status: rejection ? 400 : 200 });
-    if (rejection) {
-      return Response.json({ error: {
-        message: "Fixture service tier rejected before generation.", type: "invalid_request_error",
-        param: "service_tier", code: "unsupported_value",
-      } }, { status: 400 });
-    }
-    return completion(tier ?? "default");
+    return respond(request);
   }
   return unexpected({ operation: "fixture route mismatch" });
 }

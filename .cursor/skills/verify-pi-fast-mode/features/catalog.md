@@ -23,4 +23,4 @@ Fast Mode 在同一 Pi 进程和工作目录中跨 `/new` 复用速度目录，`
 
 在 `events.json` 核对每次目录 GET、`catalog_response` 的状态码以及是否出现 `catalog_aborted`。慢目录场景各只有一次 GET，且请求完成前未被取消。键入命令到提示或请求被观测的耗时由 PTY 驱动以同一单调时钟测量，重试间隔由传输回放在同一 Pi 进程内测量。对照 `journey.json` 中的按键与完整终端帧，确认自动恢复期间确实没有输入。
 
-离线和 Standard-only 模型仍显示信息级的 `Fast mode is unavailable for this model.`，由[速度选择](selection.md)中的 `offline` 和 `stock` 覆盖。
+离线和 Standard-only 模型仍显示信息级的 `Fast mode is unavailable for this model.`，由[速度选择](selection.md)中的 `offline` 和 `standard-only` 覆盖。

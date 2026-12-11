@@ -10,7 +10,7 @@
 
 ## Driving it with the PTY
 
-运行每个主题的两种加载顺序。对照 140、48、36 列的帧，检查闪电数量、位置和窄屏下的模型行。`nocolor` 从原版底栏字节流和终端单元格验证 `NO_COLOR=1`。
+运行每个主题的两种加载顺序。未配置速度的冷启动应自动显示一枚闪电。切换 Ultrafast 和 Standard 后，对照 140、48、36 列的帧，检查闪电数量、位置和窄屏下的模型行。`nocolor` 从原版底栏字节流和终端单元格验证 `NO_COLOR=1`。
 
 在 `codex-theme-first` 和 `codex-fast-first` 中，以 140 列的 Ultrafast 底栏为起点。提交 `/settings`，输入 `Theme` 筛选设置并按 Enter，移动到 `light` 后按 Enter，再按 Esc 关闭设置。核对 `agent/settings.json` 保存了 `"theme": "light"`，底栏仍只有一个 Ultrafast 徽标，且两枚闪电都已换色。
 
