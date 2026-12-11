@@ -18,9 +18,10 @@ from write_rewrite_journey import verify_write_rewrite
 
 PACKAGE = REPO / 'extensions/antigravity-ui'
 HOST = ['node', str(REPO / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')]
+PI_VERSION = json.loads((REPO / 'package.json').read_text())['devDependencies']['@earendil-works/pi-coding-agent']
 MODEL = 'faux-reasoning'
 BRANCH = 'cockpit'
-HEADER = r'Welcome to Pi\s+v1\.8\.0'
+HEADER = rf'Welcome to Pi\s+v{re.escape(PI_VERSION)}'
 SHIFT_TAB = b'\x1b[Z'
 EXPAND = b'\x0f'
 TOGGLE_THINKING = b'\x14'
@@ -95,7 +96,7 @@ def verify(journey):
         journey.snap(f'welcome-{columns}')
         rows = [row.strip() for row in journey.screen.display if row.strip()]
         if columns == 46:
-            observe(rows[0] == '▴ Pi v1.8.0 · antigravity-ui' and MODEL in rows[1]
+            observe(rows[0] == f'▴ Pi v{PI_VERSION} · antigravity-ui' and MODEL in rows[1]
                     and f'⎇ {BRANCH}' in rows[1] and '─' in rows[2] and '▄▀▀▄' not in journey.view(),
                     '46 columns displays a two-line emblem-free header with model and branch')
             return
@@ -250,7 +251,7 @@ def verify(journey):
     observe(old_meter and new_meter and old_meter != new_meter, 'Rebound F5 changes the cockpit thinking meter')
     journey.stop()
     journey.save_keybindings({})
-    verify_pi_host(journey, 'Welcome to Pi  v1.8.0', prompt='▴', context_marker='ctx ', interrupt_hint='esc Interrupt')
+    verify_pi_host(journey, f'Welcome to Pi  v{PI_VERSION}', prompt='▴', context_marker='ctx ', interrupt_hint='esc Interrupt')
 
 
 def main():

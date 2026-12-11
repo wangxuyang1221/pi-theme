@@ -119,7 +119,7 @@ class TerminalRelayTests(unittest.TestCase):
 
 
 class InteractiveTerminalTests(unittest.TestCase):
-    def exercise(self, mode='regular', interrupt=False, fail_ready=False):
+    def exercise(self, mode='regular', interrupt=False, fail_ready=False, replace_settings=False):
         (REPO / '.tmp').mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='terminal-driver-', dir=REPO / '.tmp') as run:
             root = Path(run)
@@ -128,6 +128,9 @@ class InteractiveTerminalTests(unittest.TestCase):
                 (root / name).mkdir(parents=True, exist_ok=True)
             recipe = root / 'recipe.json'
             settings = {'rows': 30, 'columns': 60, 'cliArgs': ['--tui-mode', mode]}
+            if replace_settings:
+                settings['seed'] = [{'path': 'agent/settings.json',
+                                     'json': {'quietStartup': True, 'defaultProjectTrust': 'never'}}]
             if fail_ready:
                 # Exercise readiness failure after real host startup, not a startup speed limit.
                 settings.update(ready={'eventType': 'never-ready'}, timeoutSeconds=10)
@@ -186,6 +189,8 @@ class InteractiveTerminalTests(unittest.TestCase):
                 else:
                     self.assertEqual(child.returncode, 0)
                     self.assertTrue(journey['completed'])
+                    saved = json.loads((evidence / 'agent/settings.json').read_text())
+                    self.assertIs(saved.get('radiusIntroShown'), True)
                 self.assertFalse(startup_flags & termios.ECHO, 'Startup replies must not echo before ready')
                 self.assertFalse(startup_flags & termios.ICANON, 'Startup replies must reach Pi without Enter')
                 self.assertNotIn(b'^[[?1;2c', raw, 'Capability reply was rendered as literal terminal text')
@@ -222,6 +227,9 @@ class InteractiveTerminalTests(unittest.TestCase):
         for mode in ['regular', 'fullscreen']:
             with self.subTest(mode=mode):
                 self.exercise(mode=mode)
+
+    def test_fullscreen_recipe_supplements_replaced_settings(self):
+        self.exercise(mode='fullscreen', replace_settings=True)
 
     def test_startup_interruption_restores_outer_terminal(self):
         for mode in ['regular', 'fullscreen']:

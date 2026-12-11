@@ -23,6 +23,7 @@ sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from live_event_records import read_records
 from pty_journey import PtyJourney
 
+PI_VERSION = json.loads((REPO / 'package.json').read_text())['devDependencies']['@earendil-works/pi-coding-agent']
 EVIDENCE = REPO / '.tmp/verify-pi-fast-mode'
 THEMES = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}
 CASES = {
@@ -66,8 +67,8 @@ def doctor():
     cmd = ['node', '--input-type=module', '-e',
            'import {inspectPiHost} from "./scripts/pi-host.mjs"; console.log(JSON.stringify(inspectPiHost()))']
     host = json.loads(subprocess.run(cmd, cwd=REPO, check=True, capture_output=True, text=True, timeout=10).stdout)
-    if set(host['versions'].values()) != {'1.8.0'}:
-        raise RuntimeError('Fast Mode acceptance needs the Pi 1.8.0 host and adapters')
+    if set(host['versions'].values()) != {PI_VERSION}:
+        raise RuntimeError(f'Fast Mode acceptance needs the Pi {PI_VERSION} host and adapters')
     plugins = {}
     for name in ('fast-mode', *THEMES):
         path = REPO / 'extensions' / name

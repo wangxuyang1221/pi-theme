@@ -20,6 +20,7 @@ import traceback
 
 import pyte
 
+from host_first_run import ensure_seed, resolve_agent_dir
 from live_event_records import read_records
 
 
@@ -92,9 +93,16 @@ class PtyJourney:
         if not condition:
             raise AssertionError(message)
 
-    def start(self, extra=None):
+    def start(self, extra=None, *, suppress_first_run=True):
         preflight = self.preflight(self.evidence, str(len(self.processes) + 1))
         args = [*self.cli, '--tui-mode', self.mode, *(extra or [])]
+        if suppress_first_run:
+            target_dir = resolve_agent_dir(args, self.env, self.root / 'workspace')
+            added = ensure_seed(target_dir)
+            if added is None and self.mode == 'fullscreen':
+                raise AssertionError('Unparseable agent settings would let the Pi first-run intro capture the fullscreen TUI')
+            if added:
+                self.actions.append({'hostFirstRunSeed': added, 'agentDir': str(target_dir)})
         before = len(self.records())
         self.raw = bytearray()
         self.status = None
@@ -164,7 +172,11 @@ class PtyJourney:
             if self.status is not None:
                 break
         self.snap(f'failed-{label}')
-        raise AssertionError(f'Failed: {label}\n{self.view()}')
+        view = self.view()
+        hint = ''
+        if 'Radius extends your Pi' in view or ' to return' in view:
+            hint = '\nPi may be showing the first-run Radius intro overlay. Check radiusIntroShown in the active profile.'
+        raise AssertionError(f'Failed: {label}\n{view}{hint}')
 
     def keys(self, data, label):
         self.actions.append({'action': label, 'bytes': data.hex(), 'at': time.monotonic(), 'rawOffset': len(self.raw)})
