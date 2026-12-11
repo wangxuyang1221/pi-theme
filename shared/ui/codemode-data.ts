@@ -67,7 +67,9 @@ export function clean(value: unknown, limit = 4096): string {
       dirty = true;
     }
   }
-  if (!dirty) return text;
+  if (!dirty) {
+    return raw.length > limit && raw.length - limit >= DETACH_MIN_DROPPED ? detach(text) : text;
+  }
   return start < length ? out + text.slice(start) : out;
 }
 
@@ -79,6 +81,13 @@ const DETACH_MIN_DROPPED = 1024;
  * the UTF-16LE round trip preserves every code unit, including lone surrogates.
  */
 const detach = (text: string): string => Buffer.from(text, "utf16le").toString("utf16le");
+
+/** Return a prefix of `text` up to `limit` code units without retaining a much larger source string. */
+export function detachPrefix(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const prefix = text.slice(0, limit);
+  return text.length - limit >= DETACH_MIN_DROPPED ? detach(prefix) : prefix;
+}
 
 /** Bounded work and allocation, including arbitrarily wide or cyclic extension results. */
 export function snapshot(value: unknown, maxChars: number, redact = false): { value: unknown; complete: boolean; chars: number } {

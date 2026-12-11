@@ -3,14 +3,29 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
+
+// Isolate terminal color/motion env vars BEFORE importing host pi-tui / pi-coding-agent
+// so inherited FORCE_COLOR / NO_COLOR never leaks into module-init chalk/color detection.
+for (const key of [
+  "NO_COLOR",
+  "FORCE_COLOR",
+  "CLICOLOR",
+  "CLICOLOR_FORCE",
+  "REDUCED_MOTION",
+  "CODEX_REDUCED_MOTION",
+  "ANTIGRAVITY_REDUCED_MOTION",
+]) {
+  delete process.env[key];
+}
+
+const {
   AssistantMessageComponent,
   ToolExecutionComponent,
   VERSION,
   generateDiffString,
   getMarkdownTheme,
-} from "@earendil-works/pi-coding-agent";
-import {
+} = await import("@earendil-works/pi-coding-agent");
+const {
   BENCH_CWD,
   BENCH_HOME,
   THEME_SPECS,
@@ -20,7 +35,7 @@ import {
   initHostRuntime,
   loadThemeBundle,
   populateRealisticSession,
-} from "./bench-themes-harness.mjs";
+} = await import("./bench-themes-harness.mjs");
 
 const ALL_WORKLOADS = [
   "cold_startup",
@@ -243,13 +258,14 @@ async function benchmarkColdStartup(spec, themes, themeModule, clock, runs, warm
   };
 }
 
-function benchmarkColdRenderAndResize(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup) {
+async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, runs, warmup) {
   const samples = [];
   const runMeans = [];
   const heapDeltas = [];
   const passTotals = { cold120: 0, resize100: 0, resize80: 0 };
   const categoryNs = new Map();
   let measuredCount = 0;
+  const baseUrl = pathToFileURL(spec.distPath).href;
 
   const addCat = (cat, deltaNs) => {
     categoryNs.set(cat, (categoryNs.get(cat) ?? 0n) + deltaNs);
@@ -257,7 +273,10 @@ function benchmarkColdRenderAndResize(extensionFn, spec, themes, themeModule, fi
 
   for (let r = -warmup; r < runs; r++) {
     clock.reset(1000);
-    const session = createThemeSession(extensionFn, spec, themes, themeModule);
+    // Load a fresh module instance per iteration outside the timed window so module-level caches
+    // start genuinely cold with zero warmup pollution across runs.
+    const freshMod = await import(`${baseUrl}?coldrender=${++coldImportSeq}`);
+    const session = createThemeSession(freshMod.default, spec, themes, themeModule);
     const state = populateRealisticSession(session, fixtures);
 
     maybeGc();
@@ -918,15 +937,24 @@ function verifySnapshot(expected, actual) {
     }
     const exp = expected.cases[key];
     const act = actual.cases[key];
-    if (exp.sha256 !== act.sha256) {
-      const maxLen = Math.max(exp.lines.length, act.lines.length);
-      let firstLineDiff = -1;
-      for (let i = 0; i < maxLen; i++) {
-        if (exp.lines[i] !== act.lines[i]) {
-          firstLineDiff = i;
-          break;
-        }
+    if (!Array.isArray(exp.lines)) {
+      diffs.push({ key, reason: "expected snapshot missing lines array" });
+      continue;
+    }
+    const recomputedExpSha = hashLines(exp.lines);
+    if (recomputedExpSha !== exp.sha256) {
+      diffs.push({ key, reason: `expected snapshot tampered (sha256=${exp.sha256}, linesSha256=${recomputedExpSha})` });
+      continue;
+    }
+    const maxLen = Math.max(exp.lines.length, act.lines.length);
+    let firstLineDiff = -1;
+    for (let i = 0; i < maxLen; i++) {
+      if (exp.lines[i] !== act.lines[i]) {
+        firstLineDiff = i;
+        break;
       }
+    }
+    if (firstLineDiff >= 0 || exp.sha256 !== act.sha256) {
       diffs.push({
         key,
         expectedSha256: exp.sha256,
@@ -943,6 +971,9 @@ function verifySnapshot(expected, actual) {
     if (!Object.prototype.hasOwnProperty.call(expected.cases, key)) {
       diffs.push({ key, reason: "unexpected extra case in actual snapshot" });
     }
+  }
+  if (diffs.length === 0 && expected.globalSha256 !== actual.globalSha256) {
+    diffs.push({ key: "__global__", reason: `globalSha256 mismatch (expected=${expected.globalSha256}, actual=${actual.globalSha256})` });
   }
   return diffs;
 }
@@ -1078,7 +1109,7 @@ async function main() {
             if (wl === "cold_startup") {
               themeResults[wl] = await benchmarkColdStartup(spec, themes, themeModule, clock, opts.runs, opts.warmup);
             } else if (wl === "cold_render_and_resize") {
-              themeResults[wl] = benchmarkColdRenderAndResize(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
+              themeResults[wl] = await benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
             } else if (wl === "steady_frame_render") {
               themeResults[wl] = benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
             } else if (wl === "streaming_burst") {

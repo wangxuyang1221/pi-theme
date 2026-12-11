@@ -1,4 +1,4 @@
-import { clean, inline, record, resultText, snapshot, ResultCache } from "./codemode-data.js";
+import { clean, detachPrefix, inline, record, resultText, snapshot, ResultCache } from "./codemode-data.js";
 
 export type CallStatus = "running" | "ok" | "error" | "cancelled" | "unknown";
 export type ScriptStatus = "pending" | "running" | "completed" | "failed" | "interrupted" | "timed_out" | "unknown";
@@ -8,7 +8,7 @@ export interface CodemodeCall {
   revision: number; model: boolean;
 }
 export interface CodemodeRow {
-  id: string; code: string; rawCode?: string; output: string; outputPath?: string; status: ScriptStatus; startedAt?: number; durationMs?: number;
+  id: string; code: string; rawCodePrefix?: string; rawCodeClipped?: boolean; output: string; outputPath?: string; status: ScriptStatus; startedAt?: number; durationMs?: number;
   calls: CodemodeCall[]; index: Map<string, CodemodeCall>; children: Map<string, CodemodeCall[]>; failures: Map<string, CodemodeCall>;
   counts: Record<CallStatus, number>; incomplete: boolean; evicted: boolean; restored: boolean;
   revision: number; resultsRevision: number; priority: number; generation: number; snapshotLength: number; modelSlots: Set<number>;
@@ -50,24 +50,31 @@ export class CodemodeStore {
     let row = this.rows.get(id);
     if (!row) {
       while (this.rows.size >= this.limits.rows && this.rows.size) this.evict(this.rows.values().next().value!);
-      row = { id, code: "", rawCode: undefined, output: "", status: "pending", calls: [], index: new Map(), children: new Map(), failures: new Map(), counts: { running: 0, ok: 0, error: 0, cancelled: 0, unknown: 0 }, incomplete: false, evicted: false, restored: false, revision: 0, resultsRevision: 0, priority: 0, generation: this.generation, snapshotLength: 0, modelSlots: new Set() };
+      row = { id, code: "", rawCodePrefix: undefined, rawCodeClipped: undefined, output: "", status: "pending", calls: [], index: new Map(), children: new Map(), failures: new Map(), counts: { running: 0, ok: 0, error: 0, cancelled: 0, unknown: 0 }, incomplete: false, evicted: false, restored: false, revision: 0, resultsRevision: 0, priority: 0, generation: this.generation, snapshotLength: 0, modelSlots: new Set() };
       this.rows.set(id, row);
     }
-    if (typeof code === "string" && row.rawCode !== code) {
-      row.rawCode = code;
-      const cleaned = clean(code, 65536);
+    if (typeof code === "string") {
       const clipped = code.length > 65536;
-      if (row.code !== cleaned || (clipped && !row.incomplete)) {
-        row.code = cleaned;
-        if (clipped) row.incomplete = true;
-        row.revision++;
+      const sameRaw = row.rawCodePrefix !== undefined
+        && row.rawCodeClipped === clipped
+        && (clipped ? code.startsWith(row.rawCodePrefix) : row.rawCodePrefix === code);
+      if (!sameRaw) {
+        const prefix = clipped ? detachPrefix(code, 65536) : code;
+        row.rawCodePrefix = prefix;
+        row.rawCodeClipped = clipped;
+        const cleaned = clean(prefix, 65536);
+        if (row.code !== cleaned || (clipped && !row.incomplete)) {
+          row.code = cleaned;
+          if (clipped) row.incomplete = true;
+          row.revision++;
+        }
       }
     }
     return row;
   }
   private evict(row: CodemodeRow): void {
     for (const call of row.calls) { this.owners.delete(call.id); this.results.delete(call.id); }
-    row.calls = []; row.index.clear(); row.children.clear(); row.failures.clear(); row.modelSlots.clear(); row.code = ""; row.rawCode = undefined; row.output = row.output.slice(0, 512);
+    row.calls = []; row.index.clear(); row.children.clear(); row.failures.clear(); row.modelSlots.clear(); row.code = ""; row.rawCodePrefix = undefined; row.rawCodeClipped = undefined; row.output = row.output.slice(0, 512);
     row.incomplete = true; row.evicted = true; row.revision++; row.resultsRevision++;
     this.rows.delete(row.id); this.notify(row);
   }

@@ -295,3 +295,23 @@ test("skill-mentions single-pass tokenization preserves cursor APC markers and n
   ]);
   assert.equal(unsorted, "a<1>bc</1>d<2>ef</2>");
 });
+
+test("CodemodeStore clips and detaches long scripts instead of retaining full rawCode", () => {
+  const store = new CodemodeStore();
+  const longCode = `\t${"x".repeat(65535)}${"y".repeat(200_000)}`;
+  const row = store.ensure("cm-long", longCode);
+  assert.equal(row.incomplete, true);
+  assert.equal(row.rawCodeClipped, true);
+  assert.ok(row.rawCodePrefix !== undefined && row.rawCodePrefix.length === 65536);
+  assert.equal(row.revision, 1);
+
+  // Repeated ensure with identical long script skips re-cleaning and keeps revision stable.
+  store.ensure("cm-long", longCode);
+  assert.equal(row.revision, 1);
+
+  // Changing a byte inside the visible prefix updates cleaned code and bumps revision.
+  const modified = `\tZ${"x".repeat(65534)}${"y".repeat(200_000)}`;
+  store.ensure("cm-long", modified);
+  assert.equal(row.revision, 2);
+  assert.ok(row.code.startsWith("  Z"));
+});
