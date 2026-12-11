@@ -45,7 +45,9 @@ env["WORKING_THEME"] = theme
 (runtime / "agent/themes").mkdir()
 shutil.copyfile(repo / "extensions" / profile / "themes" / f"{theme}.json",
                 runtime / "agent/themes" / f"{theme}.json")
+host_first_run = json.loads((repo / "test-support/fixtures/host-first-run-settings.json").read_text())
 (runtime / "agent/settings.json").write_text(json.dumps({
+    **host_first_run,
     "quietStartup": True, "fullscreenCopyOnSelect": False, "theme": theme, "showHardwareCursor": True,
     "cacheWarming": "off", "doubleEscapeAction": "none",
     "compaction": {"enabled": True, "reserveTokens": 512, "keepRecentTokens": 512},

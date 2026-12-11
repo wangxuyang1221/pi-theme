@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { makeScenario, TOOLS, OUTCOMES } from "./scenarios.mjs";
 import { playTimeline } from "./playback.mjs";
@@ -172,9 +172,10 @@ const extension = pi => {
   pi.on("session_before_compact", () => ({ cancel: true }));
   pi.on("session_shutdown", stopPlayback);
 };
+const hostFirstRun = JSON.parse(await readFile(join(repo, "test-support/fixtures/host-first-run-settings.json"), "utf8"));
 const create = async ({ cwd, sessionManager, sessionStartEvent }) => {
   const services = await sdk.createAgentSessionServices({ cwd, agentDir: join(root, "agent"), modelRuntime,
-    settingsManager: sdk.SettingsManager.inMemory({ quietStartup: true, theme: "codex-pi", retry: { enabled: false }, compaction: { enabled: false }, terminal: { showImages: false } }),
+    settingsManager: sdk.SettingsManager.inMemory({ ...hostFirstRun, quietStartup: true, theme: "codex-pi", retry: { enabled: false }, compaction: { enabled: false }, terminal: { showImages: false } }),
     resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true, additionalThemePaths: [join(repo, "extensions/codex-ui/themes/codex-pi.json")], systemPromptOverride: () => "Offline tool status fixture", extensionFactories: [extension] },
   });
   return { ...await sdk.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent, model: faux.getModel(), noTools: "builtin" }), services, diagnostics: services.diagnostics };

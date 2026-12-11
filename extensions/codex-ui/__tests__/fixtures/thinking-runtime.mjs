@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 import { thinking, longThinking, reply, readResult } from "./thinking-data.mjs";
@@ -46,10 +47,11 @@ sessions.appendMessage({...ai.fauxAssistantMessage([
 sessions.appendMessage({role:"toolResult",toolCallId:"fixture-read",toolName:"read",
   content:[{type:"text",text:readResult}],isError:false,timestamp:3});
 sessions.appendMessage({...ai.fauxAssistantMessage(reply),timestamp:4});
+const hostFirstRun = JSON.parse(await readFile(join(repo, "test-support/fixtures/host-first-run-settings.json"), "utf8"));
 const create = async ({cwd,sessionManager,sessionStartEvent}) => {
   const services = await sdk.createAgentSessionServices({
     cwd,agentDir:join(root,"agent"),modelRuntime:models,
-    settingsManager:sdk.SettingsManager.inMemory({quietStartup:true,theme:"codex-pi",hideThinkingBlock:false,
+    settingsManager:sdk.SettingsManager.inMemory({...hostFirstRun,quietStartup:true,theme:"codex-pi",hideThinkingBlock:false,
       outputPad:1,retry:{enabled:false},compaction:{enabled:false},terminal:{showImages:false}}),
     resourceLoaderOptions:{noExtensions:true,noSkills:true,noThemes:true,noContextFiles:true,noPromptTemplates:true,
       additionalThemePaths:[join(repo,"extensions/codex-ui/themes/codex-pi.json")],systemPromptOverride:() => "Offline visual fixture",
