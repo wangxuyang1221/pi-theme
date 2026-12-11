@@ -66,7 +66,7 @@ export default function (pi: ExtensionAPI) {
       return { render: () => ["EXTENSION-OWNS-THIS-HEADER"], invalidate() {} };
     },
   });
-  // Pi exposes its native PowerShell tool only when PowerShell is installed.
+  // The PTY driver uses this fixture when native PowerShell is unavailable.
   if (process.env.VERIFY_FAUX_POWERSHELL === "1") {
     pi.registerTool({
       name: "powershell",

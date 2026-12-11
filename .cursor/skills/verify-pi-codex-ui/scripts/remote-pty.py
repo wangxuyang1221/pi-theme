@@ -76,6 +76,13 @@ def verify_html(path, direct, script, skin):
     assert html_text(row['resultHtmlCollapsed']).count('SCRIPT-OUTPUT-PROOF') == 1, row['resultHtmlCollapsed']
 
 
+def needs_powershell_fixture(platform, path):
+    # Pi 1.8.0 rejects native PowerShell outside Windows, even when pwsh is on PATH.
+    return platform != 'win32' or not any(
+        shutil.which(name, path=path) for name in ('pwsh.exe', 'powershell.exe')
+    )
+
+
 def verify(journey, profile, no_color):
     skin = PROFILES[profile]
     is_codex = profile == 'codex-ui'
@@ -89,7 +96,7 @@ def verify(journey, profile, no_color):
     })
     if no_color:
         journey.env['NO_COLOR'] = '1'
-    if not shutil.which('pwsh', path=journey.env['PATH']):
+    if needs_powershell_fixture(sys.platform, journey.env['PATH']):
         journey.env['VERIFY_FAUX_POWERSHELL'] = '1'
     journey.cli = [
         *host, '--offline', '--no-skills', '--no-context-files', '--no-prompt-templates',
