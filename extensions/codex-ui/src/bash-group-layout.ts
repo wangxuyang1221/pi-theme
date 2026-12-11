@@ -1465,7 +1465,7 @@ export function renderBashGroup(group: BashGroup, expanded: boolean, theme: Them
         lines.push(fitToWidth(indent + theme.fg("warning", warnWrapped[i]!), width, ELLIPSIS_OPTIONS));
       }
     }
-    if (member.status !== "running") {
+    if (member.status !== "running" || !member.cache.active) {
       releaseStreamingCaches(member);
     }
   }

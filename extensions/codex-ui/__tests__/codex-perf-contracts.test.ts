@@ -546,4 +546,21 @@ test("renderBashGroup streaming updates release all streaming caches on completi
     renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
     assert.equal(hasStreamingBashCaches(member), false);
   }
+
+  // Case 3: Invalidated cache scope (`cache.clear()`) does not retain streaming caches in either view.
+  {
+    const { cache, group, member } = makeMember("b-cleared-scope");
+    member.outputRevision = 1;
+    member.content = [{ type: "text", text: "line 1\nline 2\n" }];
+    renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+    renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), true);
+
+    cache.clear();
+    assert.equal(member.cache.active, false);
+    renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), false);
+    renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+    assert.equal(hasStreamingBashCaches(member), false);
+  }
 });
