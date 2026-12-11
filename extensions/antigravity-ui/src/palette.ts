@@ -1,7 +1,21 @@
-import { Theme, type ThemeBg, type ThemeColor } from "@earendil-works/pi-coding-agent";
-import { foregroundAnsi, rgbColor, visibleWidth } from "@earendil-works/pi-tui";
-import { fastVisibleWidth, fitToWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
+import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
+import { fitToWidth, measureVisibleWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
 import { isNoColorEnv } from "../../../shared/ui/service-tier.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
+
+export { getThemeMemoToken, measureVisibleWidth };
+
+export const ELLIPSIS_OPT: FitToWidthOptions = { ellipsis: "…" };
+export const PAD_OPT: FitToWidthOptions = { pad: true };
+export const PAD_ELLIPSIS_OPT: FitToWidthOptions = { pad: true, ellipsis: "…" };
+
+const SPACES_BLOCK = " ".repeat(256);
+
+export function spaces(count: number): string {
+  if (count <= 0) return "";
+  return count <= SPACES_BLOCK.length ? SPACES_BLOCK.slice(0, count) : " ".repeat(count);
+}
 
 export type RgbTuple = readonly [number, number, number];
 export type ColorMode = "truecolor" | "256color";
@@ -19,28 +33,38 @@ interface AgPainterSlots {
 
 const painterCache = new WeakMap<Theme, AgPainterSlots>();
 
+export interface PlainFgWrap {
+  readonly open: string;
+  readonly close: string;
+}
+
+const plainFgWrapCache = new WeakMap<object, Map<ThemeColor, PlainFgWrap | null>>();
+
 /**
- * Return the frozen colors identity object for unmodified Pi `Theme` instances
- * (including Pi's global `theme` Proxy, whose `colors` getter returns the active
- * underlying Theme's frozen colors). Returns undefined for stubs or monkey-patched
- * themes so callers fall back to live token probing.
+ * Resolve immutable `(open, close)` foreground wrap strings for a token on an unmodified
+ * host `Theme` (cached per frozen `colors` token). Returns `undefined` for stubs/monkey-patched
+ * themes or non-standard wrap formats so callers fall back to `paint.fg`.
  */
-export function getStaticThemeToken(theme: Theme): object | undefined {
-  if (!theme || typeof theme !== "object") return undefined;
-  const proto = Theme.prototype;
-  if (
-    theme.constructor !== Theme
-    || theme.fg !== proto.fg
-    || theme.bg !== proto.bg
-    || theme.bold !== proto.bold
-    || theme.getFgAnsi !== proto.getFgAnsi
-    || theme.getBgAnsi !== proto.getBgAnsi
-    || theme.getColorMode !== proto.getColorMode
-  ) {
-    return undefined;
+export function getPlainFgWrap(
+  theme: Theme,
+  token: ThemeColor,
+  themeToken: object | null | undefined = getThemeMemoToken(theme),
+): PlainFgWrap | undefined {
+  if (!themeToken) return undefined;
+  let tokenMap = plainFgWrapCache.get(themeToken);
+  if (!tokenMap) {
+    tokenMap = new Map<ThemeColor, PlainFgWrap | null>();
+    plainFgWrapCache.set(themeToken, tokenMap);
   }
-  const colors = (theme as { colors?: unknown }).colors;
-  return colors !== null && typeof colors === "object" ? colors : undefined;
+  const cached = tokenMap.get(token);
+  if (cached !== undefined) return cached ?? undefined;
+  const sample = theme.fg(token, "x");
+  const xIdx = sample.indexOf("x");
+  const wrap: PlainFgWrap | null = xIdx >= 0 && sample.indexOf("x", xIdx + 1) === -1
+    ? { open: sample.slice(0, xIdx), close: sample.slice(xIdx + 1) }
+    : null;
+  tokenMap.set(token, wrap);
+  return wrap ?? undefined;
 }
 
 /** Observed Antigravity CLI (agy 1.5.28) prism palette stops. */
@@ -187,11 +211,6 @@ export function agPaint(theme: Theme): AgPainter {
     return slots.c256NoColor ?? (slots.c256NoColor = createAgPainter(theme, colorMode, true));
   }
   return slots.c256Color ?? (slots.c256Color = createAgPainter(theme, colorMode, false));
-}
-
-export function measureWidth(text: string): number {
-  const fast = fastVisibleWidth(text);
-  return fast >= 0 ? fast : visibleWidth(text);
 }
 
 /**

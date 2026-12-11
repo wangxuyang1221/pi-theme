@@ -1,4 +1,5 @@
-import { measureWidth, type AgPainter } from "./palette.js";
+import { measureVisibleWidth } from "../../../shared/ui/layout.js";
+import type { AgPainter } from "./palette.js";
 
 export interface HintPair {
   readonly key: string;
@@ -26,7 +27,7 @@ export function joinFittingHints(
     const item = items[i]!;
     if (item.key.length === 0) continue;
     const text = renderKeyHint(paint, item.key, item.label);
-    const w = measureWidth(text);
+    const w = measureVisibleWidth(text);
     const nextTotal = rendered.length === 0 ? w : totalW + 3 + w;
     if (nextTotal > maxWidth) break;
     rendered.push(text);

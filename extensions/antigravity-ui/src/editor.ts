@@ -1,7 +1,8 @@
 import type { ContextUsage, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
 import type { EditorTheme, TUI } from "@earendil-works/pi-tui";
-import { normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
+import { measureVisibleWidth, normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
 import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import {
   composeDivider,
   contextLabelVariants,
@@ -10,13 +11,14 @@ import {
   type RuleStyle,
 } from "./divider.js";
 import {
+  ELLIPSIS_OPT,
+  PAD_OPT,
   THINKING_LEVEL_ORDER,
   agPaint,
   colorModeOf,
   fitTextNoColor,
-  getStaticThemeToken,
   isNoColor,
-  measureWidth,
+  spaces,
   thinkingTokenOf,
   type AgPainter,
   type ColorMode,
@@ -57,31 +59,30 @@ function injectPromptAndPlaceholder(
   hostLine: string,
   width: number,
   reserved: number,
-  options: {
-    paint: AgPainter;
-    promptPrefix: string;
-    showPlaceholder: boolean;
-    paddingX: number;
-  },
+  promptPrefix: string,
+  showPlaceholder: boolean,
+  paddingX: number,
+  noColor: boolean,
+  getPaint: () => AgPainter,
 ): string {
-  const { paint, promptPrefix, showPlaceholder, paddingX } = options;
   const baseLine = `${promptPrefix}${hostLine}`;
 
   if (!showPlaceholder) {
-    return fitTextNoColor(baseLine, width, paint.noColor, { ellipsis: "…" });
+    return fitTextNoColor(baseLine, width, noColor, ELLIPSIS_OPT);
   }
 
+  const paint = getPaint();
   const placeholder = width >= 80 ? WIDE_PLACEHOLDER : SHORT_PLACEHOLDER;
   const trimmed = baseLine.trimEnd();
   if (trimmed.includes(FAKE_CURSOR_BLANK)) {
     const first = paint.fg("dim", placeholder[0]!);
     const withFirst = trimmed.replace(FAKE_CURSOR_BLANK, `\x1b_pi:fc\x07${first}\x1b_pi:/fc\x07`);
-    return fitTextNoColor(`${withFirst}${paint.fg("dim", placeholder.slice(1))}`, width, paint.noColor, { ellipsis: "…" });
+    return fitTextNoColor(`${withFirst}${paint.fg("dim", placeholder.slice(1))}`, width, noColor, ELLIPSIS_OPT);
   }
 
   const minCols = reserved + (paddingX > 0 ? 1 : 0);
-  const gap = " ".repeat(Math.max(0, minCols - measureWidth(trimmed)));
-  return fitTextNoColor(`${trimmed}${gap}${paint.fg("dim", placeholder)}`, width, paint.noColor, { ellipsis: "…" });
+  const gap = spaces(minCols - measureVisibleWidth(trimmed));
+  return fitTextNoColor(`${trimmed}${gap}${paint.fg("dim", placeholder)}`, width, noColor, ELLIPSIS_OPT);
 }
 
 interface CachedTopDivider {
@@ -186,7 +187,7 @@ export class AntigravityEditor extends ProfileEditor {
     noContextBash: boolean,
     thinkingLevel: string,
     theme: Theme,
-    paint: AgPainter,
+    getPaint: () => AgPainter,
     noColor: boolean,
     colorMode: ColorMode,
     themeToken: object | null | undefined,
@@ -201,13 +202,13 @@ export class AntigravityEditor extends ProfileEditor {
       && prev.noContextBash === noContextBash
       && prev.thinkingLevel === thinkingLevel
       && prev.noColor === noColor
-      && prev.colorMode === colorMode
       && prev.themeToken === themeToken
-      && prev.liveThemeKey === liveThemeKey
+      && (themeToken !== undefined || (prev.colorMode === colorMode && prev.liveThemeKey === liveThemeKey))
     ) {
       return prev.value;
     }
 
+    const paint = getPaint();
     const topRuleStyle: RuleStyle = bashMode
       ? "bash"
       : thinkingLevel === "max" && !noColor
@@ -247,7 +248,7 @@ export class AntigravityEditor extends ProfileEditor {
     usageWindow: number,
     usagePercent: number | null,
     theme: Theme,
-    paint: AgPainter,
+    getPaint: () => AgPainter,
     noColor: boolean,
     colorMode: ColorMode,
     themeToken: object | null | undefined,
@@ -264,13 +265,13 @@ export class AntigravityEditor extends ProfileEditor {
       && prev.usageWindow === usageWindow
       && Object.is(prev.usagePercent, usagePercent)
       && prev.noColor === noColor
-      && prev.colorMode === colorMode
       && prev.themeToken === themeToken
-      && prev.liveThemeKey === liveThemeKey
+      && (themeToken !== undefined || (prev.colorMode === colorMode && prev.liveThemeKey === liveThemeKey))
     ) {
       return prev.value;
     }
 
+    const paint = getPaint();
     const bottomRuleStyle: RuleStyle = bashMode ? "bash" : "normal";
     const bottomLeft = hiddenBelow > 0
       ? [paint.fg("muted", `↓ ${hiddenBelow} more`), paint.fg("muted", `↓ ${hiddenBelow}`)]
@@ -311,8 +312,7 @@ export class AntigravityEditor extends ProfileEditor {
 
     const theme = this.getTheme();
     const noColor = isNoColor();
-    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
-    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const themeToken = noColor ? null : getThemeMemoToken(theme);
 
     const empty = this.isEmptyDraft();
     const bashMode = this.isBashDraft();
@@ -349,13 +349,19 @@ export class AntigravityEditor extends ProfileEditor {
       && Object.is(cached.usagePercent, usagePercent)
       && cached.showsHardwareCursor === showsHardwareCursor
       && cached.noColor === noColor
-      && cached.colorMode === colorMode
       && cached.themeToken === themeToken
     ) {
       return cached.out;
     }
 
-    const paint = agPaint(theme);
+    const colorMode: ColorMode = noColor
+      ? "truecolor"
+      : (themeToken !== undefined && cached !== undefined && cached.themeToken === themeToken
+        ? cached.colorMode
+        : colorModeOf(theme));
+    let paintCache: AgPainter | undefined;
+    const getPaint = (): AgPainter => (paintCache ??= agPaint(theme));
+
     const topDivider = this.getTopDivider(
       safeWidth,
       hiddenAbove,
@@ -363,7 +369,7 @@ export class AntigravityEditor extends ProfileEditor {
       noContextBash,
       thinkingLevel,
       theme,
-      paint,
+      getPaint,
       noColor,
       colorMode,
       themeToken,
@@ -378,18 +384,20 @@ export class AntigravityEditor extends ProfileEditor {
       usageWindow,
       usagePercent,
       theme,
-      paint,
+      getPaint,
       noColor,
       colorMode,
       themeToken,
     );
 
-    const textFg = noColor ? "" : theme.getFgAnsi("text");
     const tintCursor = bashMode && !showsHardwareCursor && !noColor;
-    const continuationPrefix = reserved === 2 ? "  " : reserved === 3 ? "   " : reserved > 0 ? " ".repeat(reserved) : "";
-    const liveRowKey = themeToken === undefined ? liveDraftRowThemeKey(theme, colorMode, textFg) : "";
+    const continuationPrefix = reserved === 2 ? "  " : reserved === 3 ? "   " : reserved > 0 ? spaces(reserved) : "";
 
     let rowCache = this.cachedRows;
+    const reuseStaticRowTheme = themeToken !== undefined && rowCache !== undefined && rowCache.themeToken === themeToken && rowCache.noColor === noColor;
+    const textFg = noColor ? "" : (reuseStaticRowTheme ? rowCache!.textFg : theme.getFgAnsi("text"));
+    const liveRowKey = themeToken === undefined ? liveDraftRowThemeKey(theme, colorMode, textFg) : "";
+
     if (
       rowCache === undefined
       || rowCache.width !== safeWidth
@@ -400,10 +408,10 @@ export class AntigravityEditor extends ProfileEditor {
       || rowCache.tintCursor !== tintCursor
       || rowCache.textFg !== textFg
       || rowCache.noColor !== noColor
-      || rowCache.colorMode !== colorMode
       || rowCache.themeToken !== themeToken
-      || rowCache.liveThemeKey !== liveRowKey
+      || (themeToken === undefined && (rowCache.colorMode !== colorMode || rowCache.liveThemeKey !== liveRowKey))
     ) {
+      const paint = getPaint();
       const glyph = paint.bold(paint.fg(bashMode ? "bashMode" : "accent", "▴"));
       const promptPrefix = paddingX === 0 ? ` ${glyph} ` : ` ${glyph}`;
       rowCache = {
@@ -426,11 +434,12 @@ export class AntigravityEditor extends ProfileEditor {
       this.cachedRows = rowCache;
     }
 
-    const totalOut = bottomBorderIndex + 1 + Math.max(0, lines.length - (bottomBorderIndex + 1));
+    const extraAfterBottom = lines.length - (bottomBorderIndex + 1);
+    const totalOut = bottomBorderIndex + 1 + (extraAfterBottom > 0 ? extraAfterBottom : 0);
     const out = new Array<string>(totalOut);
     out[0] = topDivider;
     const showPlaceholder = empty && !bashMode;
-    const paintBashCell = tintCursor ? (cell: string) => paint.fg("bashMode", cell) : undefined;
+    const paintBashCell = tintCursor ? (cell: string) => getPaint().fg("bashMode", cell) : undefined;
 
     for (let i = 1; i < bottomBorderIndex; i++) {
       const rawRow = lines[i] ?? "";
@@ -438,12 +447,16 @@ export class AntigravityEditor extends ProfileEditor {
         if (rowCache.promptRowRaw === rawRow) {
           out[i] = rowCache.promptRowPainted;
         } else {
-          let row = injectPromptAndPlaceholder(rawRow, safeWidth, reserved, {
-            paint,
-            promptPrefix: rowCache.promptPrefix,
+          let row = injectPromptAndPlaceholder(
+            rawRow,
+            safeWidth,
+            reserved,
+            rowCache.promptPrefix,
             showPlaceholder,
             paddingX,
-          });
+            noColor,
+            getPaint,
+          );
           if (paintBashCell) row = tintFakeCursor(row, paintBashCell);
           if (textFg) row = paintForeground(row, textFg);
           rowCache.promptRowRaw = rawRow;
@@ -453,7 +466,7 @@ export class AntigravityEditor extends ProfileEditor {
       } else {
         let painted = rowCache.contRows.get(rawRow);
         if (painted === undefined) {
-          let row = fitTextNoColor(`${continuationPrefix}${rawRow}`, safeWidth, noColor, { ellipsis: "…" });
+          let row = fitTextNoColor(`${continuationPrefix}${rawRow}`, safeWidth, noColor, ELLIPSIS_OPT);
           if (paintBashCell) row = tintFakeCursor(row, paintBashCell);
           if (textFg) row = paintForeground(row, textFg);
           if (rowCache.contRows.size >= CONT_ROW_CACHE_LIMIT) rowCache.contRows.clear();
@@ -467,8 +480,10 @@ export class AntigravityEditor extends ProfileEditor {
     out[bottomBorderIndex] = bottomDivider;
 
     // Autocomplete menu rows remain unshifted so ProfileEditor.handleMouse aligns cleanly.
-    for (let i = bottomBorderIndex + 1; i < lines.length; i++) {
-      out[i] = fitTextNoColor(lines[i] ?? "", safeWidth, noColor, { pad: true });
+    if (extraAfterBottom > 0) {
+      for (let i = bottomBorderIndex + 1; i < lines.length; i++) {
+        out[i] = fitTextNoColor(lines[i] ?? "", safeWidth, noColor, PAD_OPT);
+      }
     }
 
     if (!showingAutocomplete && themeToken !== undefined) {

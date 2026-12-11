@@ -1,6 +1,7 @@
 import { getLanguageFromPath, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   fastVisibleWidth,
+  measureVisibleWidth,
   normalizeWidth,
   paintFittedBackground,
   paintForeground,
@@ -11,16 +12,83 @@ import {
   getDisplayLineNumberWidth,
   highlightDiffLine,
   type DiffView,
+  type DisplayDiffLine,
   type EditState,
   type SourceLineCount,
   type ToolLayout,
   type WriteState,
 } from "../../../shared/ui/native-tools.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import type { ToolFailureStatus } from "../../../shared/ui/tool-status.js";
 import { renderAntigravityBashGroup } from "./bash-layout.js";
-import { agPaint, fitText, fitTextNoColor, getStaticThemeToken, measureWidth } from "./palette.js";
+import {
+  ELLIPSIS_OPT,
+  PAD_ELLIPSIS_OPT,
+  agPaint,
+  fitText,
+  fitTextNoColor,
+  getPlainFgWrap,
+  spaces,
+} from "./palette.js";
 import { renderAntigravityReadGroup } from "./read-layout.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
+
+const DIFF_THEME_SLOT_LIMIT = 2;
+
+interface DiffPreparedEntry {
+  readonly line: DisplayDiffLine;
+  readonly rawCode: string;
+  readonly rowPrefix: string;
+  readonly styledCode: string;
+  readonly codeW: number;
+  // Lazy flags: -1 = unknown, 0 = false, 1 = true.
+  hasReset: number;
+  hasEsc: number;
+}
+
+interface DiffThemePrepSlot {
+  readonly noColor: boolean;
+  readonly themeToken: object | null;
+  readonly codeFg: string;
+  readonly prefixHasReset: boolean;
+  readonly entries: (DiffPreparedEntry | undefined)[];
+}
+
+interface DiffAllLinesPrep {
+  readonly numWidth: number;
+  readonly blankNum: string;
+  readonly slots: DiffThemePrepSlot[];
+}
+
+const diffPrepByAllLines = new WeakMap<readonly DisplayDiffLine[], DiffAllLinesPrep>();
+
+function hasAnsiReset(text: string): boolean {
+  let pos = text.indexOf("\x1b[");
+  const len = text.length;
+  while (pos !== -1) {
+    if (pos + 2 < len) {
+      const c2 = text.charCodeAt(pos + 2);
+      if (c2 === 0x6d) return true; // \x1b[m
+      if (c2 === 0x30 && pos + 3 < len && text.charCodeAt(pos + 3) === 0x6d) return true; // \x1b[0m
+    }
+    pos = text.indexOf("\x1b[", pos + 2);
+  }
+  return false;
+}
+
+function getDiffAllLinesPrep(allLines: readonly DisplayDiffLine[]): DiffAllLinesPrep {
+  let prep = diffPrepByAllLines.get(allLines);
+  if (!prep) {
+    const numWidth = getDisplayLineNumberWidth(allLines);
+    prep = {
+      numWidth,
+      blankNum: spaces(numWidth),
+      slots: [],
+    };
+    diffPrepByAllLines.set(allLines, prep);
+  }
+  return prep;
+}
 
 /** Branded diff truncation footer accepting only `SourceLineCount` (1 source line = 1 collapsed row). */
 export function renderAntigravityDiffTruncation(
@@ -38,10 +106,13 @@ function renderAntigravityDiff(view: DiffView): string[] {
 
   const paint = agPaint(view.theme);
   const noColor = paint.noColor;
+  const themeToken = noColor ? null : getThemeMemoToken(view.theme);
   const rail = agRail(paint, safeWidth);
   const railW = agRailWidth(safeWidth);
   const rightRoom = Math.max(1, safeWidth - railW);
-  const numWidth = getDisplayLineNumberWidth(view.allLines);
+  const prep = getDiffAllLinesPrep(view.allLines);
+  const numWidth = prep.numWidth;
+  const blankNum = prep.blankNum;
   const language = getLanguageFromPath(view.path);
   const codeFg = noColor ? "" : view.theme.getFgAnsi("toolDiffContext");
   const addBg = noColor ? "" : view.theme.getBgAnsi("toolSuccessBg");
@@ -50,79 +121,144 @@ function renderAntigravityDiff(view: DiffView): string[] {
   // Hoist per-line invariant paints and prefixes out of the diff loop.
   const addSign = paint.fg("toolDiffAdded", "+");
   const removeSign = paint.fg("toolDiffRemoved", "-");
-  const blankNum = " ".repeat(numWidth);
   let hunkRow: string | undefined;
 
   let dimOpen = "";
   let dimClose = "";
   let fastDim = false;
-  if (!noColor && getStaticThemeToken(view.theme) !== undefined) {
-    const sample = view.theme.fg("dim", "x");
-    const xIdx = sample.indexOf("x");
-    if (xIdx >= 0) {
-      dimOpen = sample.slice(0, xIdx);
-      dimClose = sample.slice(xIdx + 1);
+  if (!noColor && themeToken) {
+    const wrap = getPlainFgWrap(view.theme, "dim", themeToken);
+    if (wrap) {
+      dimOpen = wrap.open;
+      dimClose = wrap.close;
       fastDim = true;
+    }
+  }
+
+  let themeSlot: DiffThemePrepSlot | undefined;
+  if (themeToken !== undefined) {
+    for (let s = 0; s < prep.slots.length; s++) {
+      const candidate = prep.slots[s]!;
+      if (
+        candidate.noColor === noColor
+        && candidate.themeToken === themeToken
+        && candidate.codeFg === codeFg
+      ) {
+        themeSlot = candidate;
+        break;
+      }
+    }
+    if (!themeSlot) {
+      const prefixHasReset = !noColor && (
+        hasAnsiReset(dimOpen)
+        || hasAnsiReset(dimClose)
+        || hasAnsiReset(addSign)
+        || hasAnsiReset(removeSign)
+      );
+      themeSlot = {
+        noColor,
+        themeToken,
+        codeFg,
+        prefixHasReset,
+        entries: new Array<DiffPreparedEntry | undefined>(view.allLines.length),
+      };
+      if (prep.slots.length >= DIFF_THEME_SLOT_LIMIT) {
+        prep.slots.shift();
+      }
+      prep.slots.push(themeSlot);
     }
   }
 
   const prefixCols = numWidth + 4; // num + " " + sign + "  "
   const codeRoom = Math.max(1, rightRoom - prefixCols);
   const exactRoomFits = rightRoom > prefixCols && codeRoom >= 2;
-  const contPrefix = view.expanded ? " ".repeat(prefixCols) : "";
+  const contPrefix = view.expanded ? spaces(prefixCols) : "";
+  const prefixHasReset = themeSlot
+    ? themeSlot.prefixHasReset
+    : (!noColor && (hasAnsiReset(addSign) || hasAnsiReset(removeSign)));
 
-  const out: string[] = [];
   const visible = view.visible;
+  const out: string[] = [];
+
   for (let i = 0; i < visible.length; i++) {
     const line = visible[i]!;
     if (line.kind === "hunk") {
       if (hunkRow === undefined) {
-        hunkRow = fitTextNoColor(`${rail}${" ".repeat(numWidth + 2)}${paint.fg("dim", "⋯")}`, safeWidth, noColor, { ellipsis: "…" });
+        hunkRow = fitTextNoColor(`${rail}${spaces(numWidth + 2)}${paint.fg("dim", "⋯")}`, safeWidth, noColor, ELLIPSIS_OPT);
       }
       out.push(hunkRow);
       continue;
     }
 
-    const lineNumStr = line.lineNumber === undefined
-      ? blankNum
-      : String(line.lineNumber).padStart(numWidth);
-    const numStyled = noColor
-      ? lineNumStr
-      : fastDim
-        ? `${dimOpen}${lineNumStr}${dimClose}`
-        : paint.fg("dim", lineNumStr);
-    const signStyled = line.kind === "added"
-      ? addSign
-      : line.kind === "removed"
-        ? removeSign
-        : " ";
     const bg = line.kind === "added" ? addBg : line.kind === "removed" ? removeBg : "";
-
     const rawCode = noColor
       ? line.text
       : (view.highlighted[i] ?? line.highlightedText ?? (language ? highlightDiffLine(line.text, language) : line.text));
-    const styledCode = codeFg ? paintForeground(rawCode, codeFg) : rawCode;
+
+    let entry = themeSlot !== undefined ? themeSlot.entries[i] : undefined;
+    if (entry === undefined || entry.line !== line || entry.rawCode !== rawCode) {
+      const lineNumStr = line.lineNumber === undefined
+        ? blankNum
+        : String(line.lineNumber).padStart(numWidth);
+      const numStyled = noColor
+        ? lineNumStr
+        : fastDim
+          ? `${dimOpen}${lineNumStr}${dimClose}`
+          : paint.fg("dim", lineNumStr);
+      const signStyled = line.kind === "added"
+        ? addSign
+        : line.kind === "removed"
+          ? removeSign
+          : " ";
+      const rowPrefix = `${numStyled} ${signStyled}  `;
+      const styledCode = codeFg ? paintForeground(rawCode, codeFg) : rawCode;
+      const codeW = fastVisibleWidth(styledCode);
+      entry = {
+        line,
+        rawCode,
+        rowPrefix,
+        styledCode,
+        codeW,
+        hasReset: -1,
+        hasEsc: -1,
+      };
+      if (themeSlot !== undefined) {
+        themeSlot.entries[i] = entry;
+      }
+    }
+
+    const rowPrefix = entry.rowPrefix;
+    const styledCode = entry.styledCode;
+    const codeW = entry.codeW;
+
+    // Unified single-line fast path for BOTH collapsed and expanded diffs when the line fits
+    // in `codeRoom`: skips `wrapSingleLineFast`, redundant `fitToWidth`, and reset scanning.
+    if (exactRoomFits && codeW >= 0 && codeW <= codeRoom) {
+      if (!bg) {
+        if (!noColor) {
+          out.push(`${rail}${rowPrefix}${styledCode}`);
+          continue;
+        }
+        if (entry.hasEsc === -1) entry.hasEsc = styledCode.includes("\x1b") ? 1 : 0;
+        if (entry.hasEsc === 0) {
+          out.push(`${rail}${rowPrefix}${styledCode}`);
+          continue;
+        }
+      } else {
+        const padSpaces = codeW < codeRoom ? spaces(codeRoom - codeW) : "";
+        if (entry.hasReset === -1) entry.hasReset = hasAnsiReset(styledCode) ? 1 : 0;
+        if (!prefixHasReset && entry.hasReset === 0) {
+          out.push(`${rail}${bg}${rowPrefix}${styledCode}${padSpaces}\x1b[49m`);
+        } else {
+          out.push(`${rail}${paintFittedBackground(`${rowPrefix}${styledCode}${padSpaces}`, bg)}`);
+        }
+        continue;
+      }
+    }
 
     if (!view.expanded) {
-      if (exactRoomFits) {
-        const codeW = fastVisibleWidth(styledCode);
-        if (codeW >= 0 && codeW <= codeRoom) {
-          if (!bg) {
-            if (!noColor || !styledCode.includes("\x1b")) {
-              out.push(`${rail}${numStyled} ${signStyled}  ${styledCode}`);
-              continue;
-            }
-          } else {
-            const padSpaces = codeW < codeRoom ? " ".repeat(codeRoom - codeW) : "";
-            out.push(`${rail}${paintFittedBackground(`${numStyled} ${signStyled}  ${styledCode}${padSpaces}`, bg)}`);
-            continue;
-          }
-        }
-      }
-      const rowRight = fitTextNoColor(`${numStyled} ${signStyled}  ${styledCode}`, rightRoom, noColor, {
-        ellipsis: "…",
-        pad: Boolean(bg),
-      });
+      const fitOpt = bg ? PAD_ELLIPSIS_OPT : ELLIPSIS_OPT;
+      const rowRight = fitTextNoColor(`${rowPrefix}${styledCode}`, rightRoom, noColor, fitOpt);
       const paintedRight = bg ? paintFittedBackground(rowRight, bg) : rowRight;
       out.push(`${rail}${paintedRight}`);
     } else {
@@ -131,20 +267,26 @@ function renderAntigravityDiff(view: DiffView): string[] {
       if (partCount === 0) {
         if (exactRoomFits) {
           if (!bg) {
-            out.push(`${rail}${numStyled} ${signStyled}  `);
+            out.push(`${rail}${rowPrefix}`);
+          } else if (!prefixHasReset) {
+            out.push(`${rail}${bg}${rowPrefix}${spaces(codeRoom)}\x1b[49m`);
           } else {
-            out.push(`${rail}${paintFittedBackground(`${numStyled} ${signStyled}  ${" ".repeat(codeRoom)}`, bg)}`);
+            out.push(`${rail}${paintFittedBackground(`${rowPrefix}${spaces(codeRoom)}`, bg)}`);
           }
         } else {
-          const rowRight = fitTextNoColor(`${numStyled} ${signStyled}  `, rightRoom, noColor, {
-            ellipsis: "…",
-            pad: Boolean(bg),
-          });
+          const fitOpt = bg ? PAD_ELLIPSIS_OPT : ELLIPSIS_OPT;
+          const rowRight = fitTextNoColor(rowPrefix, rightRoom, noColor, fitOpt);
           out.push(`${rail}${bg ? paintFittedBackground(rowRight, bg) : rowRight}`);
         }
       } else {
+        const fitOpt = bg ? PAD_ELLIPSIS_OPT : ELLIPSIS_OPT;
+        let knownNoReset = false;
+        if (bg) {
+          if (entry.hasReset === -1) entry.hasReset = hasAnsiReset(styledCode) ? 1 : 0;
+          knownNoReset = entry.hasReset === 0;
+        }
         for (let partIdx = 0; partIdx < partCount; partIdx++) {
-          const prefix = partIdx === 0 ? `${numStyled} ${signStyled}  ` : contPrefix;
+          const prefix = partIdx === 0 ? rowPrefix : contPrefix;
           const chunk = wrapped[partIdx]!;
           if (exactRoomFits) {
             if (!bg) {
@@ -153,18 +295,19 @@ function renderAntigravityDiff(view: DiffView): string[] {
                 continue;
               }
             } else {
-              const chunkW = measureWidth(chunk);
+              const chunkW = measureVisibleWidth(chunk);
               if (chunkW <= codeRoom) {
-                const padSpaces = chunkW < codeRoom ? " ".repeat(codeRoom - chunkW) : "";
-                out.push(`${rail}${paintFittedBackground(`${prefix}${chunk}${padSpaces}`, bg)}`);
+                const padSpaces = chunkW < codeRoom ? spaces(codeRoom - chunkW) : "";
+                if (knownNoReset && (!prefixHasReset || partIdx > 0)) {
+                  out.push(`${rail}${bg}${prefix}${chunk}${padSpaces}\x1b[49m`);
+                } else {
+                  out.push(`${rail}${paintFittedBackground(`${prefix}${chunk}${padSpaces}`, bg)}`);
+                }
                 continue;
               }
             }
           }
-          const rowRight = fitTextNoColor(`${prefix}${chunk}`, rightRoom, noColor, {
-            ellipsis: "…",
-            pad: Boolean(bg),
-          });
+          const rowRight = fitTextNoColor(`${prefix}${chunk}`, rightRoom, noColor, fitOpt);
           const paintedRight = bg ? paintFittedBackground(rowRight, bg) : rowRight;
           out.push(`${rail}${paintedRight}`);
         }
@@ -185,10 +328,14 @@ function renderAntigravityDiff(view: DiffView): string[] {
 function formatStatsBadge(theme: Theme, stats?: { added: number; removed: number }): string {
   if (!stats) return "";
   const paint = agPaint(theme);
-  const parts: string[] = [];
-  if (stats.added > 0) parts.push(paint.fg("toolDiffAdded", `+${stats.added}`));
-  if (stats.removed > 0) parts.push(paint.fg("toolDiffRemoved", `-${stats.removed}`));
-  return parts.join(" ");
+  const hasAdded = stats.added > 0;
+  const hasRemoved = stats.removed > 0;
+  if (hasAdded && hasRemoved) {
+    return `${paint.fg("toolDiffAdded", `+${stats.added}`)} ${paint.fg("toolDiffRemoved", `-${stats.removed}`)}`;
+  }
+  if (hasAdded) return paint.fg("toolDiffAdded", `+${stats.added}`);
+  if (hasRemoved) return paint.fg("toolDiffRemoved", `-${stats.removed}`);
+  return "";
 }
 
 function mapSuccessVerb(action: string): string {
@@ -209,7 +356,7 @@ export const antigravityTools: ToolLayout = {
   bash: renderAntigravityBashGroup,
 
   editHeading(state: EditState, path: string, theme: Theme, width: number, started: boolean): string {
-    if (state.settledTitle) return fitText(state.settledTitle, normalizeWidth(width), { ellipsis: "…" });
+    if (state.settledTitle) return fitText(state.settledTitle, normalizeWidth(width), ELLIPSIS_OPT);
     const paint = agPaint(theme);
     return agHeading({
       paint,
@@ -223,7 +370,7 @@ export const antigravityTools: ToolLayout = {
 
   writeHeading(state: WriteState, path: string, theme: Theme, width: number, started: boolean): string {
     const safeWidth = normalizeWidth(width);
-    if (state.settledTitle) return fitText(state.settledTitle, safeWidth, { ellipsis: "…" });
+    if (state.settledTitle) return fitText(state.settledTitle, safeWidth, ELLIPSIS_OPT);
     const paint = agPaint(theme);
     if (state.status === "error") {
       return this.failureTitle!("Write", path, theme, state.failureStatus ?? "failed");
@@ -273,20 +420,20 @@ export const antigravityTools: ToolLayout = {
     const paint = agPaint(theme);
     const rail = agRail(paint, safeWidth);
     const clean = text.trim() || "(error details unavailable)";
-    return fitTextNoColor(`${rail}${paint.fg(color, clean)}`, safeWidth, paint.noColor, { ellipsis: "…" });
+    return fitTextNoColor(`${rail}${paint.fg(color, clean)}`, safeWidth, paint.noColor, ELLIPSIS_OPT);
   },
 
   applied(theme: Theme, width: number): string {
     const safeWidth = normalizeWidth(width);
     const paint = agPaint(theme);
-    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("dim", "Applied")}`, safeWidth, paint.noColor, { ellipsis: "…" });
+    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("dim", "Applied")}`, safeWidth, paint.noColor, ELLIPSIS_OPT);
   },
 
   writeSummary(_path: string, lineCount: number, theme: Theme, width: number): string {
     const safeWidth = normalizeWidth(width);
     const paint = agPaint(theme);
     const label = `${lineCount} ${lineCount === 1 ? "line" : "lines"} written`;
-    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", label)}`, safeWidth, paint.noColor, { ellipsis: "…" });
+    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", label)}`, safeWidth, paint.noColor, ELLIPSIS_OPT);
   },
 
   collapsedLines(tool, pureAddition): number {

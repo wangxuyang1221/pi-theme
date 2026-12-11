@@ -1,17 +1,17 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
-import { formatHomePath, middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
+import { formatHomePath, measureVisibleWidth, middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import { EMBLEM_WIDTH, renderEmblemLines } from "./emblem.js";
 import { joinFittingHints } from "./hints.js";
 import {
+  ELLIPSIS_OPT,
   agPaint,
   colorModeOf,
   fitTextNoColor,
-  getStaticThemeToken,
   isNoColor,
-  measureWidth,
   thinkingTokenOf,
   type ColorMode,
 } from "./palette.js";
@@ -79,12 +79,16 @@ export class AntigravityHeader implements Component {
     const expandKey = safeWidth >= 80 ? bindingText(keybindings, "app.tools.expand") : "";
 
     const noColor = isNoColor();
-    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
+    const themeToken = noColor ? null : getThemeMemoToken(theme);
     const appearance = noColor ? "" : (theme.appearance ?? "dark");
-    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const prev = this.cached;
+    const colorMode: ColorMode = noColor
+      ? "truecolor"
+      : (themeToken !== undefined && prev !== undefined && prev.themeToken === themeToken
+        ? prev.colorMode
+        : colorModeOf(theme));
     const liveThemeKey = themeToken === undefined ? headerLiveThemeKey(theme, colorMode) : "";
 
-    const prev = this.cached;
     if (
       prev !== undefined
       && prev.width === safeWidth
@@ -94,10 +98,9 @@ export class AntigravityHeader implements Component {
       && prev.thinkingKey === thinkingKey
       && prev.expandKey === expandKey
       && prev.noColor === noColor
-      && prev.colorMode === colorMode
       && prev.appearance === appearance
       && prev.themeToken === themeToken
-      && prev.liveThemeKey === liveThemeKey
+      && (themeToken !== undefined || (prev.colorMode === colorMode && prev.liveThemeKey === liveThemeKey))
     ) {
       return prev.lines.slice();
     }
@@ -113,18 +116,18 @@ export class AntigravityHeader implements Component {
           `${paint.bold(paint.fg("accent", "▴"))} ${paint.bold(paint.fg("borderAccent", "Pi"))} ${paint.fg("dim", `v${version}`)}`,
           safeWidth,
           noColor,
-          { ellipsis: "…" },
+          ELLIPSIS_OPT,
         ),
       ];
     } else if (safeWidth < 60) {
       const title = `${paint.bold(paint.fg("accent", "▴"))} ${paint.bold(paint.fg("borderAccent", "Pi"))} ${paint.fg("dim", `v${version} · antigravity-ui`)}`;
       const branchPart = branch ? ` ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
       const prefix = `${paint.fg("text", modelId)}${paint.fg("dim", " · ")}`;
-      const pathRoom = Math.max(8, safeWidth - measureWidth(prefix) - (branchPart ? measureWidth(branchPart) : 0));
+      const pathRoom = Math.max(8, safeWidth - measureVisibleWidth(prefix) - (branchPart ? measureVisibleWidth(branchPart) : 0));
       const meta = `${prefix}${paint.fg("muted", middleEllipsis(homePath, pathRoom))}${branchPart}`;
       lines = [
-        fitTextNoColor(title, safeWidth, noColor, { ellipsis: "…" }),
-        fitTextNoColor(meta, safeWidth, noColor, { ellipsis: "…" }),
+        fitTextNoColor(title, safeWidth, noColor, ELLIPSIS_OPT),
+        fitTextNoColor(meta, safeWidth, noColor, ELLIPSIS_OPT),
       ];
     } else {
       const wide = safeWidth >= 80;
@@ -136,7 +139,7 @@ export class AntigravityHeader implements Component {
       let rightRows: string[];
       if (wide) {
         const branchSuffix = branch ? `  ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
-        const cwdRoom = Math.max(10, rightWidth - 9 - (branchSuffix ? measureWidth(branchSuffix) : 0));
+        const cwdRoom = Math.max(10, rightWidth - 9 - (branchSuffix ? measureVisibleWidth(branchSuffix) : 0));
         const hints = joinFittingHints(
           paint,
           [
@@ -157,7 +160,7 @@ export class AntigravityHeader implements Component {
         ];
       } else {
         const compactBranch = branch ? ` ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
-        const cwdRoom = Math.max(10, rightWidth - (compactBranch ? measureWidth(compactBranch) : 0));
+        const cwdRoom = Math.max(10, rightWidth - (compactBranch ? measureVisibleWidth(compactBranch) : 0));
         const hints = joinFittingHints(
           paint,
           [
@@ -178,7 +181,7 @@ export class AntigravityHeader implements Component {
 
       lines = new Array<string>(emblem.length);
       for (let i = 0; i < emblem.length; i++) {
-        lines[i] = fitTextNoColor(`${emblem[i]!}${gap}${rightRows[i] ?? ""}`, safeWidth, noColor, { ellipsis: "…" });
+        lines[i] = fitTextNoColor(`${emblem[i]!}${gap}${rightRows[i] ?? ""}`, safeWidth, noColor, ELLIPSIS_OPT);
       }
     }
 

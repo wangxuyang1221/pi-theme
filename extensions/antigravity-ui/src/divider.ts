@@ -1,4 +1,5 @@
 import type { ContextUsage } from "@earendil-works/pi-coding-agent";
+import { measureVisibleWidth } from "../../../shared/ui/layout.js";
 import {
   AG_PRISM,
   type AgPainter,
@@ -7,7 +8,6 @@ import {
   THINKING_LEVEL_ORDER,
   fitTextNoColor,
   formatTokens,
-  measureWidth,
   rgbFg,
   thinkingTokenOf,
 } from "./palette.js";
@@ -102,12 +102,12 @@ export function composeDivider(input: DividerInput): string {
   const leftWidths = new Array<number>(leftLen);
   for (let i = 0; i < leftLen; i++) {
     const l = left[i]!;
-    leftWidths[i] = l ? measureWidth(l) : 0;
+    leftWidths[i] = l ? measureVisibleWidth(l) : 0;
   }
   const rightWidths = new Array<number>(rightLen);
   for (let i = 0; i < rightLen; i++) {
     const r = right[i]!;
-    rightWidths[i] = r ? measureWidth(r) : 0;
+    rightWidths[i] = r ? measureVisibleWidth(r) : 0;
   }
 
   const pairOverhead = edge * 2 + 4;

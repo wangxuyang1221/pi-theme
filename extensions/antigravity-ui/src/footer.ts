@@ -2,7 +2,7 @@ import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
 import { sanitizeStatus } from "../../../shared/ui/footer-status.js";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
-import { formatHomePath, middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
+import { formatHomePath, measureVisibleWidth, middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
 import {
   getSpeedBadgeVariants,
   paintThemedSpeedBadge,
@@ -11,15 +11,16 @@ import {
   type ActiveServiceTier,
   type SpeedIconStyle,
 } from "../../../shared/ui/service-tier.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { joinFittingHints, type HintPair } from "./hints.js";
 import {
+  ELLIPSIS_OPT,
   agPaint,
   colorModeOf,
   fitTextNoColor,
-  getStaticThemeToken,
   isNoColor,
-  measureWidth,
+  spaces,
   type AgPainter,
   type ColorMode,
 } from "./palette.js";
@@ -66,13 +67,13 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
   const inner = Math.max(1, safeWidth - padLeft.length - padRight);
 
   const modelText = paint.fg("text", input.modelId);
-  const modelW = modelText ? measureWidth(modelText) : 0;
+  const modelW = modelText ? measureVisibleWidth(modelText) : 0;
   const homePath = formatHomePath(input.cwd, input.home);
   const cwdText = paint.fg("muted", middleEllipsis(homePath, 32));
   const branchText = input.branch ? paint.fg("mdCode", `⎇ ${input.branch}`) : "";
   const cwdAndBranch = branchText ? `${cwdText} ${branchText}` : cwdText;
-  const cwdAndBranchW = cwdAndBranch ? measureWidth(cwdAndBranch) : 0;
-  const branchW = branchText ? measureWidth(branchText) : 0;
+  const cwdAndBranchW = cwdAndBranch ? measureVisibleWidth(cwdAndBranch) : 0;
+  const branchW = branchText ? measureVisibleWidth(branchText) : 0;
 
   const speed = input.speed;
   const badgeVariants = speed ? getSpeedBadgeVariants(speed.tier, speed.iconStyle) : undefined;
@@ -95,7 +96,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
   const getWideBadgeW = (): number => {
     if (wideBadgeW < 0) {
       const b = getWideBadge();
-      wideBadgeW = b ? measureWidth(b) : 0;
+      wideBadgeW = b ? measureVisibleWidth(b) : 0;
     }
     return wideBadgeW;
   };
@@ -110,7 +111,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
   const getCompactBadgeW = (): number => {
     if (compactBadgeW < 0) {
       const b = getCompactBadge();
-      compactBadgeW = b ? measureWidth(b) : 0;
+      compactBadgeW = b ? measureVisibleWidth(b) : 0;
     }
     return compactBadgeW;
   };
@@ -125,7 +126,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
   const getNarrowBadgeW = (): number => {
     if (narrowBadgeW < 0) {
       const b = getNarrowBadge();
-      narrowBadgeW = b ? measureWidth(b) : 0;
+      narrowBadgeW = b ? measureVisibleWidth(b) : 0;
     }
     return narrowBadgeW;
   };
@@ -140,7 +141,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
         { key: input.expandKey, label: "Expand" },
       ];
   const fullHints = joinFittingHints(paint, hintItems, inner);
-  const fullHintsW = fullHints ? measureWidth(fullHints) : 0;
+  const fullHintsW = fullHints ? measureVisibleWidth(fullHints) : 0;
 
   let firstHintOnly: string | undefined;
   let firstHintOnlyW = -1;
@@ -153,7 +154,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
   const getFirstHintW = (): number => {
     if (firstHintOnlyW < 0) {
       const h = getFirstHint();
-      firstHintOnlyW = h ? measureWidth(h) : 0;
+      firstHintOnlyW = h ? measureVisibleWidth(h) : 0;
     }
     return firstHintOnlyW;
   };
@@ -189,7 +190,7 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
 
     return rw === 0
       ? `${padLeft}${left}`
-      : `${padLeft}${left}${" ".repeat(gap)}${right}`;
+      : `${padLeft}${left}${spaces(gap)}${right}`;
   };
 
   let row: string | undefined;
@@ -247,10 +248,10 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
       const badgeW = getNarrowBadgeW();
       const modelRoom = inner - badgeW - 2;
       if (modelRoom >= 6) {
-        const clippedModel = fitTextNoColor(modelText, modelRoom, paint.noColor, { ellipsis: "…" });
+        const clippedModel = fitTextNoColor(modelText, modelRoom, paint.noColor, ELLIPSIS_OPT);
         mainLines = [`${padLeft}${clippedModel}  ${nb}`];
       } else {
-        mainLines = [`${padLeft}${fitTextNoColor(modelText, inner, paint.noColor, { ellipsis: "…" })}`];
+        mainLines = [`${padLeft}${fitTextNoColor(modelText, inner, paint.noColor, ELLIPSIS_OPT)}`];
         const overflow = selectFittingSpeedVariant(badgeVariants!, inner);
         if (overflow) {
           const paintedOverflow = overflow === "wide"
@@ -262,12 +263,12 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
         }
       }
     } else {
-      mainLines = [`${padLeft}${fitTextNoColor(modelText, inner, paint.noColor, { ellipsis: "…" })}`];
+      mainLines = [`${padLeft}${fitTextNoColor(modelText, inner, paint.noColor, ELLIPSIS_OPT)}`];
     }
   }
 
   if (input.status) {
-    mainLines.push(fitTextNoColor(`${padLeft}${paint.fg("muted", input.status)}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+    mainLines.push(fitTextNoColor(`${padLeft}${paint.fg("muted", input.status)}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
   }
 
   return mainLines;
@@ -324,9 +325,13 @@ export class AntigravityFooter implements Component {
     const clearKey = bashMode ? bindingText(keybindings, "app.clear") : "";
 
     const noColor = isNoColor();
-    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
+    const themeToken = noColor ? null : getThemeMemoToken(theme);
     const appearance = noColor ? "" : (theme.appearance ?? "dark");
-    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const colorMode: ColorMode = noColor
+      ? "truecolor"
+      : (themeToken !== undefined && this.cached !== undefined && this.cached.themeToken === themeToken
+        ? this.cached.colorMode
+        : colorModeOf(theme));
     const liveThemeKey = themeToken === undefined ? footerLiveThemeKey(theme, colorMode) : "";
 
     const prev = this.cached;
@@ -344,10 +349,9 @@ export class AntigravityFooter implements Component {
       && prev.submitKey === submitKey
       && prev.clearKey === clearKey
       && prev.noColor === noColor
-      && prev.colorMode === colorMode
       && prev.appearance === appearance
       && prev.themeToken === themeToken
-      && prev.liveThemeKey === liveThemeKey
+      && (themeToken !== undefined || (prev.colorMode === colorMode && prev.liveThemeKey === liveThemeKey))
     ) {
       return prev.lines.length === 1 ? [prev.lines[0]!] : prev.lines.slice();
     }

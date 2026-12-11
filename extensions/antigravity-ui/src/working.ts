@@ -1,19 +1,19 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import { normalizeWidth } from "../../../shared/ui/layout.js";
+import { measureVisibleWidth, normalizeWidth } from "../../../shared/ui/layout.js";
+import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
 import { WORKING_FRAME_MS, WorkingActivity } from "../../../shared/ui/working-activity.js";
 import { elapsedLabel } from "../../../shared/ui/working-session.js";
 import { renderKeyHint } from "./hints.js";
 import {
   AG_PRISM,
+  ELLIPSIS_OPT,
   agPaint,
   colorModeOf,
   fitTextNoColor,
   formatTokens,
-  getStaticThemeToken,
   isNoColor,
   isReducedMotion,
-  measureWidth,
   rgbFg,
   type AgPainter,
   type ColorMode,
@@ -132,44 +132,44 @@ export function renderAntigravityWorkingLine(options: {
 
   // Candidate 0 (richest): fits at standard terminal widths >= 80.
   const c0 = build(baseTrack, true, true, fullInterrupt);
-  if (measureWidth(c0) <= width) return c0;
+  if (measureVisibleWidth(c0) <= width) return c0;
 
   // Candidate 1: drop rate.
   if (ratePart) {
     const c1 = build(baseTrack, true, false, fullInterrupt);
-    if (measureWidth(c1) <= width) return c1;
+    if (measureVisibleWidth(c1) <= width) return c1;
   }
 
   // Candidate 2: drop token count.
   if (tokPart) {
     const c2 = build(baseTrack, false, false, fullInterrupt);
-    if (measureWidth(c2) <= width) return c2;
+    if (measureVisibleWidth(c2) <= width) return c2;
   }
 
   // Candidate 3: shrink track from 12 to 6.
   const shortTrack = baseTrack > 6 ? 6 : baseTrack;
   if (!reduced && shortTrack !== baseTrack) {
     const c3 = build(shortTrack, false, false, fullInterrupt);
-    if (measureWidth(c3) <= width) return c3;
+    if (measureVisibleWidth(c3) <= width) return c3;
   }
 
   // Candidate 4: shorten interrupt hint to key only.
   const shortInterrupt = interruptKey ? paint.bold(paint.fg("accent", interruptKey)) : "";
   if (shortInterrupt !== fullInterrupt) {
     const c4 = build(shortTrack, false, false, shortInterrupt);
-    if (measureWidth(c4) <= width) return c4;
+    if (measureVisibleWidth(c4) <= width) return c4;
   }
 
   // Candidate 5: drop running light track.
   if (!reduced && shortTrack > 0) {
     const c5 = build(0, false, false, shortInterrupt);
-    if (measureWidth(c5) <= width) return c5;
+    if (measureVisibleWidth(c5) <= width) return c5;
   }
 
   // Candidate 6: minimal ` Working <time>`.
   const minimal = ` ${workingWord} ${timePart}`;
-  if (measureWidth(minimal) <= width) return minimal;
-  return fitTextNoColor(minimal, width, paint.noColor, { ellipsis: "…" });
+  if (measureVisibleWidth(minimal) <= width) return minimal;
+  return fitTextNoColor(minimal, width, paint.noColor, ELLIPSIS_OPT);
 }
 
 interface CachedWorkingFrame {
@@ -226,11 +226,15 @@ export class Working implements Component {
     const interruptKey = this.getInterruptKey();
     const theme = this.getTheme();
     const noColor = isNoColor();
-    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
-    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const themeToken = noColor ? null : getThemeMemoToken(theme);
+    const prev = this.cached;
+    const colorMode: ColorMode = noColor
+      ? "truecolor"
+      : (themeToken !== undefined && prev !== undefined && prev.themeToken === themeToken
+        ? prev.colorMode
+        : colorModeOf(theme));
     const liveThemeKey = themeToken === undefined ? workingLiveThemeKey(theme, colorMode) : "";
 
-    const prev = this.cached;
     if (
       prev !== undefined
       && prev.width === safeWidth
@@ -241,9 +245,8 @@ export class Working implements Component {
       && prev.interruptKey === interruptKey
       && prev.noColor === noColor
       && prev.reduced === reduced
-      && prev.colorMode === colorMode
       && prev.themeToken === themeToken
-      && prev.liveThemeKey === liveThemeKey
+      && (themeToken !== undefined || (prev.colorMode === colorMode && prev.liveThemeKey === liveThemeKey))
     ) {
       return prev.lines;
     }
@@ -262,9 +265,8 @@ export class Working implements Component {
         || suffix.rate !== rate
         || suffix.interruptKey !== interruptKey
         || suffix.noColor !== noColor
-        || suffix.colorMode !== colorMode
         || suffix.themeToken !== themeToken
-        || suffix.liveThemeKey !== liveThemeKey
+        || (themeToken === undefined && (suffix.colorMode !== colorMode || suffix.liveThemeKey !== liveThemeKey))
       ) {
         const paint = agPaint(theme);
         const sep = paint.fg("dim", " · ");
@@ -278,7 +280,7 @@ export class Working implements Component {
         if (tokPart) body += `${sep}${tokPart}`;
         if (ratePart) body += `${sep}${ratePart}`;
         if (fullInterrupt) body += `${sep}${fullInterrupt}`;
-        const fitsCandidate0 = 1 + baseTrack + 2 + measureWidth(body) <= safeWidth;
+        const fitsCandidate0 = 1 + baseTrack + 2 + measureVisibleWidth(body) <= safeWidth;
         suffix = {
           width: safeWidth,
           sec,
@@ -296,7 +298,7 @@ export class Working implements Component {
         this.cachedSuffix = suffix;
       }
       if (suffix.fitsCandidate0) {
-        const light = renderRunningLightByStep(step, suffix.baseTrack, colorMode, noColor);
+        const light = renderRunningLightByStep(step, suffix.baseTrack, suffix.colorMode, noColor);
         lines = [` ${light}  ${suffix.body}`];
       }
     }

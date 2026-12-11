@@ -1,18 +1,19 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { cleanInlineText, cleanTerminalText, extractResultText } from "../../../shared/ui/explore-output.js";
-import { middleEllipsis, normalizeWidth, wrapTextWithAnsiFast } from "../../../shared/ui/layout.js";
+import { fastVisibleWidth, measureVisibleWidth, middleEllipsis, normalizeWidth, wrapTextWithAnsiFast } from "../../../shared/ui/layout.js";
 import type { ReadMember } from "../../../shared/ui/read-groups.js";
 import type { RenderCacheScope } from "../../../shared/ui/render-cache.js";
-import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
+import { getThemeMemoToken, getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { fileFailureStatus, type ToolStatus } from "../../../shared/ui/tool-status.js";
 import {
+  ELLIPSIS_OPT,
   agPaint,
   colorModeOf,
   fitTextNoColor,
-  getStaticThemeToken,
+  getPlainFgWrap,
   isNoColor,
-  measureWidth,
+  spaces,
   type ColorMode,
 } from "./palette.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
@@ -47,7 +48,7 @@ interface ReadGroupSteadyMemo {
   expandKeys: string;
   noColor: boolean;
   colorMode: ColorMode;
-  themeToken: object;
+  themeToken: object | null;
   lines: string[];
 }
 
@@ -240,8 +241,7 @@ export function renderAntigravityReadGroup(
   if (safeWidth === 0) return [];
 
   const noColor = isNoColor();
-  const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
-  const themeToken = getStaticThemeToken(theme);
+  const themeToken = noColor ? null : getThemeMemoToken(theme);
 
   if (themeToken !== undefined && member.cache.active) {
     const steady = readGroupSteadyMemos.get(member.group);
@@ -253,13 +253,14 @@ export function renderAntigravityReadGroup(
       && steady.expanded === expanded
       && steady.expandKeys === expandKeys
       && steady.noColor === noColor
-      && steady.colorMode === colorMode
       && steady.themeToken === themeToken
       && membersMatchSteady(steady, members)
     ) {
       return steady.lines;
     }
   }
+
+  const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
 
   const groupId = member.cache.identity(member.group);
   let memberSig = "";
@@ -306,10 +307,10 @@ export function renderAntigravityReadGroup(
 
       for (let i = 0; i < names.length; i++) {
         const piece = paint.fg("muted", names[i]!);
-        const pieceW = measureWidth(piece);
+        const pieceW = measureVisibleWidth(piece);
         if (currentW === 0) {
-          current = fitTextNoColor(piece, bodyRoom, paint.noColor, { ellipsis: "…" });
-          currentW = measureWidth(current);
+          current = fitTextNoColor(piece, bodyRoom, paint.noColor, ELLIPSIS_OPT);
+          currentW = measureVisibleWidth(current);
           consumed++;
         } else if (currentW + sepW + pieceW <= bodyRoom) {
           current += `${sep}${piece}`;
@@ -318,8 +319,8 @@ export function renderAntigravityReadGroup(
         } else {
           wrappedRows.push(`${rail}${current}`);
           if (wrappedRows.length >= COLLAPSED_BATCH_LINES) break;
-          current = fitTextNoColor(piece, bodyRoom, paint.noColor, { ellipsis: "…" });
-          currentW = measureWidth(current);
+          current = fitTextNoColor(piece, bodyRoom, paint.noColor, ELLIPSIS_OPT);
+          currentW = measureVisibleWidth(current);
           consumed++;
         }
       }
@@ -375,23 +376,23 @@ export function renderAntigravityReadGroup(
         : "";
 
       if (members.length > 1 || metaParts.length > 0) {
-        const pathRoom = Math.max(8, bodyRoom - (metaStyled ? measureWidth(metaStyled) : 0));
+        const pathRoom = Math.max(8, bodyRoom - (metaStyled ? measureVisibleWidth(metaStyled) : 0));
         const fittedPath = paint.fg("text", middleEllipsis(pathText, pathRoom));
-        out.push(fitTextNoColor(`${rail}${fittedPath}${metaStyled}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+        out.push(fitTextNoColor(`${rail}${fittedPath}${metaStyled}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
       }
 
       if (itemFailure) {
         const errLines = cleanTerminalText(extractResultText(item.content)).split("\n");
         const firstErr = errLines.find((l) => l.trim().length > 0) ?? "(error details unavailable)";
         const errToken = itemFailure === "interrupted" ? "warning" : "error";
-        out.push(fitTextNoColor(`${rail}${paint.fg(errToken, cleanInlineText(firstErr))}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+        out.push(fitTextNoColor(`${rail}${paint.fg(errToken, cleanInlineText(firstErr))}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
         continue;
       }
 
       if ((item.details as { imageUnsupportedByModel?: boolean } | undefined)?.imageUnsupportedByModel) {
         const warnLines = wrapTextWithAnsiFast(paint.fg("warning", "Image input is not supported by the active model."), bodyRoom);
         for (let w = 0; w < warnLines.length; w++) {
-          out.push(fitTextNoColor(`${rail}${warnLines[w]!}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+          out.push(fitTextNoColor(`${rail}${warnLines[w]!}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
         }
       }
 
@@ -400,21 +401,45 @@ export function renderAntigravityReadGroup(
         if (shown.length > 0) {
           const startLine = item.offset ?? 1;
           const numWidth = String(startLine + shown.length - 1).length;
+          const railW = agRailWidth(safeWidth);
+          const contentRoom = safeWidth - railW - 4 - numWidth;
+          const exactFit = contentRoom >= 2;
+          const dimWrap = !paint.noColor && themeToken ? getPlainFgWrap(theme, "dim", themeToken) : undefined;
+          const outWrap = !paint.noColor && themeToken ? getPlainFgWrap(theme, "toolOutput", themeToken) : undefined;
           for (let i = 0; i < shown.length; i++) {
-            const lineNo = paint.fg("dim", String(startLine + i).padStart(numWidth));
-            const content = paint.fg("toolOutput", shown[i]!);
-            out.push(fitTextNoColor(`${rail}  ${lineNo}  ${content}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+            const numRaw = String(startLine + i);
+            const paddedNum = numRaw.length >= numWidth ? numRaw : `${spaces(numWidth - numRaw.length)}${numRaw}`;
+            const lineNo = paint.noColor
+              ? paddedNum
+              : dimWrap
+                ? `${dimWrap.open}${paddedNum}${dimWrap.close}`
+                : paint.fg("dim", paddedNum);
+            const lineText = shown[i]!;
+            if (exactFit) {
+              const lineW = fastVisibleWidth(lineText);
+              if (lineW >= 0 && lineW <= contentRoom) {
+                const content = paint.noColor
+                  ? lineText
+                  : outWrap
+                    ? (lineText.length > 0 ? `${outWrap.open}${lineText}${outWrap.close}` : "")
+                    : paint.fg("toolOutput", lineText);
+                out.push(`${rail}  ${lineNo}  ${content}`);
+                continue;
+              }
+            }
+            const content = paint.fg("toolOutput", lineText);
+            out.push(fitTextNoColor(`${rail}  ${lineNo}  ${content}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
           }
           const remaining = Math.max(0, lineCount - shown.length);
           if (remaining > 0) {
-            out.push(fitTextNoColor(`${rail}${paint.fg("dim", `… +${remaining} lines`)}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+            out.push(fitTextNoColor(`${rail}${paint.fg("dim", `… +${remaining} lines`)}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
           }
         }
         if (notice) {
           const cleanNotice = itemMemo.cleanedNotice ?? (itemMemo.cleanedNotice = cleanTerminalText(notice));
           const noticeLines = wrapTextWithAnsiFast(paint.fg("dim", cleanNotice), bodyRoom);
           for (let n = 0; n < noticeLines.length; n++) {
-            out.push(fitTextNoColor(`${rail}${noticeLines[n]!}`, safeWidth, paint.noColor, { ellipsis: "…" }));
+            out.push(fitTextNoColor(`${rail}${noticeLines[n]!}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
           }
         }
       }
