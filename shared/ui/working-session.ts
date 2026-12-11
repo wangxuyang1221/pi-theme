@@ -122,6 +122,20 @@ export class WorkingSession {
   }
 
   private refresh(): void {
+    const size = this.bindings.size;
+    if (size === 0) return;
+    if (size === 1) {
+      this.bindings.values().next().value?.requestRender();
+      return;
+    }
+    if (size === 2) {
+      const iter = this.bindings.values();
+      const first = iter.next().value!;
+      const second = iter.next().value!;
+      first.requestRender();
+      if (second !== first) second.requestRender();
+      return;
+    }
     for (const tui of new Set(this.bindings.values())) tui.requestRender();
   }
 

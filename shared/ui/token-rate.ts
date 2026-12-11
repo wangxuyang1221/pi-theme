@@ -28,6 +28,7 @@ type Sample = {
   utf16Hash: number;
   finalLength: number;
   finalHash: number;
+  finalText?: string;
   streamedCount: number;
   complete: boolean;
   redacted: boolean;
@@ -73,6 +74,8 @@ export class TokenRate {
   private displayedKind: DisplayKind = "idle";
   private displayedLabel = "-- t/s";
   private displayedAt = -Infinity;
+  private rateEpoch = 0;
+  private displayedEpoch = -1;
 
   constructor(
     private readonly now = () => performance.now(),
@@ -125,6 +128,7 @@ export class TokenRate {
       } else if (
         block.type === "text"
         && sample.kind === "text"
+        && block.text !== sample.finalText
         && (block.text.length !== sample.finalLength
           || updateFnv1a(FNV_OFFSET_BASIS, block.text, block.text.length) !== sample.finalHash)
       ) {
@@ -181,10 +185,22 @@ export class TokenRate {
     this.displayedKind = "idle";
     this.displayedLabel = "-- t/s";
     this.displayedAt = -Infinity;
+    this.rateEpoch++;
+    this.displayedEpoch = -1;
   }
 
   label(): string {
     const now = this.now();
+    if (
+      this.rateEpoch === this.displayedEpoch
+      && this.displayedKind !== "idle"
+      && this.content !== undefined
+      && now >= this.displayedAt
+      && now - this.displayedAt < DISPLAY_THROTTLE_MS
+      && (this.lastArrivalAt < 0 || now - this.lastArrivalAt < WINDOW_MS)
+    ) {
+      return this.displayedLabel;
+    }
     const desired = this.computeDesiredLabel(now);
     if (
       desired.kind !== this.displayedKind
@@ -196,6 +212,7 @@ export class TokenRate {
       this.displayedLabel = desired.text;
       this.displayedAt = now;
     }
+    this.displayedEpoch = this.rateEpoch;
     return this.displayedLabel;
   }
 
@@ -268,6 +285,7 @@ export class TokenRate {
     const contentHash = sample.kind === "text" ? updateFnv1a(FNV_OFFSET_BASIS, content, content.length) : 0;
     sample.finalLength = content.length;
     sample.finalHash = contentHash;
+    sample.finalText = content;
     if (sample.streamedCount > 0 && sample.utf16Length === content.length) {
       if (sample.kind === "text" && contentHash !== sample.utf16Hash) {
         this.hasReplacement = true;
@@ -326,6 +344,7 @@ export class TokenRate {
     const scaledDelta = nextScaled - sample.scaledMilli;
     sample.scaledMilli = nextScaled;
     this.visibleMilli = Math.max(0, this.visibleMilli + scaledDelta);
+    this.rateEpoch++;
     return scaledDelta;
   }
 
@@ -335,6 +354,7 @@ export class TokenRate {
     const diff = nextScaled - sample.scaledMilli;
     sample.scaledMilli = nextScaled;
     this.visibleMilli = Math.max(0, this.visibleMilli + diff);
+    this.rateEpoch++;
   }
 
   private scaleTotal(kind: Block["type"], baseMilli: number): number {
@@ -355,10 +375,12 @@ export class TokenRate {
     slot.tick = tick;
     slot.time = now;
     slot.cumulativeMilli = this.cumulativeDeltaMilli;
+    this.rateEpoch++;
   }
 
   private clearSlots(): void {
     this.latestTick = -1;
+    this.rateEpoch++;
     for (const slot of this.slots) {
       slot.tick = -1;
       slot.time = 0;

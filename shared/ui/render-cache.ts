@@ -23,11 +23,24 @@ class BudgetCache<T> {
     return this.entries.has(key);
   }
 
+  getHit(key: string): T | undefined {
+    const cached = this.entries.get(key);
+    if (!cached) return undefined;
+    if (this.entries.size > 1) {
+      this.entries.delete(key);
+      this.entries.set(key, cached);
+    }
+    this.hits++;
+    return cached.value;
+  }
+
   memo(key: string, compute: (previous?: T) => T, usable: (value: T) => boolean = () => true): T {
     const cached = this.entries.get(key);
     if (cached && usable(cached.value)) {
-      this.entries.delete(key);
-      this.entries.set(key, cached);
+      if (this.entries.size > 1) {
+        this.entries.delete(key);
+        this.entries.set(key, cached);
+      }
       this.hits++;
       return cached.value;
     }
@@ -129,9 +142,14 @@ export class ToolRenderCache {
       linesForRevision: (slot, revision, key, compute) => {
         if (generation !== this.generation) return compute();
         const existing = this.revisionSlots.get(slot);
-        if (existing && existing.revision !== revision) {
-          for (const staleKey of [...existing.keys]) this.layouts.delete(staleKey);
-          this.revisionSlots.delete(slot);
+        if (existing) {
+          if (existing.revision === revision && existing.keys.has(key)) {
+            const hit = this.layouts.getHit(key);
+            if (hit !== undefined) return hit;
+          } else if (existing.revision !== revision) {
+            for (const staleKey of [...existing.keys]) this.layouts.delete(staleKey);
+            this.revisionSlots.delete(slot);
+          }
         }
         const value = this.layouts.memo(key, compute);
         if (generation === this.generation && this.layouts.has(key)) {

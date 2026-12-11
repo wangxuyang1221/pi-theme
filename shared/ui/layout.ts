@@ -1,7 +1,7 @@
 import {
-  stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
 const BACKGROUND_RESET = "\x1b[49m";
@@ -58,29 +58,96 @@ export function padOutputLines(
   const pad = resolveOutputPad(width, outputPad);
   if (pad === 0 || lines.length === 0) return [...lines];
   const left = " ".repeat(pad);
-  return lines.map((line) => (line.length > 0 ? `${left}${line}` : ""));
+  const out = new Array<string>(lines.length);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    out[i] = line.length > 0 ? `${left}${line}` : "";
+  }
+  return out;
 }
 
-/** Single-cell UI glyphs outside the box-drawing block that themes draw on most rows. */
+/**
+ * Verified single-cell BMP UI glyphs outside the box-drawing/block/Braille blocks
+ * that always form standalone width-1 grapheme clusters in host `pi-tui`.
+ */
 function isSingleCellUiGlyph(code: number): boolean {
-  return (
-    code === 0x23bf || // ⎿
-    code === 0x2022 || // •
-    code === 0x25cf || // ●
-    code === 0x203a || // ›
-    code === 0x276f || // ❯
-    code === 0x00b7 || // ·
-    code === 0x2026 || // …
-    code === 0x22ee || // ⋮
-    code === 0x2718 || // ✘
-    code === 0x2713 || // ✓
-    code === 0x2717 || // ✗
-    code === 0x2298 || // ⊘
-    code === 0x25b8 || // ▸
-    code === 0x25be || // ▾
-    code === 0x2234 || // ∴
-    code === 0x25e6 // ◦
-  );
+  switch (code) {
+    case 0x00b7: // · (note: matches cjkBreakRegex; excluded from fast word-wrap)
+    case 0x00d7: // ×
+    case 0x03c0: // π
+    case 0x2013: // –
+    case 0x2014: // —
+    case 0x2022: // •
+    case 0x2026: // …
+    case 0x2039: // ‹
+    case 0x203a: // ›
+    case 0x2190: // ←
+    case 0x2191: // ↑
+    case 0x2192: // →
+    case 0x2193: // ↓
+    case 0x21af: // ↯
+    case 0x21b5: // ↵
+    case 0x2219: // ∙
+    case 0x2234: // ∴
+    case 0x2248: // ≈
+    case 0x2298: // ⊘
+    case 0x22c5: // ⋅
+    case 0x22ee: // ⋮
+    case 0x22ef: // ⋯
+    case 0x2387: // ⎇
+    case 0x23bf: // ⎿
+    case 0x23f5: // ⏵
+    case 0x25aa: // ▪
+    case 0x25ab: // ▫
+    case 0x25b0: // ▰
+    case 0x25b1: // ▱
+    case 0x25b4: // ▴
+    case 0x25b6: // ▶
+    case 0x25b8: // ▸
+    case 0x25b9: // ▹
+    case 0x25bc: // ▼
+    case 0x25be: // ▾
+    case 0x25c6: // ◆
+    case 0x25c7: // ◇
+    case 0x25c9: // ◉
+    case 0x25cb: // ○
+    case 0x25cf: // ●
+    case 0x25e6: // ◦
+    case 0x2713: // ✓
+    case 0x2714: // ✔
+    case 0x2715: // ✕
+    case 0x2716: // ✖
+    case 0x2717: // ✗
+    case 0x2718: // ✘
+    case 0x2722: // ✢
+    case 0x2726: // ✦
+    case 0x2727: // ✧
+    case 0x2733: // ✳
+    case 0x2736: // ✶
+    case 0x273b: // ✻
+    case 0x273d: // ✽
+    case 0x276f: // ❯
+    case 0xe0a0: // 
+      return true;
+    default:
+      return false;
+  }
+}
+
+function isSingleCellFastChar(code: number): boolean {
+  if (code >= 0x20 && code <= 0x7e) return true;
+  if (code >= 0x2500 && code <= 0x259f) return true;
+  if (code >= 0x2800 && code <= 0x28ff) return true;
+  return isSingleCellUiGlyph(code);
+}
+
+/** Same as `isSingleCellFastChar` minus U+00B7 (which matches host `cjkBreakRegex`). */
+function isSingleCellWrapChar(code: number): boolean {
+  if (code >= 0x20 && code <= 0x7e) return true;
+  if (code === 0x00b7) return false;
+  if (code >= 0x2500 && code <= 0x259f) return true;
+  if (code >= 0x2800 && code <= 0x28ff) return true;
+  return isSingleCellUiGlyph(code);
 }
 
 /** CSI final bytes that the host `truncateToWidth` recognizes as the end of a sequence. */
@@ -88,13 +155,89 @@ function isHostCsiFinalByte(code: number): boolean {
   return code === 0x6d || code === 0x47 || code === 0x4b || code === 0x48 || code === 0x4a;
 }
 
+/** Exact length of an ANSI/OSC/APC sequence recognized by host `pi-tui`, or 0 if none. */
+function hostAnsiCodeLength(str: string, pos: number): number {
+  const len = str.length;
+  if (pos >= len || str.charCodeAt(pos) !== 0x1b) return 0;
+  const next = str.charCodeAt(pos + 1);
+  if (next === 0x5b) {
+    for (let j = pos + 2; j < len; j++) {
+      const c = str.charCodeAt(j);
+      if (isHostCsiFinalByte(c)) return j + 1 - pos;
+    }
+    return 0;
+  }
+  if (next === 0x5d || next === 0x5f) {
+    for (let j = pos + 2; j < len; j++) {
+      const c = str.charCodeAt(j);
+      if (c === 0x07) return j + 1 - pos;
+      if (c === 0x1b && j + 1 < len && str.charCodeAt(j + 1) === 0x5c) return j + 2 - pos;
+    }
+    return 0;
+  }
+  return 0;
+}
+
+/** Chunk-sliced equivalent of host `stripTerminalSequences` without char-by-char concatenation. */
+export function stripTerminalSequencesFast(text: string): string {
+  let esc = text.indexOf("\x1b");
+  if (esc === -1) return text;
+  let chunks: string[] | undefined;
+  let copyFrom = 0;
+  while (esc !== -1) {
+    const seqLen = hostAnsiCodeLength(text, esc);
+    if (seqLen > 0) {
+      if (!chunks) chunks = [];
+      if (esc > copyFrom) chunks.push(text.slice(copyFrom, esc));
+      esc += seqLen;
+      copyFrom = esc;
+    } else {
+      esc++;
+    }
+    esc = text.indexOf("\x1b", esc);
+  }
+  if (!chunks) return text;
+  if (copyFrom < text.length) chunks.push(text.slice(copyFrom));
+  return chunks.length === 1 ? chunks[0]! : chunks.join("");
+}
+
+/** Skip a strict CSI (parameter/intermediate + host final byte) or APC sequence, returning end index or -1. */
+function skipFastCsiOrApc(text: string, i: number, length: number): number {
+  if (i + 1 >= length) return -1;
+  const introducer = text.charCodeAt(i + 1);
+  if (introducer === 0x5b) {
+    let j = i + 2;
+    while (j < length) {
+      const byte = text.charCodeAt(j);
+      if (byte >= 0x20 && byte <= 0x3f) {
+        j++;
+        continue;
+      }
+      if (byte >= 0x40 && byte <= 0x7e && isHostCsiFinalByte(byte)) return j + 1;
+      return -1;
+    }
+    return -1;
+  }
+  if (introducer === 0x5f) {
+    let j = i + 2;
+    while (j < length) {
+      const byte = text.charCodeAt(j);
+      if (byte === 0x07) return j + 1;
+      if (byte === 0x1b && j + 1 < length && text.charCodeAt(j + 1) === 0x5c) return j + 2;
+      j++;
+    }
+    return -1;
+  }
+  return -1;
+}
+
 /**
- * Visible width of a line made only of printable ASCII, box-drawing and known single-cell UI
- * glyphs, SGR-style CSI sequences and APC sequences; -1 for anything else.
+ * Visible width of a line made only of printable ASCII, box-drawing/block/Braille and known
+ * single-cell UI glyphs, SGR-style CSI sequences and APC sequences; -1 for anything else.
  *
  * Every accepted unit forms its own grapheme cluster with a fixed width of one cell, and escape
  * sequences are parsed exactly like the host, so a non-negative result always equals the width the
- * host `truncateToWidth` measures. Callers fall back to the host for -1.
+ * host `visibleWidth`/`truncateToWidth` measures. Callers fall back to the host for -1.
  */
 function fastAnsiWidth(text: string, maxWidth: number): number {
   let width = 0;
@@ -102,58 +245,34 @@ function fastAnsiWidth(text: string, maxWidth: number): number {
   const length = text.length;
   while (i < length) {
     const code = text.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) {
+    if (isSingleCellFastChar(code)) {
       if (++width > maxWidth) return -1;
       i++;
       continue;
     }
-    if ((code >= 0x2500 && code <= 0x257f) || isSingleCellUiGlyph(code)) {
-      if (++width > maxWidth) return -1;
-      i++;
-      continue;
-    }
-    if (code !== 0x1b || i + 1 >= length) return -1;
-
-    const introducer = text.charCodeAt(i + 1);
-    if (introducer === 0x5b) {
-      // CSI: parameter/intermediate bytes, then a final byte the host also stops at.
-      let j = i + 2;
-      while (j < length) {
-        const byte = text.charCodeAt(j);
-        if (byte >= 0x20 && byte <= 0x3f) {
-          j++;
-          continue;
-        }
-        if (byte >= 0x40 && byte <= 0x7e && isHostCsiFinalByte(byte)) break;
-        return -1;
-      }
-      if (j >= length) return -1;
-      i = j + 1;
-      continue;
-    }
-    if (introducer === 0x5f) {
-      // APC: terminated by BEL or ST; unclosed sequences go to the host.
-      let j = i + 2;
-      let end = -1;
-      while (j < length) {
-        const byte = text.charCodeAt(j);
-        if (byte === 0x07) {
-          end = j + 1;
-          break;
-        }
-        if (byte === 0x1b && j + 1 < length && text.charCodeAt(j + 1) === 0x5c) {
-          end = j + 2;
-          break;
-        }
-        j++;
-      }
-      if (end < 0) return -1;
-      i = end;
-      continue;
-    }
-    return -1;
+    if (code !== 0x1b) return -1;
+    const next = skipFastCsiOrApc(text, i, length);
+    if (next < 0) return -1;
+    i = next;
   }
   return width;
+}
+
+/** Exact visible width for fast single-cell/CSI/APC strings, or -1 if host `visibleWidth` is needed. */
+export function fastVisibleWidth(text: string): number {
+  return fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+}
+
+function measureWidth(text: string): number {
+  const fast = fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+  return fast >= 0 ? fast : visibleWidth(text);
+}
+
+function fastEllipsisWidth(ellipsis: string, maxWidth: number): number {
+  if (ellipsis.length === 0) return 0;
+  if (ellipsis === "…") return 1;
+  if (ellipsis === "...") return 3;
+  return fastAnsiWidth(ellipsis, maxWidth);
 }
 
 export function fitToWidth(
@@ -163,16 +282,679 @@ export function fitToWidth(
 ): string {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
+  const pad = options.pad ?? false;
+  if (text.length === 0) return pad ? " ".repeat(safeWidth) : "";
 
-  // Lines that already fit return exactly what the host would, without grapheme segmentation.
-  const fastWidth = fastAnsiWidth(text, safeWidth);
-  if (fastWidth >= 0) {
-    return options.pad && fastWidth < safeWidth
-      ? text + " ".repeat(safeWidth - fastWidth)
-      : text;
+  const ellipsis = options.ellipsis ?? "";
+  const ellipsisWidth = fastEllipsisWidth(ellipsis, safeWidth);
+  if (ellipsisWidth >= 0 && ellipsisWidth < safeWidth) {
+    const targetWidth = safeWidth - ellipsisWidth;
+    let visible = 0;
+    let prefixEnd = 0;
+    let i = 0;
+    const length = text.length;
+    let fallback = false;
+    while (i < length) {
+      const code = text.charCodeAt(i);
+      if (isSingleCellFastChar(code)) {
+        visible++;
+        i++;
+        if (visible === targetWidth) {
+          prefixEnd = i;
+        } else if (visible > safeWidth) {
+          const prefix = text.slice(0, prefixEnd);
+          return ellipsis.length > 0
+            ? `${prefix}\x1b[0m${ellipsis}\x1b[0m`
+            : `${prefix}\x1b[0m`;
+        }
+        continue;
+      }
+      if (code !== 0x1b) {
+        fallback = true;
+        break;
+      }
+      const next = skipFastCsiOrApc(text, i, length);
+      if (next < 0) {
+        fallback = true;
+        break;
+      }
+      i = next;
+    }
+    if (!fallback) {
+      return pad && visible < safeWidth ? text + " ".repeat(safeWidth - visible) : text;
+    }
+  } else {
+    // Still fast-path already-fitting lines even when ellipsisWidth >= safeWidth.
+    const fastWidth = fastAnsiWidth(text, safeWidth);
+    if (fastWidth >= 0) {
+      return pad && fastWidth < safeWidth
+        ? text + " ".repeat(safeWidth - fastWidth)
+        : text;
+    }
   }
 
-  return truncateToWidth(text, safeWidth, options.ellipsis ?? "", options.pad ?? false);
+  return truncateToWidth(text, safeWidth, ellipsis, pad);
+}
+
+function trimTrailingSpaces(text: string): string {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) === 0x20) end--;
+  return end === text.length ? text : text.slice(0, end);
+}
+
+/** Fast plain-text word wrapper matching host `wrapSingleLine` for non-ANSI single-cell text. */
+function wrapPlainSingleLine(line: string, width: number): string[] {
+  const wrapped: string[] = [];
+  let currentLine = "";
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const isSpace = line.charCodeAt(i) === 0x20;
+    const start = i;
+    if (isSpace) {
+      while (i < len && line.charCodeAt(i) === 0x20) i++;
+    } else {
+      while (i < len && line.charCodeAt(i) !== 0x20) i++;
+    }
+    const tokLen = i - start;
+    if (!isSpace && tokLen > width) {
+      if (currentLine.length > 0) {
+        wrapped.push(trimTrailingSpaces(currentLine));
+        currentLine = "";
+      }
+      let pos = start;
+      while (i - pos > width) {
+        wrapped.push(line.slice(pos, pos + width));
+        pos += width;
+      }
+      currentLine = line.slice(pos, i);
+      continue;
+    }
+    const curLen = currentLine.length;
+    if (curLen + tokLen > width && curLen > 0) {
+      wrapped.push(trimTrailingSpaces(currentLine));
+      currentLine = isSpace ? "" : line.slice(start, i);
+    } else {
+      currentLine = curLen === 0 ? line.slice(start, i) : currentLine + line.slice(start, i);
+    }
+  }
+  if (currentLine.length > 0) {
+    wrapped.push(trimTrailingSpaces(currentLine));
+  }
+  return wrapped.length > 0 ? wrapped : [""];
+}
+
+function countWrappedPlainSingleLine(line: string, width: number): number {
+  let rows = 0;
+  let curLen = 0;
+  let i = 0;
+  const len = line.length;
+  while (i < len) {
+    const isSpace = line.charCodeAt(i) === 0x20;
+    const start = i;
+    if (isSpace) {
+      while (i < len && line.charCodeAt(i) === 0x20) i++;
+    } else {
+      while (i < len && line.charCodeAt(i) !== 0x20) i++;
+    }
+    const tokLen = i - start;
+    if (!isSpace && tokLen > width) {
+      if (curLen > 0) {
+        rows++;
+        curLen = 0;
+      }
+      const fullChunks = Math.floor((tokLen - 1) / width);
+      rows += fullChunks;
+      curLen = tokLen - fullChunks * width;
+      continue;
+    }
+    if (curLen + tokLen > width && curLen > 0) {
+      rows++;
+      curLen = isSpace ? 0 : tokLen;
+    } else {
+      curLen += tokLen;
+    }
+  }
+  if (curLen > 0) rows++;
+  return rows > 0 ? rows : 1;
+}
+
+/** Check for strict CSI SGR sequence `\x1b[[\d;]*m`, returning index after `m` or -1. */
+function scanSgrSequenceEnd(text: string, pos: number, len: number): number {
+  if (pos + 2 >= len || text.charCodeAt(pos) !== 0x1b || text.charCodeAt(pos + 1) !== 0x5b) {
+    return -1;
+  }
+  let j = pos + 2;
+  while (j < len) {
+    const c = text.charCodeAt(j);
+    if ((c >= 0x30 && c <= 0x39) || c === 0x3b) {
+      j++;
+      continue;
+    }
+    return c === 0x6d ? j + 1 : -1;
+  }
+  return -1;
+}
+
+const FLAG_BOLD = 1;
+const FLAG_DIM = 2;
+const FLAG_ITALIC = 4;
+const FLAG_UNDERLINE = 8;
+const FLAG_BLINK = 16;
+const FLAG_INVERSE = 32;
+const FLAG_HIDDEN = 64;
+const FLAG_STRIKETHROUGH = 128;
+
+/** Allocation-free SGR state tracker matching host `AnsiCodeTracker` for CSI SGR sequences. */
+class FastSgrTracker {
+  private flags = 0;
+  private fgColor: string | null = null;
+  private bgColor: string | null = null;
+
+  reset(): void {
+    this.flags = 0;
+    this.fgColor = null;
+    this.bgColor = null;
+  }
+
+  /** Process parameters of `\x1b[<params>m` located in `text.slice(paramStart, paramEnd)`. */
+  processParams(text: string, paramStart: number, paramEnd: number): void {
+    if (paramStart === paramEnd) {
+      this.reset();
+      return;
+    }
+    if (paramEnd - paramStart === 1 && text.charCodeAt(paramStart) === 0x30) {
+      this.reset();
+      return;
+    }
+
+    let i = paramStart;
+    while (i <= paramEnd) {
+      // Parse one semicolon-delimited numeric parameter.
+      const segStart = i;
+      let code = 0;
+      let digits = 0;
+      while (i < paramEnd && text.charCodeAt(i) !== 0x3b) {
+        code = code * 10 + (text.charCodeAt(i) - 0x30);
+        digits++;
+        i++;
+      }
+      const segEnd = i;
+      const hasMore = i < paramEnd;
+      if (hasMore) i++; // skip ';'
+      if (digits === 0) {
+        if (!hasMore) break;
+        continue;
+      }
+
+      if ((code === 38 || code === 48) && hasMore) {
+        // Check for 38;5;N / 48;5;N or 38;2;R;G;B / 48;2;R;G;B matching host AnsiCodeTracker.
+        const modeStart = i;
+        let modeEnd = modeStart;
+        while (modeEnd < paramEnd && text.charCodeAt(modeEnd) !== 0x3b) modeEnd++;
+        if (modeEnd - modeStart === 1 && modeEnd < paramEnd) {
+          const modeChar = text.charCodeAt(modeStart);
+          if (modeChar === 0x35) {
+            // 256-color: consume 1 more param
+            let p2End = modeEnd + 1;
+            while (p2End < paramEnd && text.charCodeAt(p2End) !== 0x3b) p2End++;
+            const colorCode = text.slice(segStart, p2End);
+            if (code === 38) this.fgColor = colorCode;
+            else this.bgColor = colorCode;
+            if (p2End >= paramEnd) break;
+            i = p2End + 1;
+            continue;
+          }
+          if (modeChar === 0x32) {
+            // Truecolor: consume 3 more params
+            let cursor = modeEnd + 1;
+            let count = 0;
+            let lastEnd = cursor;
+            while (count < 3) {
+              while (cursor < paramEnd && text.charCodeAt(cursor) !== 0x3b) cursor++;
+              lastEnd = cursor;
+              count++;
+              if (count < 3) {
+                if (cursor >= paramEnd) break;
+                cursor++;
+              }
+            }
+            if (count === 3) {
+              const colorCode = text.slice(segStart, lastEnd);
+              if (code === 38) this.fgColor = colorCode;
+              else this.bgColor = colorCode;
+              if (lastEnd >= paramEnd) break;
+              i = lastEnd + 1;
+              continue;
+            }
+          }
+        }
+      }
+
+      switch (code) {
+        case 0: this.reset(); break;
+        case 1: this.flags |= FLAG_BOLD; break;
+        case 2: this.flags |= FLAG_DIM; break;
+        case 3: this.flags |= FLAG_ITALIC; break;
+        case 4: this.flags |= FLAG_UNDERLINE; break;
+        case 5: this.flags |= FLAG_BLINK; break;
+        case 7: this.flags |= FLAG_INVERSE; break;
+        case 8: this.flags |= FLAG_HIDDEN; break;
+        case 9: this.flags |= FLAG_STRIKETHROUGH; break;
+        case 21: this.flags &= ~FLAG_BOLD; break;
+        case 22: this.flags &= ~(FLAG_BOLD | FLAG_DIM); break;
+        case 23: this.flags &= ~FLAG_ITALIC; break;
+        case 24: this.flags &= ~FLAG_UNDERLINE; break;
+        case 25: this.flags &= ~FLAG_BLINK; break;
+        case 27: this.flags &= ~FLAG_INVERSE; break;
+        case 28: this.flags &= ~FLAG_HIDDEN; break;
+        case 29: this.flags &= ~FLAG_STRIKETHROUGH; break;
+        case 39: this.fgColor = null; break;
+        case 49: this.bgColor = null; break;
+        default:
+          if ((code >= 30 && code <= 37) || (code >= 90 && code <= 97)) {
+            this.fgColor = String(code);
+          } else if ((code >= 40 && code <= 47) || (code >= 100 && code <= 107)) {
+            this.bgColor = String(code);
+          }
+          break;
+      }
+
+      if (!hasMore || segEnd >= paramEnd) break;
+    }
+  }
+
+  processText(text: string): void {
+    let esc = text.indexOf("\x1b");
+    const len = text.length;
+    while (esc !== -1) {
+      const end = scanSgrSequenceEnd(text, esc, len);
+      if (end > 0) {
+        this.processParams(text, esc + 2, end - 1);
+        esc = text.indexOf("\x1b", end);
+      } else {
+        esc = text.indexOf("\x1b", esc + 1);
+      }
+    }
+  }
+
+  getActiveCodes(): string {
+    const f = this.flags;
+    const fg = this.fgColor;
+    const bg = this.bgColor;
+    if (f === 0) {
+      if (fg === null) return bg === null ? "" : `\x1b[${bg}m`;
+      return bg === null ? `\x1b[${fg}m` : `\x1b[${fg};${bg}m`;
+    }
+    let body = "";
+    if (f & FLAG_BOLD) body = "1";
+    if (f & FLAG_DIM) body = body ? `${body};2` : "2";
+    if (f & FLAG_ITALIC) body = body ? `${body};3` : "3";
+    if (f & FLAG_UNDERLINE) body = body ? `${body};4` : "4";
+    if (f & FLAG_BLINK) body = body ? `${body};5` : "5";
+    if (f & FLAG_INVERSE) body = body ? `${body};7` : "7";
+    if (f & FLAG_HIDDEN) body = body ? `${body};8` : "8";
+    if (f & FLAG_STRIKETHROUGH) body = body ? `${body};9` : "9";
+    if (fg !== null) body = body ? `${body};${fg}` : fg;
+    if (bg !== null) body = body ? `${body};${bg}` : bg;
+    return body ? `\x1b[${body}m` : "";
+  }
+
+  getLineEndReset(): string {
+    const f = this.flags & (FLAG_UNDERLINE | FLAG_STRIKETHROUGH);
+    if (f === 0) return "";
+    if (f === FLAG_UNDERLINE) return "\x1b[24m";
+    if (f === FLAG_STRIKETHROUGH) return "\x1b[29m";
+    return "\x1b[24m\x1b[29m";
+  }
+}
+
+function extractSgrCodesOnly(token: string): string {
+  let result = "";
+  let esc = token.indexOf("\x1b");
+  const len = token.length;
+  while (esc !== -1) {
+    const end = scanSgrSequenceEnd(token, esc, len);
+    if (end > 0) {
+      result += token.slice(esc, end);
+      esc = token.indexOf("\x1b", end);
+    } else {
+      esc = token.indexOf("\x1b", esc + 1);
+    }
+  }
+  return result;
+}
+
+/**
+ * Fast ANSI-SGR single-line wrapper matching host `wrapSingleLine` + `breakLongWord` byte-for-byte.
+ * Returns `null` if any non-SGR escape or non-fast character requires host `wrapTextWithAnsi`.
+ */
+function wrapSgrSingleLine(line: string, width: number): string[] | null {
+  const len = line.length;
+  const tokTexts: string[] = [];
+  const tokWidths: number[] = [];
+  const tokSpaces: boolean[] = [];
+  const tokAnsi: boolean[] = [];
+
+  let current = "";
+  let currentWidth = 0;
+  let currentIsSpace = false;
+  let currentHasAnsi = false;
+  let pendingAnsi = "";
+  let totalVisible = 0;
+  let i = 0;
+
+  while (i < len) {
+    const c = line.charCodeAt(i);
+    if (c === 0x1b) {
+      const end = scanSgrSequenceEnd(line, i, len);
+      if (end < 0) return null;
+      pendingAnsi += line.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (!isSingleCellWrapChar(c)) return null;
+
+    const isSpace = c === 0x20;
+    const runStart = i;
+    i++;
+    if (isSpace) {
+      while (i < len && line.charCodeAt(i) === 0x20) i++;
+    } else {
+      while (i < len) {
+        const ch = line.charCodeAt(i);
+        if (ch === 0x20 || ch === 0x1b) break;
+        if (!isSingleCellWrapChar(ch)) return null;
+        i++;
+      }
+    }
+
+    if (current.length > 0 && currentIsSpace !== isSpace) {
+      tokTexts.push(current);
+      tokWidths.push(currentWidth);
+      tokSpaces.push(currentIsSpace);
+      tokAnsi.push(currentHasAnsi);
+      current = "";
+      currentWidth = 0;
+      currentHasAnsi = false;
+    }
+
+    const runLen = i - runStart;
+    totalVisible += runLen;
+    if (pendingAnsi.length > 0) {
+      current += pendingAnsi;
+      pendingAnsi = "";
+      currentHasAnsi = true;
+    }
+    currentIsSpace = isSpace;
+    current += line.slice(runStart, i);
+    currentWidth += runLen;
+  }
+
+  if (totalVisible <= width) {
+    return [line];
+  }
+
+  if (pendingAnsi.length > 0) {
+    if (current.length > 0) {
+      current += pendingAnsi;
+      currentHasAnsi = true;
+    } else if (tokTexts.length > 0) {
+      const last = tokTexts.length - 1;
+      tokTexts[last] += pendingAnsi;
+      tokAnsi[last] = true;
+    } else {
+      current = pendingAnsi;
+      currentIsSpace = true;
+      currentHasAnsi = true;
+    }
+  }
+  if (current.length > 0) {
+    tokTexts.push(current);
+    tokWidths.push(currentWidth);
+    tokSpaces.push(currentIsSpace);
+    tokAnsi.push(currentHasAnsi);
+  }
+
+  const wrapped: string[] = [];
+  const tracker = new FastSgrTracker();
+  let currentLine = "";
+  let currentVisibleLength = 0;
+
+  for (let t = 0; t < tokTexts.length; t++) {
+    const token = tokTexts[t]!;
+    const tokenVisibleLength = tokWidths[t]!;
+    const isWhitespace = tokSpaces[t]!;
+    const hasAnsi = tokAnsi[t]!;
+
+    if (tokenVisibleLength > width && !isWhitespace) {
+      if (currentLine.length > 0) {
+        currentLine = trimTrailingSpaces(currentLine);
+        const lineEndReset = tracker.getLineEndReset();
+        if (lineEndReset) currentLine += lineEndReset;
+        wrapped.push(currentLine);
+        currentLine = "";
+        currentVisibleLength = 0;
+      }
+
+      // Inline fast `breakLongWord` for single-cell + SGR token.
+      let chunk = tracker.getActiveCodes();
+      let chunkWidth = 0;
+      let pos = 0;
+      const tLen = token.length;
+      while (pos < tLen) {
+        if (token.charCodeAt(pos) === 0x1b) {
+          const end = scanSgrSequenceEnd(token, pos, tLen);
+          chunk += token.slice(pos, end);
+          tracker.processParams(token, pos + 2, end - 1);
+          pos = end;
+          continue;
+        }
+        if (chunkWidth >= width) {
+          const lineEndReset = tracker.getLineEndReset();
+          if (lineEndReset) chunk += lineEndReset;
+          wrapped.push(chunk);
+          chunk = tracker.getActiveCodes();
+          chunkWidth = 0;
+        }
+        const avail = width - chunkWidth;
+        const nextEsc = token.indexOf("\x1b", pos);
+        const runEnd = nextEsc === -1 ? tLen : nextEsc;
+        const take = Math.min(avail, runEnd - pos);
+        chunk += token.slice(pos, pos + take);
+        chunkWidth += take;
+        pos += take;
+      }
+      currentLine = chunk;
+      currentVisibleLength = chunkWidth;
+      continue;
+    }
+
+    const totalNeeded = currentVisibleLength + tokenVisibleLength;
+    if (totalNeeded > width && currentVisibleLength > 0) {
+      let lineToWrap = trimTrailingSpaces(currentLine);
+      if (isWhitespace) {
+        if (hasAnsi) {
+          lineToWrap += extractSgrCodesOnly(token);
+          tracker.processText(token);
+        }
+      }
+      const lineEndReset = tracker.getLineEndReset();
+      if (lineEndReset) lineToWrap += lineEndReset;
+      wrapped.push(lineToWrap);
+      if (isWhitespace) {
+        currentLine = tracker.getActiveCodes();
+        currentVisibleLength = 0;
+        continue;
+      }
+      currentLine = tracker.getActiveCodes() + token;
+      currentVisibleLength = tokenVisibleLength;
+    } else if (isWhitespace && totalNeeded > width && hasAnsi) {
+      currentLine += extractSgrCodesOnly(token);
+    } else {
+      currentLine += token;
+      currentVisibleLength += tokenVisibleLength;
+    }
+    if (hasAnsi) tracker.processText(token);
+  }
+
+  if (currentLine.length > 0) {
+    wrapped.push(currentLine);
+  }
+  if (wrapped.length === 0) return [""];
+  for (let k = 0; k < wrapped.length; k++) {
+    wrapped[k] = trimTrailingSpaces(wrapped[k]!);
+  }
+  return wrapped;
+}
+
+/**
+ * Fast single-line word wrapper matching host `wrapTextWithAnsi(line, width)` byte-for-byte.
+ * Avoids `AnsiCodeTracker`, regex SGR parsing, and `Intl.Segmenter` on fitting lines and
+ * fast ASCII/UI-glyph/SGR lines; falls back to host `wrapTextWithAnsi` otherwise.
+ */
+export function wrapSingleLineFast(line: string, width: number): string[] {
+  if (!line) return [""];
+  if (width < 1) return wrapTextWithAnsi(line, width);
+
+  // Fast path: line already fits (also rejects embedded \n / \r since they are < 0x20).
+  if (fastAnsiWidth(line, width) >= 0) {
+    return [line];
+  }
+
+  // If the line contains line breaks, handle via multiline fast wrapper.
+  if (line.includes("\n") || line.includes("\r")) {
+    return wrapTextWithAnsiFast(line, width);
+  }
+
+  // Fast plain-text wrapping (no ANSI escapes).
+  if (!line.includes("\x1b")) {
+    let allFast = true;
+    for (let i = 0; i < line.length; i++) {
+      if (!isSingleCellWrapChar(line.charCodeAt(i))) {
+        allFast = false;
+        break;
+      }
+    }
+    if (allFast) {
+      return wrapPlainSingleLine(line, width);
+    }
+    return wrapTextWithAnsi(line, width);
+  }
+
+  // Fast CSI-SGR wrapping.
+  const wrapped = wrapSgrSingleLine(line, width);
+  return wrapped ?? wrapTextWithAnsi(line, width);
+}
+
+/**
+ * Count the exact number of visual lines `wrapSingleLineFast(line, width)` would produce
+ * without allocating wrapped strings for plain-text lines.
+ */
+export function countWrappedSingleLineFast(line: string, width: number): number {
+  if (!line) return 1;
+  if (width >= 1 && fastAnsiWidth(line, width) >= 0) return 1;
+  if (width >= 1 && !line.includes("\x1b") && !line.includes("\n") && !line.includes("\r")) {
+    let allFast = true;
+    for (let i = 0; i < line.length; i++) {
+      if (!isSingleCellWrapChar(line.charCodeAt(i))) {
+        allFast = false;
+        break;
+      }
+    }
+    if (allFast) return countWrappedPlainSingleLine(line, width);
+  }
+  const wrapped = wrapSingleLineFast(line, width);
+  return wrapped.length > 0 ? wrapped.length : 1;
+}
+
+/**
+ * Fast multiline ANSI-preserving word wrapper matching host `wrapTextWithAnsi(text, width)` byte-for-byte.
+ */
+export function wrapTextWithAnsiFast(text: string, width: number): string[] {
+  if (!text) return [""];
+  if (width < 1) return wrapTextWithAnsi(text, width);
+
+  const hasNewline = text.includes("\n") || text.includes("\r");
+  if (!hasNewline) {
+    return wrapSingleLineFast(text, width);
+  }
+
+  const hasAnsi = text.includes("\x1b");
+  if (!hasAnsi) {
+    // Plain multiline text: no ANSI carry-over across lines.
+    const result: string[] = [];
+    let pos = 0;
+    const len = text.length;
+    while (pos <= len) {
+      let end = pos;
+      while (end < len) {
+        const c = text.charCodeAt(end);
+        if (c === 0x0a || c === 0x0d) break;
+        end++;
+      }
+      const line = text.slice(pos, end);
+      if (line.length === 0) {
+        result.push("");
+      } else if (fastAnsiWidth(line, width) >= 0) {
+        result.push(line);
+      } else {
+        const wrapped = wrapSingleLineFast(line, width);
+        for (let k = 0; k < wrapped.length; k++) result.push(wrapped[k]!);
+      }
+      if (end >= len) break;
+      pos = text.charCodeAt(end) === 0x0d && end + 1 < len && text.charCodeAt(end + 1) === 0x0a
+        ? end + 2
+        : end + 1;
+    }
+    return result.length > 0 ? result : [""];
+  }
+
+  // ANSI multiline text: validate all chars/escapes are fast SGR before carrying FastSgrTracker.
+  const len = text.length;
+  for (let i = 0; i < len;) {
+    const c = text.charCodeAt(i);
+    if (c === 0x0a || c === 0x0d || isSingleCellWrapChar(c)) {
+      i++;
+      continue;
+    }
+    if (c === 0x1b) {
+      const end = scanSgrSequenceEnd(text, i, len);
+      if (end < 0) return wrapTextWithAnsi(text, width);
+      i = end;
+      continue;
+    }
+    return wrapTextWithAnsi(text, width);
+  }
+
+  const result: string[] = [];
+  const tracker = new FastSgrTracker();
+  let pos = 0;
+  while (pos <= len) {
+    let end = pos;
+    while (end < len) {
+      const c = text.charCodeAt(end);
+      if (c === 0x0a || c === 0x0d) break;
+      end++;
+    }
+    const inputLine = text.slice(pos, end);
+    const prefix = result.length > 0 ? tracker.getActiveCodes() : "";
+    const combined = prefix ? `${prefix}${inputLine}` : inputLine;
+    if (!combined) {
+      result.push("");
+    } else if (fastAnsiWidth(combined, width) >= 0) {
+      result.push(combined);
+    } else {
+      const wrapped = wrapSgrSingleLine(combined, width) ?? wrapTextWithAnsi(combined, width);
+      for (let k = 0; k < wrapped.length; k++) result.push(wrapped[k]!);
+    }
+    if (inputLine.includes("\x1b")) tracker.processText(inputLine);
+    if (end >= len) break;
+    pos = text.charCodeAt(end) === 0x0d && end + 1 < len && text.charCodeAt(end + 1) === 0x0a
+      ? end + 2
+      : end + 1;
+  }
+  return result.length > 0 ? result : [""];
 }
 
 export function paintFittedBackground(
@@ -180,9 +962,13 @@ export function paintFittedBackground(
   backgroundAnsi: string,
   modifierAfterReset = "",
 ): string {
+  if (!fittedLine.includes("\x1b[0m") && !fittedLine.includes("\x1b[m")) {
+    return `${backgroundAnsi}${fittedLine}${BACKGROUND_RESET}`;
+  }
+  const suffix = modifierAfterReset ? `${backgroundAnsi}${modifierAfterReset}` : backgroundAnsi;
   const backgroundSafe = fittedLine.replace(
     FULL_SGR_RESET,
-    (reset) => `${reset}${backgroundAnsi}${modifierAfterReset}`,
+    (reset) => `${reset}${suffix}`,
   );
   return `${backgroundAnsi}${backgroundSafe}${BACKGROUND_RESET}`;
 }
@@ -202,7 +988,10 @@ export function paintBackground(
 
 /** Set a default text color while preserving nested colors and cursor attributes. */
 export function paintForeground(text: string, foregroundAnsi: string): string {
-  const restored = text.replace(TEXT_COLOR_RESET, reset => `${reset}${foregroundAnsi}`);
+  if (!text.includes("\x1b[")) {
+    return `${foregroundAnsi}${text}\x1b[39m`;
+  }
+  const restored = text.replace(TEXT_COLOR_RESET, (reset) => `${reset}${foregroundAnsi}`);
   return `${foregroundAnsi}${restored}\x1b[39m`;
 }
 
@@ -214,46 +1003,69 @@ export function fitSegments(
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
 
-  const active = segments
-    .map((segment, index) => ({
-      ...segment,
+  const active: Array<PrioritizedSegment & { index: number; width: number }> = [];
+  let allFinitePriority = true;
+  let totalSegmentWidth = 0;
+  for (let index = 0; index < segments.length; index++) {
+    const segment = segments[index]!;
+    if (segment.text.length === 0) continue;
+    const segWidth = measureWidth(segment.text);
+    if (!Number.isFinite(segment.priority)) allFinitePriority = false;
+    totalSegmentWidth += segWidth;
+    active.push({
+      text: segment.text,
+      priority: segment.priority,
       index,
-      width: visibleWidth(segment.text),
-    }))
-    .filter((segment) => segment.text.length > 0);
+      width: segWidth,
+    });
+  }
   if (active.length === 0) return "";
 
-  const plainSeparator = stripTerminalSequences(separator);
+  const plainSeparator = separator.includes("\x1b")
+    ? stripTerminalSequencesFast(separator)
+    : separator;
   if (
     !(plainSeparator.startsWith(" ") && plainSeparator.endsWith(" "))
-    || active.some((segment) => !Number.isFinite(segment.priority))
+    || !allFinitePriority
   ) {
     return fitSegmentsWithExactJoins(active, safeWidth, separator);
   }
 
-  const separatorWidth = visibleWidth(separator);
-  let joinedWidth = active.reduce((total, segment) => total + segment.width, 0)
-    + separatorWidth * Math.max(0, active.length - 1);
-  if (active.length > 1 && joinedWidth > safeWidth) {
+  if (active.length === 1) {
+    return fitToWidth(active[0]!.text, safeWidth);
+  }
+
+  const separatorWidth = measureWidth(separator);
+  let joinedWidth = totalSegmentWidth + separatorWidth * (active.length - 1);
+  if (joinedWidth > safeWidth) {
     const removalOrder = [...active].sort((left, right) => (
       left.priority - right.priority || right.index - left.index
     ));
     const removed = new Set<number>();
     let remaining = active.length;
-    for (const segment of removalOrder) {
+    for (let i = 0; i < removalOrder.length; i++) {
       if (remaining <= 1 || joinedWidth <= safeWidth) break;
+      const segment = removalOrder[i]!;
       removed.add(segment.index);
       joinedWidth -= segment.width + separatorWidth;
       remaining -= 1;
     }
-    const joined = active
-      .filter((segment) => !removed.has(segment.index))
-      .map((segment) => segment.text)
-      .join(separator);
+    let joined = "";
+    let first = true;
+    for (let i = 0; i < active.length; i++) {
+      const segment = active[i]!;
+      if (removed.has(segment.index)) continue;
+      joined = first ? segment.text : `${joined}${separator}${segment.text}`;
+      first = false;
+    }
     return fitToWidth(joined, safeWidth);
   }
 
-  return fitToWidth(active.map((segment) => segment.text).join(separator), safeWidth);
+  let joined = active[0]!.text;
+  for (let i = 1; i < active.length; i++) {
+    joined += `${separator}${active[i]!.text}`;
+  }
+  return fitToWidth(joined, safeWidth);
 }
 
 function fitSegmentsWithExactJoins(
@@ -267,11 +1079,11 @@ function fitSegmentsWithExactJoins(
     .map((segment) => segment.text)
     .join(separator);
 
-  while (active.length > 1 && visibleWidth(join()) > width) {
+  while (active.length > 1 && measureWidth(join()) > width) {
     let removableIndex = 0;
     for (let index = 1; index < active.length; index += 1) {
-      const candidate = active[index];
-      const current = active[removableIndex];
+      const candidate = active[index]!;
+      const current = active[removableIndex]!;
       if (
         candidate.priority < current.priority
         || (candidate.priority === current.priority && candidate.index > current.index)
@@ -285,16 +1097,33 @@ function fitSegmentsWithExactJoins(
   return fitToWidth(join(), width);
 }
 
+let cachedRawHome: string | undefined;
+let cachedNormalizedHome = "";
+
+function normalizeHomeDir(home: string): string {
+  if (home === cachedRawHome) return cachedNormalizedHome;
+  let end = home.length;
+  while (end > 0) {
+    const c = home.charCodeAt(end - 1);
+    if (c === 0x2f || c === 0x5c) end--;
+    else break;
+  }
+  cachedRawHome = home;
+  cachedNormalizedHome = end === home.length ? home : home.slice(0, end);
+  return cachedNormalizedHome;
+}
+
 export function formatHomePath(path: string, home = process.env.HOME): string {
   if (!home) return path;
 
-  const normalizedHome = home.replace(/[\\/]+$/u, "");
+  const normalizedHome = normalizeHomeDir(home);
   if (path === normalizedHome) return "~";
-  if (
-    path.startsWith(`${normalizedHome}/`)
-    || path.startsWith(`${normalizedHome}\\`)
-  ) {
-    return `~${path.slice(normalizedHome.length)}`;
+  const homeLen = normalizedHome.length;
+  if (path.length > homeLen && path.startsWith(normalizedHome)) {
+    const sep = path.charCodeAt(homeLen);
+    if (sep === 0x2f || sep === 0x5c) {
+      return `~${path.slice(homeLen)}`;
+    }
   }
   return path;
 }
@@ -308,16 +1137,26 @@ export function formatContextLeft(usage: ContextPercent | undefined): string | u
   return `Context ${left}% left`;
 }
 
+function isPlainSingleCellText(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    if (!isSingleCellFastChar(text.charCodeAt(i))) return false;
+  }
+  return true;
+}
+
 /** Keep the trailing graphemes of `text` that fit within `width` display columns without splitting clusters. */
 export function keepEnd(text: string, width: number): string {
   const safeWidth = normalizeWidth(width);
-  if (safeWidth === 0) return "";
-  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), part => part.segment);
+  if (safeWidth === 0 || text.length === 0) return "";
+  if (isPlainSingleCellText(text)) {
+    return text.length <= safeWidth ? text : text.slice(text.length - safeWidth);
+  }
+  const graphemes = Array.from(GRAPHEME_SEGMENTER.segment(text), (part) => part.segment);
   const kept: string[] = [];
   let used = 0;
   for (let index = graphemes.length - 1; index >= 0; index--) {
     const segment = graphemes[index]!;
-    const segmentWidth = visibleWidth(segment);
+    const segmentWidth = measureWidth(segment);
     if (used + segmentWidth > safeWidth) break;
     kept.push(segment);
     used += segmentWidth;
@@ -328,15 +1167,35 @@ export function keepEnd(text: string, width: number): string {
 /** Shorten a slash-delimited path in the middle while preserving leading and trailing segments within `width`. */
 export function middleEllipsis(path: string, width: number): string {
   const safeWidth = normalizeWidth(width);
-  if (visibleWidth(path) <= safeWidth) return path;
+  const plainFast = isPlainSingleCellText(path);
+  const pathWidth = plainFast ? path.length : measureWidth(path);
+  if (pathWidth <= safeWidth) return path;
   if (safeWidth <= 1) return safeWidth === 1 ? "…" : "";
   if (safeWidth < 8) return `…${keepEnd(path, safeWidth - 1)}`;
+
   const parts = path.split("/");
   let tail = parts.pop() ?? "";
   const head = parts.shift() ?? "";
-  while (parts.length && visibleWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= safeWidth) {
+
+  if (plainFast) {
+    let tailLen = tail.length;
+    let takeFrom = parts.length;
+    const headPrefixLen = head.length + 3; // `${head}/…/`
+    while (takeFrom > 0 && headPrefixLen + parts[takeFrom - 1]!.length + 1 + tailLen <= safeWidth) {
+      takeFrom--;
+      tailLen += parts[takeFrom]!.length + 1;
+    }
+    if (takeFrom < parts.length) {
+      tail = `${parts.slice(takeFrom).join("/")}/${tail}`;
+    }
+    const joined = head ? `${head}/…/${tail}` : `…/${tail}`;
+    const joinedWidth = head ? headPrefixLen + tailLen : 2 + tailLen;
+    return joinedWidth <= safeWidth ? joined : `…${keepEnd(tail, safeWidth - 1)}`;
+  }
+
+  while (parts.length && measureWidth(`${head}/…/${parts.at(-1)}/${tail}`) <= safeWidth) {
     tail = `${parts.pop()}/${tail}`;
   }
   const joined = head ? `${head}/…/${tail}` : `…/${tail}`;
-  return visibleWidth(joined) <= safeWidth ? joined : `…${keepEnd(tail, safeWidth - 1)}`;
+  return measureWidth(joined) <= safeWidth ? joined : `…${keepEnd(tail, safeWidth - 1)}`;
 }

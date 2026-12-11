@@ -1,5 +1,8 @@
-import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-
+import {
+  fastVisibleWidth,
+  stripTerminalSequencesFast,
+  wrapTextWithAnsiFast,
+} from "./layout.js";
 import type { ToolStatus } from "./tool-status.js";
 
 export type ExploreToolKind = "grep" | "find" | "ls";
@@ -18,32 +21,225 @@ export interface ExploreCallStatusInput {
   executionStarted: boolean;
 }
 
+export interface CleanTerminalCache {
+  readonly rawPrefix: string;
+  readonly cleanedPrefix: string;
+}
+
 const EXPLORE_EMPTY_SENTINEL: Record<ExploreToolKind, string> = {
   grep: "No matches found",
   find: "No files found matching pattern",
   ls: "(empty directory)",
 };
 
-/** Strip ANSI/terminal sequences and unsafe control/bidi code points while expanding tabs to 2 spaces. */
+function isStrippedControlOrBidi(code: number): boolean {
+  if (code < 0x20) return code !== 0x09 && code !== 0x0a;
+  if (code >= 0x7f && code <= 0x9f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code >= 0xfff9 && code <= 0xfffb) return true;
+  return false;
+}
+
+/**
+ * Strip ANSI/terminal sequences and unsafe control/bidi/lone-surrogate code points
+ * while expanding tabs to 2 spaces. Single-pass zero-alloc on clean ASCII lines.
+ */
 export function cleanTerminalText(text: string): string {
-  return stripTerminalSequences(text)
-    .replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\ud800-\udfff\u202a-\u202e\u2066-\u2069\ufff9-\ufffb]/gu, "")
-    .replace(/\t/gu, "  ");
+  const len = text.length;
+  let i = 0;
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (i === len) return text;
+
+  const source = text.indexOf("\x1b", i) !== -1 ? stripTerminalSequencesFast(text) : text;
+  const sLen = source.length;
+  let chunks: string[] | undefined;
+  let copyFrom = 0;
+  let j = source === text ? i : 0;
+
+  while (j < sLen) {
+    const c = source.charCodeAt(j);
+    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
+      j++;
+      continue;
+    }
+    if (c === 0x09) {
+      if (!chunks) chunks = [];
+      if (j > copyFrom) chunks.push(source.slice(copyFrom, j));
+      chunks.push("  ");
+      j++;
+      copyFrom = j;
+      continue;
+    }
+    // Preserve valid surrogate pairs (supplementary Unicode like emoji); strip lone surrogates.
+    if (c >= 0xd800 && c <= 0xdbff) {
+      if (j + 1 < sLen) {
+        const low = source.charCodeAt(j + 1);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          j += 2;
+          continue;
+        }
+      }
+      if (!chunks) chunks = [];
+      if (j > copyFrom) chunks.push(source.slice(copyFrom, j));
+      j++;
+      copyFrom = j;
+      continue;
+    }
+    if ((c >= 0xdc00 && c <= 0xdfff) || isStrippedControlOrBidi(c)) {
+      if (!chunks) chunks = [];
+      if (j > copyFrom) chunks.push(source.slice(copyFrom, j));
+      j++;
+      copyFrom = j;
+      continue;
+    }
+    j++;
+  }
+
+  if (!chunks) return source;
+  if (copyFrom < sLen) chunks.push(source.slice(copyFrom));
+  return chunks.length === 1 ? chunks[0]! : chunks.join("");
+}
+
+function hasUnclosedEscapeInRange(text: string, start: number, end: number): boolean {
+  let esc = text.indexOf("\x1b", start);
+  while (esc !== -1 && esc < end) {
+    if (esc + 1 >= end) return true;
+    const next = text.charCodeAt(esc + 1);
+    if (next === 0x5b) {
+      let closed = false;
+      for (let j = esc + 2; j < end; j++) {
+        const c = text.charCodeAt(j);
+        if (c === 0x6d || c === 0x47 || c === 0x4b || c === 0x48 || c === 0x4a) {
+          esc = text.indexOf("\x1b", j + 1);
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) return true;
+      continue;
+    }
+    if (next === 0x5d || next === 0x5f) {
+      let closed = false;
+      for (let j = esc + 2; j < end; j++) {
+        const c = text.charCodeAt(j);
+        if (c === 0x07) {
+          esc = text.indexOf("\x1b", j + 1);
+          closed = true;
+          break;
+        }
+        if (c === 0x1b && j + 1 < end && text.charCodeAt(j + 1) === 0x5c) {
+          esc = text.indexOf("\x1b", j + 2);
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) return true;
+      continue;
+    }
+    esc = text.indexOf("\x1b", esc + 1);
+  }
+  return false;
+}
+
+/**
+ * Incrementally clean growing streaming output when `text` extends a previously
+ * cleaned prefix ending on a newline with no unclosed escape sequences.
+ */
+export function cleanTerminalTextIncremental(
+  text: string,
+  cache?: CleanTerminalCache,
+): { cleaned: string; cache: CleanTerminalCache } {
+  if (
+    cache
+    && cache.rawPrefix.length > 0
+    && text.length >= cache.rawPrefix.length
+    && text.startsWith(cache.rawPrefix)
+  ) {
+    if (text.length === cache.rawPrefix.length) {
+      return { cleaned: cache.cleanedPrefix, cache };
+    }
+    const suffix = text.slice(cache.rawPrefix.length);
+    const cleanedSuffix = cleanTerminalText(suffix);
+    const cleaned = cache.cleanedPrefix + cleanedSuffix;
+    const lastNl = text.lastIndexOf("\n");
+    if (lastNl >= cache.rawPrefix.length && !hasUnclosedEscapeInRange(text, cache.rawPrefix.length, lastNl + 1)) {
+      const splitClean = cleaned.lastIndexOf("\n");
+      if (splitClean >= 0) {
+        return {
+          cleaned,
+          cache: {
+            rawPrefix: text.slice(0, lastNl + 1),
+            cleanedPrefix: cleaned.slice(0, splitClean + 1),
+          },
+        };
+      }
+    }
+    return { cleaned, cache };
+  }
+
+  const cleaned = cleanTerminalText(text);
+  const lastNl = text.lastIndexOf("\n");
+  if (lastNl >= 0 && !hasUnclosedEscapeInRange(text, 0, lastNl + 1)) {
+    const splitClean = cleaned.lastIndexOf("\n");
+    if (splitClean >= 0) {
+      return {
+        cleaned,
+        cache: {
+          rawPrefix: text.slice(0, lastNl + 1),
+          cleanedPrefix: cleaned.slice(0, splitClean + 1),
+        },
+      };
+    }
+  }
+  return { cleaned, cache: { rawPrefix: "", cleanedPrefix: "" } };
 }
 
 /** Sanitize a single-line inline display string. */
 export function cleanInlineText(text: string): string {
-  return cleanTerminalText(text)
-    .replace(/[\r\n]+/gu, " ")
-    .trim();
+  const len = text.length;
+  if (len === 0) return "";
+  // Fast path: printable ASCII without leading/trailing spaces or line breaks.
+  if (text.charCodeAt(0) > 0x20 && text.charCodeAt(len - 1) > 0x20) {
+    let i = 0;
+    while (i < len) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x20 && c <= 0x7e) i++;
+      else break;
+    }
+    if (i === len) return text;
+  }
+  const cleaned = cleanTerminalText(text);
+  const collapsed = cleaned.includes("\n") || cleaned.includes("\r")
+    ? cleaned.replace(/[\r\n]+/gu, " ")
+    : cleaned;
+  return collapsed.trim();
 }
 
 /** Concatenate all text blocks from a Pi tool result content array. */
 export function extractResultText(content: readonly { type: string; text?: string }[] | undefined): string {
-  return (content ?? [])
-    .filter(block => block.type === "text" && typeof block.text === "string")
-    .map(block => block.text!)
-    .join("\n");
+  if (!content || content.length === 0) return "";
+  let first: string | undefined;
+  let parts: string[] | undefined;
+  for (let i = 0; i < content.length; i++) {
+    const block = content[i]!;
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    if (first === undefined) {
+      first = block.text;
+    } else {
+      if (!parts) parts = [first];
+      parts.push(block.text);
+    }
+  }
+  if (parts) return parts.join("\n");
+  return first ?? "";
 }
 
 /** Return true when Pi tool details report any truncation or limit metadata. */
@@ -76,23 +272,24 @@ export function parseExploreOutput(
   details: unknown,
   args: Record<string, unknown>,
 ): ParsedExploreOutput {
-  const normalized = raw.replace(/\r\n/gu, "\n");
+  const normalized = raw.includes("\r\n") ? raw.replace(/\r\n/gu, "\n") : raw;
   const trimmed = normalized.trim();
   if (!trimmed) {
     return { bodyLines: [], notices: [], itemCount: 0, hasGrepContext: false };
   }
-  if (!hasTruncationMetadata(details) && trimmed === EXPLORE_EMPTY_SENTINEL[kind]) {
+  const hasTruncation = hasTruncationMetadata(details);
+  if (!hasTruncation && trimmed === EXPLORE_EMPTY_SENTINEL[kind]) {
     return { emptySentinel: trimmed, bodyLines: [], notices: [], itemCount: 0, hasGrepContext: false };
   }
 
   let bodyLines = normalized.split("\n");
   let notices: string[] = [];
-  if (hasTruncationMetadata(details)) {
+  if (hasTruncation) {
     const trimmedLines = normalized.trimEnd().split("\n");
     const sepIndex = trimmedLines.lastIndexOf("");
     if (sepIndex > 0) {
       const tail = trimmedLines.slice(sepIndex + 1).map(cleanInlineText).filter(Boolean);
-      if (tail.length > 0 && tail.every(line => line.startsWith("[") && line.endsWith("]"))) {
+      if (tail.length > 0 && tail.every((line) => line.startsWith("[") && line.endsWith("]"))) {
         bodyLines = trimmedLines.slice(0, sepIndex);
         notices = tail;
       }
@@ -100,11 +297,13 @@ export function parseExploreOutput(
   }
 
   const hasGrepContext = kind === "grep" && typeof args.context === "number" && args.context > 0;
-  const itemCount = bodyLines.filter((line) => {
-    const lineTrimmed = line.trim();
-    if (lineTrimmed.length === 0) return false;
-    return !(hasGrepContext && lineTrimmed === "--");
-  }).length;
+  let itemCount = 0;
+  for (let i = 0; i < bodyLines.length; i++) {
+    const lineTrimmed = bodyLines[i]!.trim();
+    if (lineTrimmed.length === 0) continue;
+    if (hasGrepContext && lineTrimmed === "--") continue;
+    itemCount++;
+  }
   return { bodyLines, notices, itemCount, hasGrepContext };
 }
 
@@ -116,11 +315,24 @@ export function wrapExpandedLines(
 ): string[] {
   const out: string[] = [];
   const safeContentWidth = Math.max(1, contentWidth);
-  for (const line of lines) {
-    const cleaned = cleanTerminalText(line);
-    const wrapped = cleaned ? wrapTextWithAnsi(cleaned, safeContentWidth) : [""];
-    for (const segment of wrapped.length > 0 ? wrapped : [""]) {
-      out.push(renderSegment(segment, out.length === 0));
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = cleanTerminalText(lines[i]!);
+    if (!cleaned) {
+      out.push(renderSegment("", out.length === 0));
+      continue;
+    }
+    const fastW = fastVisibleWidth(cleaned);
+    if (fastW >= 0 && fastW <= safeContentWidth) {
+      out.push(renderSegment(cleaned, out.length === 0));
+      continue;
+    }
+    const wrapped = wrapTextWithAnsiFast(cleaned, safeContentWidth);
+    if (wrapped.length === 0) {
+      out.push(renderSegment("", out.length === 0));
+    } else {
+      for (let j = 0; j < wrapped.length; j++) {
+        out.push(renderSegment(wrapped[j]!, out.length === 0));
+      }
     }
   }
   return out;

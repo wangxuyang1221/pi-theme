@@ -11,13 +11,19 @@ const MIN_CALIBRATION_FACTOR = 0.67;
 const MAX_CALIBRATION_FACTOR = 1.5;
 const CALIBRATION_ALPHA = 0.2;
 
+/** Precomputed integer milli-token weights for ASCII code points 0x00..0x7F. */
+export const ASCII_MILLI_TOKENS = new Uint16Array(128);
+for (let c = 0; c < 128; c++) {
+  if ((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)) ASCII_MILLI_TOKENS[c] = 240;
+  else if (c >= 0x30 && c <= 0x39) ASCII_MILLI_TOKENS[c] = 340;
+  else if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) ASCII_MILLI_TOKENS[c] = 120;
+  else ASCII_MILLI_TOKENS[c] = 450;
+}
+
 /** Return estimated token weight in integer milli-tokens for one decoded Unicode scalar. */
 export function scalarMilliTokens(codePoint: number): number {
   if (codePoint < 0x80) {
-    if ((codePoint >= 0x41 && codePoint <= 0x5a) || (codePoint >= 0x61 && codePoint <= 0x7a)) return 240;
-    if (codePoint >= 0x30 && codePoint <= 0x39) return 340;
-    if (codePoint === 0x20 || codePoint === 0x09 || codePoint === 0x0a || codePoint === 0x0d) return 120;
-    return 450;
+    return codePoint >= 0 ? ASCII_MILLI_TOKENS[codePoint]! : 450;
   }
   if (
     (codePoint >= 0x3400 && codePoint <= 0x4dbf)
@@ -38,6 +44,10 @@ export function scalarMilliTokens(codePoint: number): number {
 export class ScalarTokenCounter {
   private pendingHigh = 0;
 
+  get hasPendingHigh(): boolean {
+    return this.pendingHigh !== 0;
+  }
+
   pushCodeUnit(codeUnit: number): number {
     let milli = 0;
     if (this.pendingHigh !== 0) {
@@ -48,6 +58,9 @@ export class ScalarTokenCounter {
       }
       this.pendingHigh = 0;
       milli += REPLACEMENT_CHAR_MILLI;
+    }
+    if (codeUnit < 0x80) {
+      return milli + (codeUnit >= 0 ? ASCII_MILLI_TOKENS[codeUnit]! : 450);
     }
     if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
       this.pendingHigh = codeUnit;
@@ -60,10 +73,45 @@ export class ScalarTokenCounter {
   }
 
   push(text: string): number {
+    const len = text.length;
     let milli = 0;
-    for (let index = 0; index < text.length; index++) {
-      milli += this.pushCodeUnit(text.charCodeAt(index));
+    let pendingHigh = this.pendingHigh;
+    let i = 0;
+    if (pendingHigh === 0) {
+      while (i < len) {
+        const c = text.charCodeAt(i);
+        if (c < 0x80) {
+          milli += ASCII_MILLI_TOKENS[c]!;
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i === len) return milli;
     }
+    for (; i < len; i++) {
+      const codeUnit = text.charCodeAt(i);
+      if (pendingHigh !== 0) {
+        if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+          const codePoint = 0x10000 + ((pendingHigh - 0xd800) << 10) + (codeUnit - 0xdc00);
+          pendingHigh = 0;
+          milli += scalarMilliTokens(codePoint);
+          continue;
+        }
+        pendingHigh = 0;
+        milli += REPLACEMENT_CHAR_MILLI;
+      }
+      if (codeUnit < 0x80) {
+        milli += ASCII_MILLI_TOKENS[codeUnit]!;
+      } else if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
+        pendingHigh = codeUnit;
+      } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
+        milli += REPLACEMENT_CHAR_MILLI;
+      } else {
+        milli += scalarMilliTokens(codeUnit);
+      }
+    }
+    this.pendingHigh = pendingHigh;
     return milli;
   }
 
@@ -76,8 +124,21 @@ export class ScalarTokenCounter {
 
 /** Estimate token weight in milli-tokens for a complete string. */
 export function estimateTextMilliTokens(text: string): number {
+  const len = text.length;
+  let milli = 0;
+  let i = 0;
+  while (i < len) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) {
+      milli += ASCII_MILLI_TOKENS[c]!;
+      i++;
+    } else {
+      break;
+    }
+  }
+  if (i === len) return milli;
   const counter = new ScalarTokenCounter();
-  return counter.push(text) + counter.flush();
+  return milli + counter.push(i === 0 ? text : text.slice(i)) + counter.flush();
 }
 
 export interface CalibrationObservation {

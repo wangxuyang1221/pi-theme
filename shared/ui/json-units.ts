@@ -1,4 +1,4 @@
-import { ScalarTokenCounter } from "./token-estimator.js";
+import { ASCII_MILLI_TOKENS, ScalarTokenCounter } from "./token-estimator.js";
 
 /** Count JSON syntax and decoded string milli-tokens without retaining the input. */
 export class JsonUnits {
@@ -10,48 +10,78 @@ export class JsonUnits {
 
   push(text: string): number {
     let milli = 0;
-    for (let index = 0; index < text.length; index++) {
-      milli += this.consume(text.charCodeAt(index));
+    let quoted = this.quoted;
+    let escaped = this.escaped;
+    let unicodeRemaining = this.unicodeRemaining;
+    let unicodeValue = this.unicodeValue;
+    const counter = this.counter;
+    const len = text.length;
+
+    for (let index = 0; index < len; index++) {
+      const codeUnit = text.charCodeAt(index);
+      if (unicodeRemaining > 0) {
+        const digit = hexDigit(codeUnit);
+        if (digit >= 0) {
+          unicodeValue = (unicodeValue << 4) | digit;
+          unicodeRemaining--;
+          if (unicodeRemaining === 0) {
+            milli += counter.pushCodeUnit(unicodeValue);
+          }
+          continue;
+        }
+        unicodeRemaining = 0;
+        unicodeValue = 0;
+      }
+      if (escaped) {
+        escaped = false;
+        if (codeUnit === 0x75) {
+          unicodeRemaining = 4;
+          unicodeValue = 0;
+          continue;
+        }
+        const decoded = decodeEscape(codeUnit);
+        milli += decoded < 0x80 && !counter.hasPendingHigh
+          ? ASCII_MILLI_TOKENS[decoded]!
+          : counter.pushCodeUnit(decoded);
+        continue;
+      }
+      if (quoted) {
+        if (codeUnit === 0x5c) {
+          escaped = true;
+          continue;
+        }
+        if (codeUnit === 0x22) {
+          quoted = false;
+          milli += counter.hasPendingHigh ? counter.pushCodeUnit(0x22) : 450;
+          continue;
+        }
+        milli += codeUnit < 0x80 && !counter.hasPendingHigh
+          ? ASCII_MILLI_TOKENS[codeUnit]!
+          : counter.pushCodeUnit(codeUnit);
+        continue;
+      }
+      if (codeUnit === 0x22) {
+        quoted = true;
+        milli += counter.hasPendingHigh ? counter.pushCodeUnit(0x22) : 450;
+        continue;
+      }
+      if (codeUnit === 0x20 || codeUnit === 0x09 || codeUnit === 0x0a || codeUnit === 0x0d) {
+        continue;
+      }
+      milli += codeUnit < 0x80 && !counter.hasPendingHigh
+        ? ASCII_MILLI_TOKENS[codeUnit]!
+        : counter.pushCodeUnit(codeUnit);
     }
+
+    this.quoted = quoted;
+    this.escaped = escaped;
+    this.unicodeRemaining = unicodeRemaining;
+    this.unicodeValue = unicodeValue;
     return milli;
   }
 
   flush(): number {
     return this.counter.flush();
-  }
-
-  private consume(codeUnit: number): number {
-    if (this.unicodeRemaining > 0) {
-      const digit = hexDigit(codeUnit);
-      if (digit >= 0) {
-        this.unicodeValue = (this.unicodeValue << 4) | digit;
-        this.unicodeRemaining--;
-        return this.unicodeRemaining === 0 ? this.counter.pushCodeUnit(this.unicodeValue) : 0;
-      }
-      this.unicodeRemaining = 0;
-      this.unicodeValue = 0;
-    }
-    if (this.escaped) return this.consumeEscape(codeUnit);
-    if (this.quoted && codeUnit === 0x5c) {
-      this.escaped = true;
-      return 0;
-    }
-    if (codeUnit === 0x22) {
-      this.quoted = !this.quoted;
-      return this.counter.pushCodeUnit(0x22);
-    }
-    if (!this.quoted && isJsonWhitespace(codeUnit)) return 0;
-    return this.counter.pushCodeUnit(codeUnit);
-  }
-
-  private consumeEscape(codeUnit: number): number {
-    this.escaped = false;
-    if (codeUnit === 0x75) {
-      this.unicodeRemaining = 4;
-      this.unicodeValue = 0;
-      return 0;
-    }
-    return this.counter.pushCodeUnit(decodeEscape(codeUnit));
   }
 }
 
@@ -146,10 +176,6 @@ function isUnserializable(value: unknown): boolean {
 
 function pushQuotedString(counter: ScalarTokenCounter, text: string): number {
   return counter.pushCodeUnit(0x22) + counter.push(text) + counter.pushCodeUnit(0x22);
-}
-
-function isJsonWhitespace(codeUnit: number): boolean {
-  return codeUnit === 0x20 || codeUnit === 0x09 || codeUnit === 0x0a || codeUnit === 0x0d;
 }
 
 function hexDigit(codeUnit: number): number {
