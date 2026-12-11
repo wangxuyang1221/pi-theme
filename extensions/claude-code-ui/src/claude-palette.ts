@@ -1,7 +1,6 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { fastVisibleWidth } from "../../../shared/ui/layout.js";
-import { canMemoizeTheme, hasOwnThemeMethodOverride } from "../../../shared/ui/syntax-palette.js";
+import { measureVisibleWidth } from "../../../shared/ui/layout.js";
+import { getThemeMemoToken } from "../../../shared/ui/syntax-palette.js";
 
 export const CLAUDE_RGB = {
   terracotta: [222, 127, 93],
@@ -92,31 +91,53 @@ export function renderShimmerText(text: string, step: number, theme: Theme): str
 }
 
 /** Fast display width with exact fallback to host `visibleWidth`. */
-export function measureWidth(text: string): number {
-  const fast = fastVisibleWidth(text);
-  return fast >= 0 ? fast : visibleWidth(text);
-}
+export const measureWidth = measureVisibleWidth;
 
 const MAX_INTERNED_THEME_KEYS = 4096;
+const FG_PAIR_SENTINEL = "\0";
+const fgPairByToken = new WeakMap<object, Map<string, readonly [string, string]>>();
 
 /**
- * Memoize compact theme fingerprints per unmodified host `Theme` instance while
- * always probing proxies, plain stubs, and monkey-patched themes live.
+ * Return cached `[open, close]` ANSI wrappers for `theme.fg(color, text)` on unmodified
+ * host `Theme` instances (including Pi's global `theme` Proxy), or `undefined` for custom stubs.
+ */
+export function getThemeFgPair(
+  theme: Theme,
+  color: Parameters<Theme["fg"]>[0],
+  themeToken: object | undefined = getThemeMemoToken(theme),
+): readonly [string, string] | undefined {
+  if (themeToken === undefined) return undefined;
+  let byColor = fgPairByToken.get(themeToken);
+  let pair = byColor?.get(color);
+  if (pair === undefined) {
+    const sample = theme.fg(color, FG_PAIR_SENTINEL);
+    const idx = sample.indexOf(FG_PAIR_SENTINEL);
+    if (idx === -1) return undefined;
+    pair = [sample.slice(0, idx), sample.slice(idx + 1)] as const;
+    if (byColor === undefined) {
+      byColor = new Map();
+      fgPairByToken.set(themeToken, byColor);
+    }
+    byColor.set(color, pair);
+  }
+  return pair;
+}
+
+/**
+ * Memoize compact theme fingerprints per unmodified host `Theme` instance and Pi's
+ * global `theme` Proxy while always probing custom proxies, stubs, and monkey-patched themes live.
  */
 export function createThemeKeyMemo(
   prefix: string,
   computePayload: (theme: Theme) => string,
 ): (theme: Theme) => string {
-  const idByTheme = new WeakMap<Theme, string>();
+  const idByToken = new WeakMap<object, string>();
   const idByPayload = new Map<string, string>();
   let nextId = 0;
 
   return (theme: Theme): string => {
-    let id = theme && typeof theme === "object" ? idByTheme.get(theme) : undefined;
-    if (id !== undefined && hasOwnThemeMethodOverride(theme)) {
-      idByTheme.delete(theme);
-      id = undefined;
-    }
+    const token = getThemeMemoToken(theme);
+    let id = token !== undefined ? idByToken.get(token) : undefined;
     if (id === undefined) {
       const payload = computePayload(theme);
       id = idByPayload.get(payload);
@@ -127,8 +148,8 @@ export function createThemeKeyMemo(
         id = `${prefix}${nextId++}`;
         idByPayload.set(payload, id);
       }
-      if (canMemoizeTheme(theme)) {
-        idByTheme.set(theme, id);
+      if (token !== undefined) {
+        idByToken.set(token, id);
       }
     }
     return id;

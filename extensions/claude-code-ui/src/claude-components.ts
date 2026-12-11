@@ -25,6 +25,9 @@ import { CLAUDE_RGB, fgRgb, measureWidth, renderShimmerText } from "./claude-pal
 
 const SIDE_INSET = 1;
 const CLAUDE_PLACEHOLDER = 'Try "refactor retry backoff"';
+const ELLIPSIS_OPTS = { ellipsis: "…" } as const;
+const PAD_ELLIPSIS_OPTS = { pad: true, ellipsis: "…" } as const;
+const SHORT_ESCAPE_OPTS = { shortEscape: true } as const;
 
 const CLAWD_LINES = [
   " ▐▛███▜▌ ",
@@ -43,7 +46,7 @@ const CLAUDE_VERBS = [
 ] as const;
 
 function centerText(text: string, width: number): string {
-  const fitted = fitToWidth(text, width, { ellipsis: "…" });
+  const fitted = fitToWidth(text, width, ELLIPSIS_OPTS);
   const w = measureWidth(fitted);
   const left = Math.max(0, Math.floor((width - w) / 2));
   const right = Math.max(0, width - w - left);
@@ -58,16 +61,16 @@ function splitRowWithWidths(
   width: number,
   minGap = 2,
 ): string {
-  if (rw === 0) return fitToWidth(left, width, { ellipsis: "…" });
+  if (rw === 0) return fitToWidth(left, width, ELLIPSIS_OPTS);
   if (lw + minGap + rw <= width) {
     return left + " ".repeat(width - lw - rw) + right;
   }
   const roomForLeft = width - rw - minGap;
   if (roomForLeft >= 12) {
-    const clippedLeft = fitToWidth(left, roomForLeft, { ellipsis: "…" });
+    const clippedLeft = fitToWidth(left, roomForLeft, ELLIPSIS_OPTS);
     return clippedLeft + " ".repeat(Math.max(1, width - measureWidth(clippedLeft) - rw)) + right;
   }
-  return fitToWidth(left, width, { ellipsis: "…" });
+  return fitToWidth(left, width, ELLIPSIS_OPTS);
 }
 
 export function resolveDisplayUser(): string | undefined {
@@ -130,7 +133,7 @@ export function renderClaudeHeader(input: ClaudeHeaderInput): string[] {
 
   if (safeWidth < 78) {
     const colW = inner - 2;
-    const row = (content: string) => `${pad}${borderVert} ${fitToWidth(content, colW, { pad: true, ellipsis: "…" })} ${borderVert}`;
+    const row = (content: string) => `${pad}${borderVert} ${fitToWidth(content, colW, PAD_ELLIPSIS_OPTS)} ${borderVert}`;
     return [
       topLine,
       row(centerText(welcome, colW)),
@@ -183,8 +186,8 @@ export function renderClaudeHeader(input: ClaudeHeaderInput): string[] {
 
   const sep = theme.fg("borderMuted", "│");
   const body = leftRows.map((left, idx) => {
-    const l = fitToWidth(left, leftW, { pad: true, ellipsis: "…" });
-    const r = fitToWidth(rightRows[idx] ?? "", rightW - 1, { pad: true, ellipsis: "…" });
+    const l = fitToWidth(left, leftW, PAD_ELLIPSIS_OPTS);
+    const r = fitToWidth(rightRows[idx] ?? "", rightW - 1, PAD_ELLIPSIS_OPTS);
     return `${pad}${borderVert} ${l} ${sep} ${r}${borderVert}`;
   });
 
@@ -528,7 +531,7 @@ export function renderClaudeFooter(input: ClaudeFooterInput): string[] {
 
   const { theme, modelId, thinking, branch, contextPercent, rate, bashMode, speed } = input;
   const thinkingKey = input.thinkingKey ?? bindingText(input.keybindings, "app.thinking.cycle");
-  const interruptKey = input.interruptKey ?? bindingText(input.keybindings, "app.interrupt", { shortEscape: true });
+  const interruptKey = input.interruptKey ?? bindingText(input.keybindings, "app.interrupt", SHORT_ESCAPE_OPTS);
   const status = input.status
     ? (input.statusSanitized ? input.status : stripTerminalSequences(input.status).replace(/\s+/gu, " ").trim())
     : undefined;

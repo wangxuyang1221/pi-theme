@@ -431,4 +431,166 @@ describe("claude-code-ui performance cache parity contracts", () => {
       assert.notEqual(claudeToolPresentation.themeFingerprint(t1, false), colorFp);
     });
   });
+
+  test("O(1) Read and Bash steady-frame guards honor cache.clear(), live theme Proxy swaps, and caller mutations", () => {
+    activateTheme({}, "truecolor");
+    const readCache = new ToolRenderCache();
+    const readMembers: ReadMember[] = [];
+    const readGroup = { members: readMembers, version: 0 };
+    const readRow = {
+      id: "r-steady",
+      cache: readCache.scope(),
+      path: "src/app.ts",
+      fullPath: "src/app.ts",
+      status: "completed",
+      revision: 1,
+      content: [{ type: "text", text: "export const alpha = 1;\nexport const beta = 'hello';\n" }],
+      group: readGroup,
+    } as ReadMember;
+    readMembers.push(readRow);
+
+    const r1 = renderClaudeReadGroup(readRow, true, themeModule.theme, 100);
+    const r2 = renderClaudeReadGroup(readRow, true, themeModule.theme, 100);
+    assert.deepEqual(r2, r1);
+    r2.push("mutated");
+    assert.deepEqual(renderClaudeReadGroup(readRow, true, themeModule.theme, 100), r1);
+
+    // Live proxy recolor on syntaxKeyword & toolDiffContext invalidates both steady-frame and cross-call highlight caches.
+    activateTheme({ syntaxKeyword: "#11aa22", toolDiffContext: "#556677" }, "truecolor");
+    const rRecolored = renderClaudeReadGroup(readRow, true, themeModule.theme, 100);
+    assert.notDeepEqual(rRecolored, r1);
+
+    // Ephemeral fresh ReadRow (like nested codemode child) matches mounted row byte-for-byte.
+    const ephemeralMembers: ReadMember[] = [];
+    const ephemeralGroup = { members: ephemeralMembers, version: 0 };
+    const ephemeralRow = {
+      ...readRow,
+      cache: new ToolRenderCache().scope(),
+      group: ephemeralGroup,
+    } as ReadMember;
+    ephemeralMembers.push(ephemeralRow);
+    assert.deepEqual(renderClaudeReadGroup(ephemeralRow, true, themeModule.theme, 100), rRecolored);
+
+    // cache.clear() invalidates the steady-frame guard cleanly.
+    readCache.clear();
+    assert.deepEqual(renderClaudeReadGroup(readRow, true, themeModule.theme, 100), rRecolored);
+
+    // Bash group steady-frame guard + live Proxy swap + cache.clear().
+    activateTheme({}, "truecolor");
+    const bashCache = new ToolRenderCache();
+    const bashMember: BashMember = {
+      id: "b-steady",
+      cache: bashCache.scope(),
+      group: undefined!,
+      command: "pnpm test",
+      commandRevision: 1,
+      outputRevision: 1,
+      status: "completed",
+      content: [{ type: "text", text: " \x1b[32m✓\x1b[0m suite ok\nline two\n" }],
+    };
+    const bashGroup: BashGroup = { members: [bashMember] };
+    bashMember.group = bashGroup;
+
+    const b1 = renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o");
+    const b2 = renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o");
+    assert.deepEqual(b2, b1);
+    b2.push("mutated");
+    assert.deepEqual(renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o"), b1);
+
+    activateTheme({ toolOutput: "#223344" }, "truecolor");
+    const bRecolored = renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o");
+    assert.notDeepEqual(bRecolored, b1);
+    bashCache.clear();
+    assert.deepEqual(renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o"), bRecolored);
+  });
+
+  test("incremental Bash wrapping and plain-ASCII fast path match fresh renders across edge cases", () => {
+    const theme = activateTheme({}, "truecolor");
+    const cache = new ToolRenderCache();
+    const member: BashMember = {
+      id: "bash-wrap-edge",
+      cache: cache.scope(),
+      group: undefined!,
+      command: "node run.mjs",
+      commandRevision: 1,
+      outputRevision: 0,
+      status: "running",
+      content: [{ type: "text", text: "" }],
+    };
+    const group: BashGroup = { members: [member] };
+    member.group = group;
+
+    const chunks = [
+      "    short line 1\n    \x1b[32m✓\x1b[0m unicode symbol line with trailing words that will wrap cleanly at narrow width\n",
+      "    a   b   superlongunbreakabletoken0123456789abcdefghijklmnopqrstuvwxyz0123456789\n",
+      "        \n\n    trailing blank then line\n",
+      "  dedent shrink triggers rebuild\n中文宽度测试 line with CJK and emoji 🚀\n",
+      "zero-indent line " + "token ".repeat(20) + "\n",
+    ];
+
+    let acc = "";
+    for (let idx = 0; idx < chunks.length; idx++) {
+      acc += chunks[idx]!;
+      member.content = [{ type: "text", text: acc }];
+      member.outputRevision++;
+      if (idx === chunks.length - 1) {
+        member.status = "failed";
+        acc += "\nCommand exited with code 2";
+        member.content = [{ type: "text", text: acc }];
+        member.outputRevision++;
+      }
+
+      const freshMember: BashMember = {
+        ...member,
+        id: "fresh-edge",
+        cache: new ToolRenderCache().scope(),
+        group: undefined!,
+      };
+      freshMember.group = { members: [freshMember] };
+
+      for (const expanded of [false, true]) {
+        for (const width of [120, 80, 42, 16]) {
+          assert.deepEqual(
+            renderClaudeBashGroup(group, expanded, theme, width, "ctrl+o"),
+            renderClaudeBashGroup(freshMember.group, expanded, theme, width, "ctrl+o"),
+            `bash fast-wrap parity mismatch chunk=${idx} expanded=${expanded} width=${width}`,
+          );
+        }
+      }
+    }
+  });
+
+  test("renderClaudeDiff fast path matches fallback path across widths, truncation, and theme changes", () => {
+    const t1 = activateTheme({}, "truecolor");
+    const t2 = loadTheme({ toolSuccessBg: "#112211", toolErrorBg: "#221111", toolDiffContext: "#aabbcc" }, "truecolor");
+    // Proxy wrapper forces getThemeMemoToken(theme) === undefined so we compare fast path vs exact fallback path.
+    const makeUnmemoized = (base: Theme): Theme => new Proxy(base, {
+      get(target, prop, receiver) {
+        if (prop === "fg") return (c: Parameters<Theme["fg"]>[0], s: string) => target.fg(c, s);
+        const val = Reflect.get(target, prop, receiver);
+        return typeof val === "function" ? val.bind(target) : val;
+      },
+    });
+
+    const lines = [
+      { kind: "hunk" as const, lineNumber: undefined, text: "@@ -1,5 +1,5 @@" },
+      { kind: "context" as const, lineNumber: 1, text: "export function compute(x: number): number {" },
+      { kind: "removed" as const, lineNumber: 2, text: "  return x * 2; // old implementation with a longer comment tail" },
+      { kind: "added" as const, lineNumber: 2, text: "  return x * 3; // new implementation with a longer comment tail" },
+      { kind: "added" as const, lineNumber: 3, text: "  // 中文注释与宽字符校验 🚀" },
+      { kind: "context" as const, lineNumber: 4, text: "" },
+      { kind: "context" as const, lineNumber: 5, text: "}" },
+    ];
+
+    for (const active of [t1, t2]) {
+      const unmemoized = makeUnmemoized(active);
+      for (const pureWrite of [false, true]) {
+        for (const width of [120, 80, 45, 18]) {
+          const fast = renderClaudeDiff(lines, active, width, "src/compute.ts", 2, pureWrite);
+          const fallback = renderClaudeDiff(lines, unmemoized, width, "src/compute.ts", 2, pureWrite);
+          assert.deepEqual(fast, fallback, `diff fast-path mismatch pureWrite=${pureWrite} width=${width}`);
+        }
+      }
+    }
+  });
 });

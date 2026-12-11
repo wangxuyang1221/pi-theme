@@ -13,6 +13,8 @@ import { normalizeWidth } from "../../../shared/ui/layout.js";
 import { renderClaudeFooter } from "./claude-components.js";
 import { createThemeKeyMemo } from "./claude-palette.js";
 
+const SHORT_ESCAPE_OPTS = { shortEscape: true } as const;
+
 /** Every theme color `renderClaudeFooter` paints, including `fgRgb` fallbacks. */
 const FOOTER_THEME_TOKENS = ["dim", "muted", "warning", "error", "accent", "bashMode", "text"] as const;
 
@@ -71,7 +73,7 @@ export class ClaudeFooter implements Component {
     const rawStatus = this.options.getExtensionStatuses().get("status") ?? "";
     // Resolve hint text by value: hosts may rebind keys in place on the same manager.
     const thinkingKey = bindingText(keybindings, "app.thinking.cycle");
-    const interruptKey = bindingText(keybindings, "app.interrupt", { shortEscape: true });
+    const interruptKey = bindingText(keybindings, "app.interrupt", SHORT_ESCAPE_OPTS);
     const noColor = isNoColorEnv();
     const appearance = theme.appearance ?? "dark";
     const themeKey = noColor ? "nc" : footerColorThemeKey(theme);
