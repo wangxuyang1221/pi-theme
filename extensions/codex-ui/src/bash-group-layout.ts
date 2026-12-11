@@ -52,7 +52,7 @@ interface MemberAnalysis {
 interface PhysicalIncrementalState {
   rawPrefix: string;
   cleanPrefixLines: string[];
-  lastReturnedLines: readonly string[];
+  lastReturnedSourceId: number;
 }
 
 interface ExpandedCaptureCache {
@@ -65,8 +65,9 @@ interface ExpandedCaptureCache {
 }
 
 interface SourceMeta {
+  sourceId: number;
   finalizedLen: number;
-  prevSource?: readonly string[];
+  prevSourceId?: number;
   unchangedPrefixLen: number;
 }
 
@@ -88,7 +89,7 @@ interface CachedCmdRender {
 }
 
 interface CompactCaptureCheckpoint {
-  source: readonly string[];
+  sourceId: number;
   finalizedLen: number;
   seenNonBlank: boolean;
   pendingBlankLine: string | undefined;
@@ -100,7 +101,7 @@ interface CompactCaptureCheckpoint {
 }
 
 interface ExpandedStreamState {
-  source: readonly string[];
+  sourceId: number;
   finalizedLen: number;
   seenNonBlank: boolean;
   pendingBlankLine: string | undefined;
@@ -152,6 +153,8 @@ interface SteadyBashCache {
   truncated?: readonly boolean[];
   lines: string[];
 }
+
+let nextPhysicalSourceId = 0;
 
 const rawTails = new WeakMap<readonly string[], RawTail>();
 const sourceMeta = new WeakMap<readonly string[], SourceMeta>();
@@ -375,7 +378,7 @@ function physical(member: BashMember): string[] {
         const cleanSuffix = clean(suffix);
         const suffixCleanLines = cleanSuffix.split("\n");
         const prevFinalizedLen = prev.cleanPrefixLines.length;
-        const prevReturned = prev.lastReturnedLines;
+        const prevSourceId = prev.lastReturnedSourceId;
         const lines = new Array<string>(prevFinalizedLen + suffixCleanLines.length);
         for (let i = 0; i < prevFinalizedLen; i++) lines[i] = prev.cleanPrefixLines[i]!;
         for (let i = 0; i < suffixCleanLines.length; i++) lines[prevFinalizedLen + i] = suffixCleanLines[i]!;
@@ -387,10 +390,16 @@ function physical(member: BashMember): string[] {
           prev.rawPrefix = firstText.slice(0, prev.rawPrefix.length + lastNlInSuffix + 1);
           for (let i = 0; i < suffixCleanLines.length - 1; i++) prev.cleanPrefixLines.push(suffixCleanLines[i]!);
         }
-        prev.lastReturnedLines = lines;
+        const sourceId = ++nextPhysicalSourceId;
+        prev.lastReturnedSourceId = sourceId;
+        const finalizedLen = prev.cleanPrefixLines.length;
+        if (member.status !== "running" && member.status !== "pending") {
+          incrementalPhysical.delete(member);
+        }
         sourceMeta.set(lines, {
-          finalizedLen: prev.cleanPrefixLines.length,
-          prevSource: prevReturned,
+          sourceId,
+          finalizedLen,
+          prevSourceId,
           unchangedPrefixLen: prevFinalizedLen,
         });
         return lines;
@@ -404,12 +413,14 @@ function physical(member: BashMember): string[] {
         const lastNl = firstText.lastIndexOf("\n");
         if (lastNl >= 0 && lines.length > 0 && !hasUnclosedEscapeInRange(firstText, 0, lastNl + 1)) {
           const cleanPrefixLines = lines.slice(0, lines.length - 1);
+          const sourceId = ++nextPhysicalSourceId;
           incrementalPhysical.set(member, {
             rawPrefix: firstText.slice(0, lastNl + 1),
             cleanPrefixLines,
-            lastReturnedLines: lines,
+            lastReturnedSourceId: sourceId,
           });
           sourceMeta.set(lines, {
+            sourceId,
             finalizedLen: cleanPrefixLines.length,
             unchangedPrefixLen: 0,
           });
@@ -539,7 +550,7 @@ function captureCompactEncoded(member: BashMember, analysis: MemberAnalysis): st
     const cp = compactCheckpointCache.get(member);
     if (
       cp !== undefined
-      && meta.prevSource === cp.source
+      && meta.prevSourceId === cp.sourceId
       && meta.unchangedPrefixLen === cp.finalizedLen
       && bodyEnd >= cp.finalizedLen
     ) {
@@ -589,17 +600,21 @@ function captureCompactEncoded(member: BashMember, analysis: MemberAnalysis): st
   } else if (canCheckpoint) {
     const cpLen = meta.finalizedLen;
     if (startIdx < cpLen) scanRange(startIdx, cpLen);
-    compactCheckpointCache.set(member, {
-      source,
-      finalizedLen: cpLen,
-      seenNonBlank,
-      pendingBlankLine,
-      shared,
-      total,
-      t0,
-      t1,
-      t2,
-    });
+    if (member.status === "running" || member.status === "pending") {
+      compactCheckpointCache.set(member, {
+        sourceId: meta.sourceId,
+        finalizedLen: cpLen,
+        seenNonBlank,
+        pendingBlankLine,
+        shared,
+        total,
+        t0,
+        t1,
+        t2,
+      });
+    } else {
+      compactCheckpointCache.delete(member);
+    }
     if (cpLen < bodyEnd) scanRange(cpLen, bodyEnd);
   } else {
     scanRange(startIdx, bodyEnd);
@@ -716,7 +731,7 @@ function renderExpandedOutput(
     if (
       prev !== undefined
       && prev.cpStyledLen >= 1
-      && meta.prevSource === prev.source
+      && meta.prevSourceId === prev.sourceId
       && meta.unchangedPrefixLen === prev.finalizedLen
       && bodyEnd >= prev.finalizedLen
       && prev.width === width
@@ -794,9 +809,9 @@ function renderExpandedOutput(
             nextCpStyledLen = out.length;
           }
         }
-        if (nextFinalizedLen > 0 && nextCpStyledLen >= 1) {
+        if ((member.status === "running" || member.status === "pending") && nextFinalizedLen > 0 && nextCpStyledLen >= 1) {
           expandedStreamCache.set(member, {
-            source,
+            sourceId: meta.sourceId,
             finalizedLen: nextFinalizedLen,
             seenNonBlank: nextCpSeenNonBlank,
             pendingBlankLine: nextCpPendingBlank,
@@ -958,9 +973,9 @@ function renderExpandedOutput(
 
   expandedCaptureCache.set(source, { bodyEnd, skipStart, skipEnd, captured, lineWidths, maxFastWidth });
 
-  if (cpFinalizedLen > 0 && cpStyledLen >= 1) {
+  if ((member.status === "running" || member.status === "pending") && meta !== undefined && cpFinalizedLen > 0 && cpStyledLen >= 1) {
     expandedStreamCache.set(member, {
-      source,
+      sourceId: meta.sourceId,
       finalizedLen: cpFinalizedLen,
       seenNonBlank: cpSeenNonBlank,
       pendingBlankLine: cpPendingBlank,

@@ -1115,16 +1115,27 @@ function updateCleanedBashLines(
     ) {
       const suffix = rawText.slice(prevRawPrefix.length);
       const { cleaned: cleanedSuffix, cache: suffixCache } = cleanTerminalTextIncremental(suffix);
+      let tail: string;
       if (suffixCache.rawPrefix.length > 0 && suffixCache.cleanedPrefix.length > 0) {
         state.rawPrefix = rawText.slice(0, prevRawPrefix.length + suffixCache.rawPrefix.length);
         const committed = suffixCache.cleanedPrefix.slice(0, -1).split("\n");
         for (let i = 0; i < committed.length; i++) {
           prevPrefixLines.push(committed[i]!);
         }
-        state.tailLine = cleanedSuffix.slice(suffixCache.cleanedPrefix.length);
+        tail = cleanedSuffix.slice(suffixCache.cleanedPrefix.length);
       } else {
-        state.tailLine = cleanedSuffix;
+        tail = cleanedSuffix;
       }
+      if (tail.includes("\n")) {
+        const tailLines = tail.split("\n");
+        const lines = new Array<string>(prevPrefixLines.length + tailLines.length);
+        for (let i = 0; i < prevPrefixLines.length; i++) lines[i] = prevPrefixLines[i]!;
+        for (let i = 0; i < tailLines.length; i++) lines[prevPrefixLines.length + i] = tailLines[i]!;
+        state.hasAnyLines = true;
+        state.tailLine = "";
+        return { singleBlock: false, lines, singleText: rawText };
+      }
+      state.tailLine = tail;
       state.hasAnyLines = true;
       return { singleBlock: true, singleText: rawText };
     }
@@ -1139,12 +1150,30 @@ function updateCleanedBashLines(
       return { singleBlock: true, singleText: rawText };
     }
     if (cache.cleanedPrefix.length > 0) {
-      state.prefixLines = cache.cleanedPrefix.slice(0, -1).split("\n");
-      state.tailLine = cleaned.slice(cache.cleanedPrefix.length);
-    } else {
-      state.prefixLines = [];
-      state.tailLine = cleaned;
+      const prefixLines = cache.cleanedPrefix.slice(0, -1).split("\n");
+      const tail = cleaned.slice(cache.cleanedPrefix.length);
+      state.prefixLines = prefixLines;
+      if (tail.includes("\n")) {
+        const tailLines = tail.split("\n");
+        const lines = new Array<string>(prefixLines.length + tailLines.length);
+        for (let i = 0; i < prefixLines.length; i++) lines[i] = prefixLines[i]!;
+        for (let i = 0; i < tailLines.length; i++) lines[prefixLines.length + i] = tailLines[i]!;
+        state.hasAnyLines = true;
+        state.tailLine = "";
+        return { singleBlock: false, lines, singleText: rawText };
+      }
+      state.tailLine = tail;
+      state.hasAnyLines = true;
+      return { singleBlock: true, singleText: rawText };
     }
+    if (cleaned.includes("\n")) {
+      state.prefixLines = undefined;
+      state.hasAnyLines = false;
+      state.tailLine = "";
+      return { singleBlock: false, lines: cleaned.split("\n"), singleText: rawText };
+    }
+    state.prefixLines = [];
+    state.tailLine = cleaned;
     state.hasAnyLines = true;
     return { singleBlock: true, singleText: rawText };
   }

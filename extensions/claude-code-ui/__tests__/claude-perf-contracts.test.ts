@@ -593,4 +593,50 @@ describe("claude-code-ui performance cache parity contracts", () => {
       }
     }
   });
+
+  test("analyzeClaudeBash splits multi-line cleaned text when no cacheable prefix exists (initial and incremental)", () => {
+    const cases = [
+      { raw: "\x1b[?25lone\ntwo\n", expectedBody: ["[?25lone", "two"] },
+      { raw: "\x1b[?25lone\n\n\ntwo\n\n", expectedBody: ["[?25lone", "", "two"] },
+      { raw: "    \x1b[?25lone\n    \n    \n    two\n", expectedBody: ["[?25lone", "", "two"] },
+    ];
+
+    for (const { raw, expectedBody } of cases) {
+      const member: BashMember = {
+        id: "no-prefix-init",
+        cache: new ToolRenderCache().scope(),
+        group: undefined!,
+        command: "printf test",
+        commandRevision: 1,
+        outputRevision: 1,
+        status: "completed",
+        content: [{ type: "text", text: raw }],
+      };
+      member.group = { members: [member] };
+      assert.deepEqual(analyzeClaudeBash(member).body, expectedBody, `initial mismatch for ${JSON.stringify(raw)}`);
+    }
+
+    // Incremental suffix without cacheable prefix after a cached prefix must also split logical lines.
+    const streamMember: BashMember = {
+      id: "no-prefix-inc",
+      cache: new ToolRenderCache().scope(),
+      group: undefined!,
+      command: "printf inc",
+      commandRevision: 1,
+      outputRevision: 1,
+      status: "running",
+      content: [{ type: "text", text: "head\n" }],
+    };
+    streamMember.group = { members: [streamMember] };
+    assert.deepEqual(analyzeClaudeBash(streamMember).body, ["head"]);
+
+    streamMember.outputRevision = 2;
+    streamMember.content = [{ type: "text", text: "head\n\x1b[?25lone\n\n\ntwo\n" }];
+    assert.deepEqual(analyzeClaudeBash(streamMember).body, ["head", "[?25lone", "", "two"]);
+
+    streamMember.outputRevision = 3;
+    streamMember.status = "completed";
+    streamMember.content = [{ type: "text", text: "head\n\x1b[?25lone\n\n\ntwo\nthree\n" }];
+    assert.deepEqual(analyzeClaudeBash(streamMember).body, ["head", "[?25lone", "", "two", "three"]);
+  });
 });

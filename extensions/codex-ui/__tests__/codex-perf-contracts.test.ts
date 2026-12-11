@@ -486,3 +486,49 @@ test("Wave 3 codexTools.diff prepared resize and collapsed count caches match fr
     }
   }
 });
+
+test("renderBashGroup streaming updates do not retain superseded physical line arrays across revisions", () => {
+  const cache = new ToolRenderCache();
+  const group: { members: BashMember[]; version: number } = { members: [], version: 1 };
+  const member: BashMember = {
+    id: "b-mem",
+    cache: cache.scope(),
+    command: "seq 1 200",
+    commandRevision: 1,
+    outputRevision: 0,
+    status: "running",
+    content: [{ type: "text", text: "" }],
+    group,
+  };
+  group.members.push(member);
+
+  let acc = "";
+  for (let i = 1; i <= 120; i++) {
+    acc += `  line ${i}\n`;
+    member.outputRevision = i;
+    member.content = [{ type: "text", text: acc }];
+    renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+    renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+  }
+
+  // Transition to completed releases incremental streaming state and matches a fresh render byte-for-byte.
+  member.status = "completed";
+  member.outputRevision++;
+  const settledCompact = renderBashGroup(group, false, codexTheme, 90, "ctrl+o");
+  const settledExpanded = renderBashGroup(group, true, codexTheme, 90, "ctrl+o");
+
+  const freshCache = new ToolRenderCache();
+  const freshGroup: { members: BashMember[]; version: number } = { members: [], version: 1 };
+  freshGroup.members.push({
+    id: "b-mem",
+    cache: freshCache.scope(),
+    command: "seq 1 200",
+    commandRevision: 1,
+    outputRevision: 1,
+    status: "completed",
+    content: [{ type: "text", text: acc }],
+    group: freshGroup,
+  });
+  assert.deepEqual(settledCompact, renderBashGroup(freshGroup as BashGroup, false, codexTheme, 90, "ctrl+o"));
+  assert.deepEqual(settledExpanded, renderBashGroup(freshGroup as BashGroup, true, codexTheme, 90, "ctrl+o"));
+});
