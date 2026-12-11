@@ -1,0 +1,7 @@
+# Feature map
+
+[Terminal journey](terminal.md) 覆盖发布包安装、欢迎区、提示舱、消息、原生工具、重载改键和 Pi 1.8.0 宿主边界，在普通和全屏终端分别运行。
+
+[Working](working.md) 将真实 Pi 生命周期事件与终端帧配对，覆盖流式动画、速率、任务取消、重试、上下文压缩和渲染模式切换。
+
+[MCP, discovery and Codemode](../../verify-pi-codex-ui/features/remote-tools.md) 覆盖资源发现、直接 MCP、嵌套工具、圆角 Inspector 和 HTML 导出，在普通、全屏和无色终端分别运行。

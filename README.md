@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-为 [Pi Coding Agent](https://github.com/earendil-works/pi) 提供两个可独立安装的终端界面插件。每个插件自带布局和配色。
+为 [Pi Coding Agent](https://github.com/earendil-works/pi) 提供三个可独立安装的终端界面插件。每个插件自带布局和配色。
 
 ## Requirements
 
@@ -14,7 +14,7 @@
 
 ## Install
 
-先构建仓库，再选择一个界面插件安装。两个插件都接管编辑器、底栏和工具渲染，每个 Pi 会话只启用一个。
+先构建仓库，再选择一个界面插件安装。各界面插件都接管编辑器、底栏和工具渲染，每个 Pi 会话只启用一个。
 
 ```bash
 git clone https://github.com/wangxuyang1221/pi-theme.git
@@ -27,10 +27,11 @@ pnpm run build
 | --- | --- | --- |
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
+| Antigravity UI | `antigravity-pi` | `pi install "$PWD/extensions/antigravity-ui"` |
 | Inline Skills | —（无主题，可与任意界面组合） | `pi install "$PWD/extensions/inline-skills"` |
 | Fast Mode | —（无主题，可与任意界面或原版 Pi 组合） | `pi install "$PWD/extensions/fast-mode"` |
 
-重启 Pi 即可进入选定的界面。Pi 的安装记录指向本地目录，更新源码后运行对应的 `pnpm run build:codex-ui`、`pnpm run build:claude-code-ui`、`pnpm run build:inline-skills` 或 `pnpm run build:fast-mode`，再重启 Pi。
+重启 Pi 即可进入选定的界面。Pi 的安装记录指向本地目录，更新源码后运行对应的 `pnpm run build:codex-ui`、`pnpm run build:claude-code-ui`、`pnpm run build:antigravity-ui`、`pnpm run build:inline-skills` 或 `pnpm run build:fast-mode`，再重启 Pi。
 
 切换插件时，用 `pi list` 查出当前安装来源，执行 `pi remove <source>`，再安装另一个插件并重启 Pi。会话内的主题选择器只调整当前界面的配色。
 
@@ -43,6 +44,15 @@ pnpm run build
 | 复制最近一条已完成回复的正文 | 在输入框提交 `/copy` |
 | 在输入框任意位置激活并组合多个 Skill（需安装 `inline-skills`） | 输入 `$<skill-name>`（中文标点模式下也支持 `＄`/`￥` 触发补全），可用 `/inline-skills style fg\|chip\|none` 与 `/inline-skills bar on\|off` 调整显示 |
 | 切换 ChatGPT 订阅模型的 Fast / Ultrafast 推理档位（需安装 `fast-mode`） | 输入 `/fast` 打开当前账号与模型支持的档位菜单，或使用 `/fast off\|fast\|ultra\|status` 及启动参数 `--service-tier default\|priority\|ultrafast` |
+
+### Antigravity UI
+
+`antigravity-ui` 提供 Antigravity CLI 风格的终端界面与 Material Dark 配色（`antigravity-pi`），采用“状态长在它影响的位置”的提示舱布局。
+
+- **棱镜欢迎区**：无外框 5 行半块棱镜 **`A`** 徽标，右侧展示 `Welcome to Pi vX`、模型与思考档位、工作目录与 `⎇ branch` 分支以及蓝键灰字快捷提示；窄于 60 列自动收拢为 2 行无徽标头部。
+- **状态分隔线输入框与 `!` / `!!` Shell 模式**：透明背景配上下 `─` 分隔线与 `▴` 提示符；上分隔线内嵌 6 格渐变思考档位条（`thinking ▰▰▰▰▱▱ high`，`max` 档整线呈棱镜渐变）与滚动/Shell 标识（区分 `! shell` 与不入上下文的 `!! shell · no context`），下分隔线内嵌真实上下文用量（`ctx 84.2k/200k · 42%`）；Shell 模式下分隔线与提示符切为琥珀色，与 `codex-ui` 红、`claude-code-ui` 粉区隔。
+- **跑马灯工作状态与底栏**：运行期在输入框上方展示单向蓝色跑马灯（`NO_COLOR=1` 自动退化为粗细扫光，`REDUCED_MOTION=1` 退化为静态 `▴`）、计时、流式 token、实时接收速率与 `esc Interrupt`；底栏采用原子候选级联展示模型、`fast-mode` 速度徽章（双闪电永不截断）、目录/分支与键位提示。
+- **消息与工具流**：用户消息以 `▴ ` 开头，助手正文以 `✦ ` 开头，思考块以 `✧ ` 开头（折叠显示 `✧ Thinking · <key> to show`）；Read/Explore/Bash/Edit/Write/MCP/Codemode 统一采用 `▹`（待定）/ `▸`（运行与完成）/ `✕`（失败）/ `⊘`（中止与超时）标记与 `  │ ` 正文轨，Edit/Write Diff 仅在轨道右侧渲染红绿底色。
 
 ### Claude Code UI
 

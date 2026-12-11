@@ -8,6 +8,7 @@ import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent"
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ClaudeFooter } from "../../extensions/claude-code-ui/src/footer.js";
 import { CodexFooter } from "../../extensions/codex-ui/src/footer.js";
+import { AntigravityFooter } from "../../extensions/antigravity-ui/src/footer.js";
 import {
   SERVICE_TIER_STATUS_KEY,
   formatSpeedMenuLabel,
@@ -42,6 +43,9 @@ const CODEX_PALETTE = JSON.parse(readFileSync(resolve("extensions/codex-ui/theme
   colors: Record<string, string>;
 };
 const CLAUDE_PALETTE = JSON.parse(readFileSync(resolve("extensions/claude-code-ui/themes/claude-code.json"), "utf8")) as {
+  colors: Record<string, string>;
+};
+const ANTIGRAVITY_PALETTE = JSON.parse(readFileSync(resolve("extensions/antigravity-ui/themes/antigravity-pi.json"), "utf8")) as {
   colors: Record<string, string>;
 };
 const themeDir = mkdtempSync(join(tmpdir(), "service-tier-ui-theme-"));
@@ -154,15 +158,24 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
     for (const width of [120, 76, 48, 36]) {
       assert.deepEqual(claudeBaseline.render(width), claudeNoSpeed.render(width));
     }
+
+    const agTheme = loadCustomTheme(ANTIGRAVITY_PALETTE);
+    const agBaseline = new AntigravityFooter(makeFooterOptions(undefined, () => agTheme));
+    const agNoSpeed = new AntigravityFooter({ ...makeFooterOptions(undefined, () => agTheme), getSpeed: undefined });
+    for (const width of [120, 76, 48, 36]) {
+      assert.deepEqual(agBaseline.render(width), agNoSpeed.render(width));
+    }
   });
 
   test("fits within every width from 120 down to 0, never splits double bolt, and protects Claude left hint", () => {
     const codexTheme = loadCustomTheme(CODEX_PALETTE);
     const claudeTheme = loadCustomTheme(CLAUDE_PALETTE);
+    const agTheme = loadCustomTheme(ANTIGRAVITY_PALETTE);
 
     for (const tier of ["priority", "ultrafast"] as const) {
       const codex = new CodexFooter(makeFooterOptions({ tier, iconStyle: "nf-md" }, () => codexTheme));
       const claude = new ClaudeFooter(makeFooterOptions({ tier, iconStyle: "nf-md" }, () => claudeTheme));
+      const antigravity = new AntigravityFooter(makeFooterOptions({ tier, iconStyle: "nf-md" }, () => agTheme));
 
       for (const width of [120, 76, 48, 36, 12, 2, 1, 0]) {
         const codexLines = codex.render(width);
@@ -188,6 +201,18 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
         if (tier === "ultrafast" && claudePlain.includes(NF_MD_BOLT)) {
           assert.ok(claudePlain.includes(`${NF_MD_BOLT}${NF_MD_BOLT}`), `ClaudeFooter truncated double bolt at width ${width}`);
         }
+
+        const agLines = antigravity.render(width);
+        for (const [idx, line] of agLines.entries()) {
+          assert.ok(visibleWidth(line) <= width, `AntigravityFooter exceeded width ${width}: ${stripAnsi(line)}`);
+          if (idx > 0) {
+            assert.equal(BARE_RESET_RE.test(line), false);
+          }
+        }
+        const agPlain = agLines.map(stripAnsi).join("\n");
+        if (tier === "ultrafast" && agPlain.includes(NF_MD_BOLT)) {
+          assert.ok(agPlain.includes(`${NF_MD_BOLT}${NF_MD_BOLT}`), `AntigravityFooter truncated double bolt at width ${width}`);
+        }
       }
 
       const codexWide = stripAnsi(codex.render(120)[0] ?? "");
@@ -197,11 +222,16 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
       assert.ok(claudeWide.includes("thinking:"));
       assert.ok(claudeWide.includes(tier === "ultrafast" ? `${NF_MD_BOLT}${NF_MD_BOLT} ultrafast` : `${NF_MD_BOLT} fast`));
 
+      const agWide = stripAnsi(antigravity.render(120)[0] ?? "");
+      assert.ok(agWide.includes(tier === "ultrafast" ? `${NF_MD_BOLT}${NF_MD_BOLT} ultrafast` : `${NF_MD_BOLT} fast`));
+
       const codex1 = stripAnsi(codex.render(1).join("\n"));
       const claude1 = stripAnsi(claude.render(1).join("\n"));
+      const ag1 = stripAnsi(antigravity.render(1).join("\n"));
       if (tier === "ultrafast") {
         assert.equal(codex1.includes(NF_MD_BOLT), false);
         assert.equal(claude1.includes(NF_MD_BOLT), false);
+        assert.equal(ag1.includes(NF_MD_BOLT), false);
       }
     }
   });
@@ -248,11 +278,33 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
       );
       assert.deepEqual(mountedClaude.render(120), freshNoColor.render(120));
     });
+
+    let activeAgTheme = loadCustomTheme(ANTIGRAVITY_PALETTE, { warning: "#ffaa00", text: "#eeeeee" });
+    const mountedAg = new AntigravityFooter(
+      makeFooterOptions({ tier: "ultrafast", iconStyle: "nf-md" }, () => activeAgTheme),
+    );
+    const initialAg = mountedAg.render(120);
+    assert.ok(initialAg.join("\n").includes("38;2;255;170;0m"));
+
+    activeAgTheme = loadCustomTheme(ANTIGRAVITY_PALETTE, { warning: "#00ccff", text: "#ffffff" });
+    const freshAg = new AntigravityFooter(
+      makeFooterOptions({ tier: "ultrafast", iconStyle: "nf-md" }, () => activeAgTheme),
+    );
+    assert.deepEqual(mountedAg.render(120), freshAg.render(120));
+    assert.ok(mountedAg.render(120).join("\n").includes("38;2;0;204;255m"));
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      const freshNoColor = new AntigravityFooter(
+        makeFooterOptions({ tier: "ultrafast", iconStyle: "nf-md" }, () => activeAgTheme),
+      );
+      assert.deepEqual(mountedAg.render(120), freshNoColor.render(120));
+    });
   });
 
   test("emits zero SGR sequences on every rendered footer line under NO_COLOR=1 (S9)", () => {
     const codexTheme = loadCustomTheme(CODEX_PALETTE);
     const claudeTheme = loadCustomTheme(CLAUDE_PALETTE);
+    const agTheme = loadCustomTheme(ANTIGRAVITY_PALETTE);
 
     withEnv({ NO_COLOR: "1" }, () => {
       for (const bashMode of [false, true]) {
@@ -268,8 +320,15 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
           getRate: () => "12.3 t/s",
           getExtensionStatuses: () => new Map([["status", "working"]]),
         };
+        const agOpts: FooterOptions = {
+          ...makeFooterOptions({ tier: "ultrafast", iconStyle: "nf-md" }, () => agTheme),
+          isBashMode: () => bashMode,
+          getRate: () => "12.3 t/s",
+          getExtensionStatuses: () => new Map([["status", "working"]]),
+        };
         const codex = new CodexFooter(codexOpts);
         const claude = new ClaudeFooter(claudeOpts);
+        const antigravity = new AntigravityFooter(agOpts);
 
         for (const width of [120, 48, 36]) {
           for (const line of codex.render(width)) {
@@ -278,6 +337,10 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
           }
           for (const line of claude.render(width)) {
             assert.equal(ANSI_RE.test(line), false, `ClaudeFooter emitted ANSI under NO_COLOR=1 at ${width}: ${JSON.stringify(line)}`);
+            ANSI_RE.lastIndex = 0;
+          }
+          for (const line of antigravity.render(width)) {
+            assert.equal(ANSI_RE.test(line), false, `AntigravityFooter emitted ANSI under NO_COLOR=1 at ${width}: ${JSON.stringify(line)}`);
             ANSI_RE.lastIndex = 0;
           }
         }

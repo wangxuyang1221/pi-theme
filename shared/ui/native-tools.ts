@@ -21,6 +21,7 @@ import {
   type CodexExecutionOptions,
 } from "./execution-settings.js";
 import { getEditSyntaxFingerprint } from "./syntax-palette.js";
+import { isNoColor } from "./tool-preview-lines.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
 import { sanitizeDiffSource } from "./diff-source.js";
 import { BashGroups, type BashGroupRowState } from "./bash-groups.js";
@@ -639,11 +640,17 @@ function getEditResultThemeFingerprint(theme: Theme): string {
     theme.fg("error", "x"),
     theme.fg("success", "x"),
     theme.fg("dim", "x"),
+    theme.fg("muted", "x"),
     theme.fg("text", "x"),
+    theme.fg("accent", "x"),
+    theme.fg("borderMuted", "x"),
+    theme.fg("toolTitle", "x"),
+    theme.bold("x"),
     theme.getFgAnsi("toolDiffContext"),
     theme.getBgAnsi("toolSuccessBg"),
     theme.getBgAnsi("toolErrorBg"),
     typeof theme.getColorMode === "function" ? theme.getColorMode() : "",
+    isNoColor() ? "1" : "0",
   ].join("\0");
 }
 

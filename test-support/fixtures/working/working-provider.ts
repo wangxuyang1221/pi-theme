@@ -86,6 +86,6 @@ export default function workingProvider(pi: ExtensionAPI): void {
     record("overlayClosed", true);
   } });
   pi.registerShortcut("f8", { handler: async ctx => { await ctx.ui.input("WORKING INPUT", "Type answer"); record("inputClosed", true); } });
-  pi.registerShortcut("f9", { handler: async ctx => { record("theme", ctx.ui.setTheme(ctx.ui.theme.name === "light" ? "codex-pi" : "light")); } });
+  pi.registerShortcut("f9", { handler: async ctx => { record("theme", ctx.ui.setTheme(ctx.ui.theme.name === "light" ? (process.env.WORKING_THEME ?? "codex-pi") : "light")); } });
   pi.registerCommand("fixture-reload", { handler: async (_args, ctx) => { await ctx.reload(); } });
 }

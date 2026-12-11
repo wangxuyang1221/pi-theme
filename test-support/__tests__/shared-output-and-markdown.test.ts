@@ -16,6 +16,8 @@ import { formatCodexMarkdown } from "../../extensions/codex-ui/src/markdown.js";
 import { registerCodexGenericToolRenderers } from "../../extensions/codex-ui/src/tools.js";
 import { formatMarkdown as formatClaudeMarkdown } from "../../extensions/claude-code-ui/src/markdown.js";
 import { registerClaudeGenericToolRenderer } from "../../extensions/claude-code-ui/src/claude-tools.js";
+import { formatAntigravityMarkdown } from "../../extensions/antigravity-ui/src/markdown.js";
+import { registerAntigravityToolRenderers } from "../../extensions/antigravity-ui/src/discovery-tools.js";
 
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
@@ -47,6 +49,7 @@ test("both plugins preserve CommonMark link definitions, tables, and indented bl
   const plugins = [
     { name: "codex-ui", format: formatCodexMarkdown, userMarker: "›", assistantMarker: "•" },
     { name: "claude-code-ui", format: formatClaudeMarkdown, userMarker: "❯", assistantMarker: "●" },
+    { name: "antigravity-ui", format: formatAntigravityMarkdown, userMarker: "▴", assistantMarker: "✦" },
   ] as const;
 
   for (const plugin of plugins) {
@@ -99,6 +102,14 @@ test("both plugins parse explore outputs without filename regex guesses and neve
       resolver: captureToolResolver((pi) => registerClaudeGenericToolRenderer(pi, () => undefined)),
       matchOne: /\bFound 1 match\b/,
       linesFour: /\bFound 4 lines\b/,
+      emptySentinel: "No matches found",
+    },
+    {
+      name: "antigravity-ui",
+      theme: loadTheme("extensions/antigravity-ui/themes/antigravity-pi.json"),
+      resolver: captureToolResolver((pi) => registerAntigravityToolRenderers(pi, () => undefined)),
+      matchOne: /\b1 match\b/,
+      linesFour: /\b4 lines\b/,
       emptySentinel: "No matches found",
     },
   ] as const;
@@ -197,6 +208,9 @@ test("both plugins parse explore outputs without filename regex guesses and neve
         headingRaw.includes(plugin.theme.fg("success", "●")),
         `${plugin.name}: replayed completed heading must use theme success dot color:\n${JSON.stringify(headingRaw)}`,
       );
+    } else if (plugin.name === "antigravity-ui") {
+      assert.ok(replayedText.includes("▸ Searched"), `${plugin.name}: replay missing Searched heading:\n${replayedText}`);
+      assert.ok(!replayedText.includes("Searching"), `${plugin.name}: replay stuck in Searching state:\n${replayedText}`);
     } else {
       assert.ok(replayedText.includes("• Explored"), `${plugin.name}: replay missing Explored heading:\n${replayedText}`);
       assert.ok(!replayedText.includes("• Exploring"), `${plugin.name}: replay stuck in Exploring state:\n${replayedText}`);

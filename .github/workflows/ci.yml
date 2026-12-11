@@ -137,9 +137,13 @@ jobs:
             conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py "$mode"
             conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py "$mode" --pi-compat
             conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-claude-code-ui/scripts/cli.py "$mode"
+            conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-antigravity-ui/scripts/cli.py "$mode"
+            conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui "$mode"
             conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-$mode" --mode "$mode"
             conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-claude-$mode" --mode "$mode" --extension extensions/claude-code-ui/dist/index.js
+            conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-antigravity-$mode" --mode "$mode" --extension extensions/antigravity-ui/dist/index.js
           done
+          conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular --no-color
       - name: Upload host evidence
         if: always()
         uses: actions/upload-artifact@v4

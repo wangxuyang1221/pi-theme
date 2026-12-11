@@ -8,6 +8,10 @@
     "theme": "claude-code"
   },
   {
+    "name": "antigravity-ui",
+    "theme": "antigravity-pi"
+  },
+  {
     "name": "inline-skills",
     "theme": null
   },

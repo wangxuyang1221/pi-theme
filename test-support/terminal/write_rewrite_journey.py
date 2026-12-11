@@ -5,7 +5,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def verify_write_rewrite(journey, *, summary, removed_color, added_color):
+def verify_write_rewrite(journey, *, summary, removed_color, added_color, expand_hint='(ctrl+o to expand)'):
     path = journey.root / 'workspace/rewrite.txt'
 
     def content(prefix):
@@ -35,7 +35,7 @@ def verify_write_rewrite(journey, *, summary, removed_color, added_color):
     def collapsed():
         frame = journey.view()
         preview = frame.partition(summary)[2]
-        return '(ctrl+o to expand)' in preview and 'new-359' not in frame and 'Diff unavailable' not in frame
+        return expand_hint in preview and 'new-359' not in frame and 'Diff unavailable' not in frame
 
     def sign_color(pattern):
         for row, line in enumerate(journey.screen.display):

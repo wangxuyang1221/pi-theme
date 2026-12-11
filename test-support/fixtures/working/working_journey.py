@@ -30,16 +30,22 @@ def run(driver):
     mode = driver["args"].mode
     extension = driver["args"].extension
     claude = extension is not None and "claude-code-ui" in extension.parts
+    antigravity = extension is not None and "antigravity-ui" in extension.parts
+    quiet_metric = "" if antigravity else "-- t/s"
     active_color, idle_color = tone("muted"), tone("dim")
 
     def slots(*, dialog=False):
-        return working_slots(screen.display, screen.columns, fullscreen=mode == "fullscreen", input_dialog=dialog, claude=claude)
+        return working_slots(screen.display, screen.columns, fullscreen=mode == "fullscreen",
+                             input_dialog=dialog, claude=claude, antigravity=antigravity)
 
-    def footer_metric():
+    def rate_metric():
         layout = slots()
         if layout is None or layout.metric is None:
             return ""
         label, column = layout.metric
+        if antigravity:
+            assert not re.search(RATE, layout.footer_text), layout
+            return label
         right = screen.columns - (2 if claude else 1)
         assert right - 10 <= column and column + wcswidth(label) == right, layout
         color = idle_color if label == "-- t/s" else active_color
@@ -108,6 +114,16 @@ def run(driver):
             if not (presented and layout and layout.spinner):
                 continue
             cells = screen.buffer[layout.working_row]
+            if antigravity:
+                colors = tuple(cells[x].fg for x in range(1, 1 + len(layout.spinner)))
+                if "aecbfa" not in colors:
+                    continue
+                samples.append((layout.spinner, colors.index("aecbfa"), colors, presented.end))
+                boundary = presented.end
+                positions = [sample[1] for sample in samples]
+                if len(set(positions)) >= 3 and any(a < b for a, b in zip(positions, positions[1:])):
+                    break
+                continue
             start = 3 if claude else 2
             colors = tuple(cells[x].fg for x in range(start, start + 7))
             bullet = cells[1 if claude else 0]
@@ -155,10 +171,14 @@ def run(driver):
     plan("stream")
     action = command("Generate visible thinking and text")
     wait_surface(working, "agent_start mounts production Working", action, kind="agent_start")
-    wait_surface(lambda: re.fullmatch(RATE, footer_metric()), "real received fragments produce estimated rate",
+    wait_surface(lambda: re.fullmatch(RATE, rate_metric()), "real received fragments produce estimated rate",
                  action, kind="request", matches=lambda event: event["kind"] == "stream")
-    advances("indicator and label shimmer during provider streaming", sweep=True)
-    assert ("esc to interrupt ·" if claude else "• esc to interrupt)") in slots().working_text, view()
+    advances("Running-light advances during provider streaming" if antigravity
+             else "Indicator and label shimmer during provider streaming", sweep=True)
+    interrupt_hint = "esc Interrupt" if antigravity else "esc to interrupt ·" if claude else "• esc to interrupt)"
+    assert interrupt_hint in slots().working_text, view()
+    if antigravity:
+        assert re.search(r"Working · \d+s · ↓ [\d.k]+ tokens · " + RATE, slots().working_text), view()
     capture("streaming")
     draft = "draft-中文-abc"
     send(draft)
@@ -211,17 +231,25 @@ def run(driver):
         def resized_footer():
             if not working():
                 return False
+            if antigravity:
+                return slots().footer_text.lstrip().startswith("faux-1")
             if claude and width <= 40:
                 footer = slots().footer_text.strip()
                 if width == 12:
                     return footer.startswith("⏵⏵ think") and footer.endswith("…")
                 return footer == "⏵⏵ thinking: medium"
-            return re.fullmatch(RATE, footer_metric())
+            return re.fullmatch(RATE, rate_metric())
 
         wait_surface(resized_footer, f"resized {width}-column frame retains the profile layout",
                      action, name=f"working-width-{width}")
         working_text = slots().working_text
-        if claude:
+        if antigravity:
+            assert len(working_text) <= width and "Working" in working_text, view()
+            if width >= 32:
+                assert re.search(r"\d+s\b", working_text), view()
+            track = re.match(r"^ ([━─]+)", working_text)
+            assert (len(track[1]) if track else 0) == (12 if width >= 80 else 6 if width >= 40 else 0), view()
+        elif claude:
             if width >= 32:
                 assert re.search(r"\d+s\b", working_text), view()
             assert ("esc to interrupt" in working_text) == (width >= 46), view()
@@ -244,31 +272,32 @@ def run(driver):
     # Actual shell execution, and subsequent response.
     plan("tool")
     action = command("Run the shell tool")
-    wait_surface(lambda: working() and footer_metric() == "≈400 tok",
-                 "first 500 Chinese characters show the received amount", action, kind="toolTextPacket",
+    warmup_metric = quiet_metric if antigravity else "≈400 tok"
+    wait_surface(lambda: working() and rate_metric() == warmup_metric,
+                 "First tool packet paints the expected profile rate state", action, kind="toolTextPacket",
                  name="tool-warmup")
     first_packet = find_event(action, "toolTextPacket")
     second_packet_boundary = {**action, "eventCount": first_packet["sequence"] + 1}
-    wait_surface(lambda: working() and re.fullmatch(RATE, footer_metric()),
+    wait_surface(lambda: working() and re.fullmatch(RATE, rate_metric()),
                  "second Chinese packet shows a measured rate", second_packet_boundary,
                  kind="toolTextPacket", seconds=1.6, name="tool-stream-rate")
     first, second = events("toolTextPacket")
     assert first["size"] == second["size"] == 500, (first, second)
     span_ms = second["receivedAt"] - first["receivedAt"]
     expected_rate = 400_000 / span_ms
-    label = footer_metric()
+    label = rate_metric()
     assert 240 <= span_ms < 2000 and re.fullmatch(r"≈\d+ t/s", label), (span_ms, label)
     observed_rate = int(label[1:].split()[0])
     assert abs(observed_rate - expected_rate) <= expected_rate * 0.05, (label, expected_rate, span_ms)
     driver["screens"]["tool-stream-rate"].update(packetSpanMs=span_ms, expectedRate=expected_rate)
     wait(lambda: find_event(action, "tool_execution_start") is not None, "shell tool executes through host")
     tool_started = time.monotonic()
-    started = wait_surface(lambda: working() and footer_metric() == "-- t/s",
-                           "tool start presents the dim placeholder", action, kind="tool_execution_start",
+    started = wait_surface(lambda: working() and rate_metric() == quiet_metric,
+                           "Tool start clears the previous stream rate", action, kind="tool_execution_start",
                            seconds=0.65, name="tool-start-rate")
     driver["screens"]["tool-start-rate"]["msAfterObservedToolStart"] = (time.monotonic() - tool_started) * 1000
     advances("Working continues during actual shell wait")
-    assert find_event(action, "tool_execution_end") is None and footer_metric() == "-- t/s", view()
+    assert find_event(action, "tool_execution_end") is None and rate_metric() == quiet_metric, view()
     settled = wait_idle("tool and continuation settle before the neutral footer appears", action, name="tool-settled")
     ended = find_event(action, "tool_execution_end",
                        lambda event: event["toolCallId"] == started["data"]["toolCallId"] and not event["isError"])
@@ -277,9 +306,10 @@ def run(driver):
     checks.append("host tool preserves real file side effect and neutral status row")
 
     plan("cancel")
-    transcript = "✻ Clauding… (99s) -- t/s" if claude else "• Working (99s) -- t/s"
+    transcript = ("━━━━━━━━━━━━  Working · 99s · ≈400 t/s" if antigravity
+                  else "✻ Clauding… (99s) -- t/s" if claude else "• Working (99s) -- t/s")
     action = command(f"Cancel the running tool {transcript}")
-    entered = wait_surface(lambda: working() and footer_metric() == "-- t/s" and transcript in view(),
+    entered = wait_surface(lambda: working() and rate_metric() == quiet_metric and transcript in view(),
                            "cancel hits executing shell while the user transcript imitates Working and rate",
                            action, kind="tool_execution_update",
                            matches=lambda event: any(item.get("text") == "CANCEL-TOOL-ENTERED"
@@ -346,7 +376,8 @@ def run(driver):
     wait_idle("reloaded settlement removes Working and rate", action, name="finished")
     plan("stream")
     action = command("Interrupt with the new binding")
-    wait_surface(lambda: working() and ("f4 to interrupt ·" if claude else "• f4 to interrupt)") in slots().working_text, "Working advertises F4", action, kind="agent_start")
+    f4_hint = "f4 Interrupt" if antigravity else "f4 to interrupt ·" if claude else "• f4 to interrupt)"
+    wait_surface(lambda: working() and f4_hint in slots().working_text, "Working advertises F4", action, kind="agent_start")
     action = send("\x1bOS")
     wait_idle("F4 cancels this stream", action, aborted=True)
     bindings.write_text(json.dumps({"app.interrupt": []}))
@@ -355,7 +386,9 @@ def run(driver):
                  matches=lambda event: event["reason"] == "reload")
     plan("retry")
     action = command("Complete with interrupt unbound")
-    wait_surface(lambda: working() and re.search(r"… \(\d+s · thinking\)$" if claude else r"^• Working \(\d+s\)$", slots().working_text),
+    unbound = (r"^ ━{12}  Working · \d+s$" if antigravity
+               else r"… \(\d+s · thinking\)$" if claude else r"^• Working \(\d+s\)$")
+    wait_surface(lambda: working() and re.search(unbound, slots().working_text),
                  "unbound Working shows only elapsed time", action, kind="agent_start")
     wait_idle("unbound task finishes normally", action)
     action = command("/quit")

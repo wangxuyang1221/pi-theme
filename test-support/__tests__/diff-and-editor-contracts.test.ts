@@ -18,6 +18,8 @@ import { elapsedLabel } from "../../shared/ui/working-session.js";
 import { codexTools, renderDiffTruncationFooter } from "../../extensions/codex-ui/src/tools.js";
 import { renderClaudeDiffTruncation } from "../../extensions/claude-code-ui/src/claude-tools.js";
 import { renderClaudeFooter } from "../../extensions/claude-code-ui/src/claude-components.js";
+import { renderAntigravityDiffTruncation } from "../../extensions/antigravity-ui/src/tools.js";
+import { renderAntigravityFooter } from "../../extensions/antigravity-ui/src/footer.js";
 
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
@@ -46,6 +48,7 @@ test("DiffView omits bare remaining and diff truncation renderers reject mismatc
   assert.equal(hiddenVisual, 9);
   assert.match(stripTerminalSequences(renderDiffTruncationFooter(hiddenVisual, theme, 80, "ctrl+o")), /\+9 lines/);
   assert.match(stripTerminalSequences(renderClaudeDiffTruncation(hiddenSource, theme, 80, "ctrl+o")), /\+1 lines/);
+  assert.match(stripTerminalSequences(renderAntigravityDiffTruncation(hiddenSource, theme, 80, "ctrl+o")), /\+1 line/);
 
   // Compile-time counterexamples verified by `pnpm run typecheck:tests`:
   const checkTypes = (view: DiffView) => {
@@ -57,6 +60,8 @@ test("DiffView omits bare remaining and diff truncation renderers reject mismatc
     renderDiffTruncationFooter(hiddenSource, theme, 80, "ctrl+o");
     // @ts-expect-error Claude source diff footer rejects VisualRowCount.
     renderClaudeDiffTruncation(hiddenVisual, theme, 80, "ctrl+o");
+    // @ts-expect-error Antigravity source diff footer rejects VisualRowCount.
+    renderAntigravityDiffTruncation(hiddenVisual, theme, 80, "ctrl+o");
   };
   assert.equal(typeof checkTypes, "function");
 });
@@ -136,6 +141,28 @@ test("shared middleEllipsis, elapsedLabel, and ClaudeFooter narrow layouts stay 
     assert.ok(lines.length >= 1);
     for (const line of lines) {
       assert.ok(visibleWidth(line) <= width, `ClaudeFooter width=${width} overflowed: ${stripTerminalSequences(line)}`);
+    }
+  }
+
+  const agTheme = themeModule.loadThemeFromPath(resolve("extensions/antigravity-ui/themes/antigravity-pi.json"), "truecolor");
+  for (const width of [6, 12, 20, 40]) {
+    const lines = renderAntigravityFooter({
+      width,
+      modelId: "gpt-5.4",
+      cwd: "/Users/demo/project",
+      home: "/Users/demo",
+      branch: "feat/very-long-branch-name",
+      bashMode: false,
+      status: "syncing status",
+      thinkingKey: "shift+tab",
+      expandKey: "ctrl+o",
+      submitKey: "enter",
+      clearKey: "ctrl+c",
+      theme: agTheme,
+    });
+    assert.ok(lines.length >= 1);
+    for (const line of lines) {
+      assert.ok(visibleWidth(line) <= width, `AntigravityFooter width=${width} overflowed: ${stripTerminalSequences(line)}`);
     }
   }
 });

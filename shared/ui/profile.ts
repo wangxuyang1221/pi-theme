@@ -226,6 +226,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   pi.on("model_select", (event) => {
     currentModelId = event.model.id;
     activeHeader?.invalidate();
+    activeEditor?.invalidate();
     activeFooter?.invalidate();
     activeTui?.requestRender();
   });
@@ -349,6 +350,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     const getTheme = () => ctx.ui.theme;
     const getModelId = () => currentModelId;
     const getThinkingLevel = () => pi.getThinkingLevel();
+    const readContextUsage = createContextUsageReader(ctx);
     const getSessionKeybindings = () => (keybindingSessionToken === currentKeybindingToken ? sessionKeybindings : undefined);
 
     ctx.ui.setHeader(() => {
@@ -387,6 +389,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         },
         {
           getThinkingLevel,
+          getContextUsage: readContextUsage,
           getInlineSkillsHandle: () => inlineSkillsHandle,
           inlineSkillsSkin: profile.inlineSkillsSkin,
         },
@@ -405,7 +408,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         home: process.env.HOME,
         getModelId,
         getThinkingLevel,
-        getContextUsage: createContextUsageReader(ctx),
+        getContextUsage: readContextUsage,
         getBranch: () => footerData.getGitBranch(),
         getExtensionStatuses: () => footerData.getExtensionStatuses(),
         getSpeed: () => {

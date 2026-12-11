@@ -1,5 +1,5 @@
 #!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Exercise real Pi MCP requests, themed codemode and HTML export in either installed UI."""
+"""Exercise real Pi MCP requests, themed codemode and HTML export in each installed UI."""
 
 import argparse
 from base64 import b64decode
@@ -32,6 +32,15 @@ PROFILES = {
         'mcp': r'● proof/report\(.*\) · {status}', 'script': '● Code Mode · Script completed',
         'inspector': 'Code Mode inspector', 'border': r'╭─+╮', 'overlay': '313136', 'diff_add': '243d2d',
         'discovery': ('● ListMcpResources(', '● ListMcpTemplates(', '● ReadMcpResource(', '● ToolSearch('),
+    },
+    'antigravity-ui': {
+        'theme': 'antigravity-pi', 'connector': '  │ ', 'selector': '▸',
+        'mcp': r'{marker} {status}\s+proof/report', 'script': '▸ Script completed',
+        'inspector': 'Codemode inspector', 'border': r'╭─+╮', 'overlay': '1a1f27', 'diff_add': '163128',
+        'discovery': ('▸ Listed resources', '▸ Listed resource templates', '▸ Read resource', '▸ Searched tools'),
+        'running_discovery': '▸ Listing resources', 'tree_markers': ('  │ ', '▸', '✕'),
+        'nested': ('▸ Searched', '▸ Found', '▸ Listed', 'Write-Output', '▸ Listed resources'),
+        'stopped_child': r'⊘ bash sleep 6\s+· (?:Cancelled|Interrupted|Timed out)',
     },
 }
 
@@ -70,6 +79,7 @@ def verify_html(path, direct, script, skin):
 def verify(journey, profile, no_color):
     skin = PROFILES[profile]
     is_codex = profile == 'codex-ui'
+    is_antigravity = profile == 'antigravity-ui'
     workspace = journey.root / 'workspace'
     package = REPO / 'extensions' / profile
     host = ['node', str(REPO / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')]
@@ -88,6 +98,8 @@ def verify(journey, profile, no_color):
     ]
     journey.install(host, package)
     journey.start()
+    journey.check((b'\x1b[?1049h' in journey.raw) == (journey.mode == 'fullscreen'),
+                  'Remote journey uses the requested terminal screen mode')
     journey.resize(140, 95)
     (workspace / 'example.txt').write_text('NESTED-SEARCH-NEEDLE\n')
     (workspace / 'diff.txt').write_text('DIFF-PROOF-BEFORE\n')
@@ -126,7 +138,8 @@ def verify(journey, profile, no_color):
         return after_prompt
 
     def mcp_status(status, frame):
-        pattern = skin['mcp'].format(status=status)
+        marker = {'Failed': '✕', 'Timed out': '⊘'}.get(status, '▸')
+        pattern = skin['mcp'].format(status=status, marker=marker)
         journey.check(re.search(pattern, frame), f'The theme renders the {status} direct MCP heading')
 
     def colors_on(text):
@@ -141,9 +154,12 @@ def verify(journey, profile, no_color):
         journey.settle()
         journey.snap(label)
 
+    def tab_label(name):
+        return f'▸ {name}' if is_antigravity else f'[{name}]'
+
     def inspect(label):
         journey.command('/inspect')
-        wait_frame(lambda: skin['inspector'] in journey.view() and '[Calls]' in journey.view(), label)
+        wait_frame(lambda: skin['inspector'] in journey.view() and tab_label('Calls') in journey.view(), label)
 
     def export(filename):
         journey.command(f'/export {filename}')
@@ -157,14 +173,23 @@ def verify(journey, profile, no_color):
         event['type'] == 'tool_execution_update' and 'REPORT-PROGRESS' in json.dumps(event['data'])
         for event in journey.records()[before:]
     ), 'remote progress painted and reported by Pi')
-    mcp_status('Calling' if is_codex else 'Running', journey.view())
+    mcp_status('Calling' if is_codex or is_antigravity else 'Running', journey.view())
+    if is_antigravity and no_color:
+        def colorless_working():
+            for y, line in enumerate(journey.screen.display):
+                match = re.match(r'^ (━+─+|─+[━─]+)  Working · ', line)
+                if match:
+                    return {journey.screen.buffer[y][x].fg for x in range(*match.span(1))} == {'default'}
+            return False
+
+        wait_frame(colorless_working, 'Colorless Working displays a foreground-free weight sweep')
     journey.check(FIXTURE_SECRET not in journey.view(), 'Pending MCP arguments are redacted')
     (workspace / 'release-report').touch()
     [direct] = end_turn(preview_label, before)
     journey.check(not direct['isError'] and FIXTURE_SECRET in json.dumps(direct['result']),
                   'Real MCP server receives the original argument; redaction belongs to the display')
     collapsed = section(preview_label)
-    mcp_status('Called' if is_codex else 'Completed', collapsed)
+    mcp_status('Called' if is_codex or is_antigravity else 'Completed', collapsed)
     rows = collapsed.splitlines()
     first = next((i for i, row in enumerate(rows) if skin['connector'] in row and '{' in row), -1)
     hint = next((i for i, row in enumerate(rows) if 'more lines (ctrl+o to expand)' in row), -1)
@@ -190,8 +215,8 @@ def verify(journey, profile, no_color):
     mcp_status('Timed out', section('REMOTE-TIMEOUT'))
 
     before = start_turn('REMOTE-RESOURCES', [tool('list_mcp_resources', server='proof')])
-    wait_frame(lambda: ('• Exploring' if is_codex else '● ListMcpResources(proof) · Running') in journey.view(),
-               'running discovery heading')
+    running = skin.get('running_discovery', '• Exploring' if is_codex else '● ListMcpResources(proof) · Running')
+    wait_frame(lambda: running in journey.view(), 'running discovery heading')
     (workspace / 'release-resources').touch()
     [listing] = end_turn('REMOTE-RESOURCES', before)
     journey.check(not listing['isError'] and skin['discovery'][0] in section('REMOTE-RESOURCES'),
@@ -206,7 +231,7 @@ def verify(journey, profile, no_color):
                   and 'EXTENSION-OWNS-THIS-HEADER' in discovery, 'Discovery, resource reads and the unrelated tool use their own renderers')
     if is_codex:
         journey.check(discovery.count('• Explored') == 3, 'Each Codex discovery tool has a settled Explored heading')
-    else:
+    elif not is_antigravity:
         journey.check(discovery.count('· Completed') == 3, 'Each Claude discovery tool has a settled Completed heading')
     toggle('expanded discovery')
     expanded = journey.view()
@@ -239,9 +264,10 @@ def verify(journey, profile, no_color):
     model_calls = [call for call in parent['result']['details']['calls'] if call['name'] == 'models.classify']
     journey.check(len(model_calls) == 1 and model_calls[0]['status'] == 'ok' and model_calls[0]['cost'] == 0.0018,
                   'Pi records the fixture classifier and its cost as a nested model call')
-    frame = section('REMOTE-CODEMODE')
-    markers = ('  ├ ', '✓', '✗') if is_codex else ('  ⎿  ', '     ● ', '· Failed')
-    journey.check(skin['script'] in frame and all(item in frame for item in markers) and '1 failed' in frame,
+    script_frame = section('REMOTE-CODEMODE')
+    markers = skin.get('tree_markers', ('  ├ ', '✓', '✗') if is_codex else ('  ⎿  ', '     ● ', '· Failed'))
+    script_title = skin['script'].removeprefix('▸ ')
+    journey.check(script_title in script_frame and all(item in script_frame for item in markers) and '1 failed' in script_frame,
                   'The themed tree distinguishes successful and failed children under a successful parent')
     toggle('expanded nested calls')
     tree = section('REMOTE-CODEMODE')
@@ -254,9 +280,9 @@ def verify(journey, profile, no_color):
     )
     nested_results = ('example.txt:1: NESTED-SEARCH-NEEDLE', 'NESTED-POWERSHELL-BODY', 'NESTED-MCP-OK',
                       '1 resource', 'SCRIPT-OUTPUT-PROOF')
-    journey.check(all(text in tree for text in (*nested_headings, *nested_results)),
+    journey.check(all(text in tree for text in (*skin.get('nested', nested_headings), *nested_results)),
                   'The expanded tree uses themed headings and real results for exploration, PowerShell, MCP and resources')
-    model_prefix = r'└ Model ' if is_codex else 'Model '
+    model_prefix = r'└ Model ' if is_codex else '' if is_antigravity else 'Model '
     journey.check(re.search(rf'{model_prefix}models\.classify[^\n]*\$0\.0018', tree),
                   'The last child row shows the nested classifier and its recorded cost')
     toggle('collapse nested calls')
@@ -272,19 +298,20 @@ def verify(journey, profile, no_color):
     y, row = next((y, row) for y, row in enumerate(journey.screen.display) if diff_line.search(row) and '│' in row)
     right = row.rindex('│')
     cells = journey.screen.buffer[y]
-    if not no_color:
-        journey.check(cells[row.index('DIFF-PROOF-AFTER')].bg == skin['diff_add'],
-                      'The added diff text retains its own background within the inspector')
+    if is_antigravity or not no_color:
+        diff_background = 'default' if no_color else skin['diff_add']
+        journey.check(cells[row.index('DIFF-PROOF-AFTER')].bg == diff_background,
+                      'The added diff text has the expected inspector background')
     background = 'default' if no_color else skin['overlay']
     journey.check(cells[right - 1].bg == cells[right].bg == background,
                   'Inspector restores the surface behind padding and border after the diff')
     journey.keys(b'\t', 'show Script tab')
-    wait_frame(lambda: '[Script]' in journey.view() and 'const selector =' in journey.view(), 'script inspector')
+    wait_frame(lambda: tab_label('Script') in journey.view() and 'const selector =' in journey.view(), 'script inspector')
     js_colors = colors_on('const selector = "NESTED-SEARCH-NEEDLE"')
     journey.check(js_colors == {'default'} if no_color else len(js_colors) >= 2,
                   f'Inspector JavaScript has the expected terminal foregrounds: {sorted(js_colors)}')
     journey.keys(b'\t', 'show Output tab')
-    wait_frame(lambda: '[Output]' in journey.view() and 'SCRIPT-OUTPUT-PROOF' in journey.view(), 'output inspector')
+    wait_frame(lambda: tab_label('Output') in journey.view() and 'SCRIPT-OUTPUT-PROOF' in journey.view(), 'output inspector')
     journey.keys(b'\x1b', 'close inspector')
     journey.wait(lambda: skin['inspector'] not in journey.view(), 'closed inspector')
     active_export = export('active.html')
@@ -309,7 +336,7 @@ def verify(journey, profile, no_color):
     journey.check(timed_parent['isError'] and any(call['name'] == 'bash' and call['status'] == 'cancelled'
                   for call in timed_parent['result']['details']['calls']), 'Pi records the child as cancelled on a script deadline')
     child_marker = '⊘' if is_codex else '●'
-    child_status = rf'{child_marker} bash sleep 6 · (?:Cancelled|Interrupted|Timed out)'
+    child_status = skin.get('stopped_child', rf'{child_marker} bash sleep 6 · (?:Cancelled|Interrupted|Timed out)')
     journey.stop()
     journey.start(['--continue'])
     inspect('restarted session inspector')
@@ -320,6 +347,10 @@ def verify(journey, profile, no_color):
     journey.stop()
     journey.check('1 call · 1 cancelled' in stopped and re.search(child_status, stopped) and 'Status: cancelled' in resumed,
                   'The tool tree and restarted inspector show the cancelled child once')
+    if is_antigravity:
+        heading = next((line.strip() for line in script_frame.splitlines() if script_title in line), '')
+        journey.check(heading.startswith(skin['script']),
+                      f'A successful script with a failed child still uses the completion marker: {heading!r}')
 
 
 def main():

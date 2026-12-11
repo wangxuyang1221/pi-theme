@@ -1,15 +1,15 @@
 # MCP, discovery and Codemode
 
-使用各自独立安装的 Codex UI 和 Claude Code UI，在 Pi 1.8.0 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
+使用各自独立安装的 Codex UI、Claude Code UI 和 Antigravity UI，在 Pi 1.8.0 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
 
 ## Expected observations
 
-| Surface | Codex UI | Claude Code UI |
-| --- | --- | --- |
-| 直接 MCP | `• Calling proof/report` 随真实进度出现。成功、失败、超时后分别显示 `Called`、`Failed`、`Timed out`。输出以 `  └ ` 开头。 | `● proof/report(args) · Running` 随真实进度出现。结束后分别显示 `Completed`、`Failed`、`Timed out`。输出以 `  ⎿  ` 开头。 |
-| 发现与资源 | `• Exploring` 结束后变为 `• Explored`。后续一行显示 `└ Search tools`、`└ List MCP resources`、`└ List MCP templates` 或 `└ Read`。 | `● ListMcpResources(...)`、`● ListMcpTemplates(...)`、`● ReadMcpResource(...)` 与 `● ToolSearch(...)` 各自显示状态，结果使用 `  ⎿  `。 |
-| Codemode | `• Codemode · Script completed`、`├` 和 `└` 组织调用。成功、失败和停止使用 `✓`、`✗` 和 `⊘`。 | `● Code Mode · Script completed` 下以 `⎿` 连接摘要，子调用使用 `●`，状态文字单独出现。 |
-| Inspector | 方角边框、`›` 选择符和输入框同色背景。 | 圆角边框、`❯` 选择符和 `toolPendingBg` 背景。 |
+| Surface | Codex UI | Claude Code UI | Antigravity UI |
+| --- | --- | --- | --- |
+| 直接 MCP | `• Calling proof/report` 随真实进度出现。成功、失败、超时后分别显示 `Called`、`Failed`、`Timed out`。输出以 `  └ ` 开头。 | `● proof/report(args) · Running` 随真实进度出现。结束后分别显示 `Completed`、`Failed`、`Timed out`。输出以 `  ⎿  ` 开头。 | `▸ Calling proof/report` 随进度出现。成功、失败和超时分别使用 `▸ Called`、`✕ Failed`、`⊘ Timed out`，输出带 `  │ ` 正文轨。 |
+| 发现与资源 | `• Exploring` 结束后变为 `• Explored`。后续一行显示 `└ Search tools`、`└ List MCP resources`、`└ List MCP templates` 或 `└ Read`。 | `● ListMcpResources(...)`、`● ListMcpTemplates(...)`、`● ReadMcpResource(...)` 与 `● ToolSearch(...)` 各自显示状态，结果使用 `  ⎿  `。 | `▸ Listed resources`、`▸ Listed resource templates`、`▸ Read resource` 与 `▸ Searched tools`。 |
+| Codemode | `• Codemode · Script completed`、`├` 和 `└` 组织调用。成功、失败和停止使用 `✓`、`✗` 和 `⊘`。 | `● Code Mode · Script completed` 下以 `⎿` 连接摘要，子调用使用 `●`，状态文字单独出现。 | `Script completed` 下使用 `  │ ` 正文轨，子调用用 `▸`、`✕`、`⊘` 标出成功、失败和取消。 |
+| Inspector | 方角边框、`›` 选择符和输入框同色背景。 | 圆角边框、`❯` 选择符和 `toolPendingBg` 背景。 | 圆角边框、`▸` 选择符和 `toolPendingBg` 背景。 |
 
 直接 MCP 的预览最多显示五个视觉行。例如长 JSON 折叠时只显示前五行和展开提示，展开后显示 Arguments、Output、语法着色和第七个字段。输入、结果与资源 URI 中的合成凭据在界面脱敏，MCP 服务照常收到原值。`NO_COLOR=1` 下核对 MCP JSON 与 Inspector Script 的前景及边框背景。
 
@@ -17,15 +17,18 @@
 
 ## Drive
 
-先完成两个 skill 的 Launch 和 Doctor。以下各次运行使用单独安装、独立 Pi 配置与真实 PTY，串行执行。
+先完成所选主题验收的 Launch 和 Doctor。以下各次运行使用单独安装、独立 Pi 配置与真实 PTY，串行执行。
 
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui regular
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui fullscreen
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui regular
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui fullscreen
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui fullscreen
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui regular --no-color
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui regular --no-color
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular --no-color
 pnpm test test-support/__tests__/remote-tool-host-contract.test.ts test-support/__tests__/remote-tool-preview.test.ts
 ```
 
