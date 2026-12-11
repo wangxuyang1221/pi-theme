@@ -1,12 +1,47 @@
-import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
-import { fitToWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
+import { Theme, type ThemeBg, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import { foregroundAnsi, rgbColor, visibleWidth } from "@earendil-works/pi-tui";
+import { fastVisibleWidth, fitToWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
 import { isNoColorEnv } from "../../../shared/ui/service-tier.js";
 
 export type RgbTuple = readonly [number, number, number];
 export type ColorMode = "truecolor" | "256color";
 
 const SGR_RE = /\x1b\[[0-9;]*m/g;
+const RGB_256_CACHE_LIMIT = 1024;
+const rgb256SeqCache = new Map<number, string>();
+
+interface AgPainterSlots {
+  tcColor?: AgPainter;
+  tcNoColor?: AgPainter;
+  c256Color?: AgPainter;
+  c256NoColor?: AgPainter;
+}
+
+const painterCache = new WeakMap<Theme, AgPainterSlots>();
+
+/**
+ * Return the frozen colors identity object for unmodified Pi `Theme` instances
+ * (including Pi's global `theme` Proxy, whose `colors` getter returns the active
+ * underlying Theme's frozen colors). Returns undefined for stubs or monkey-patched
+ * themes so callers fall back to live token probing.
+ */
+export function getStaticThemeToken(theme: Theme): object | undefined {
+  if (!theme || typeof theme !== "object") return undefined;
+  const proto = Theme.prototype;
+  if (
+    theme.constructor !== Theme
+    || theme.fg !== proto.fg
+    || theme.bg !== proto.bg
+    || theme.bold !== proto.bold
+    || theme.getFgAnsi !== proto.getFgAnsi
+    || theme.getBgAnsi !== proto.getBgAnsi
+    || theme.getColorMode !== proto.getColorMode
+  ) {
+    return undefined;
+  }
+  const colors = (theme as { colors?: unknown }).colors;
+  return colors !== null && typeof colors === "object" ? colors : undefined;
+}
 
 /** Observed Antigravity CLI (agy 1.5.28) prism palette stops. */
 export const AG_PRISM = {
@@ -48,9 +83,34 @@ export function colorModeOf(theme: Theme): ColorMode {
     : "truecolor";
 }
 
+export function rgbFgPrefix(rgb: RgbTuple, mode: ColorMode): string {
+  const r = rgb[0];
+  const g = rgb[1];
+  const b = rgb[2];
+  if (
+    (r | 0) === r && (g | 0) === g && (b | 0) === b
+    && r >= 0 && r <= 255
+    && g >= 0 && g <= 255
+    && b >= 0 && b <= 255
+  ) {
+    if (mode === "truecolor") {
+      return `\x1b[38;2;${r};${g};${b}m`;
+    }
+    const packed = (r << 16) | (g << 8) | b;
+    let seq = rgb256SeqCache.get(packed);
+    if (seq === undefined) {
+      seq = foregroundAnsi(rgbColor(r, g, b), mode);
+      if (rgb256SeqCache.size >= RGB_256_CACHE_LIMIT) rgb256SeqCache.clear();
+      rgb256SeqCache.set(packed, seq);
+    }
+    return seq;
+  }
+  return foregroundAnsi(rgbColor(r, g, b), mode);
+}
+
 export function rgbFg(rgb: RgbTuple, text: string, mode: ColorMode, noColor = isNoColor()): string {
   if (!text || noColor) return text;
-  const seq = foregroundAnsi(rgbColor(rgb[0], rgb[1], rgb[2]), mode);
+  const seq = rgbFgPrefix(rgb, mode);
   return seq ? `${seq}${text}\x1b[39m` : text;
 }
 
@@ -64,29 +124,89 @@ export interface AgPainter {
   rgb(tuple: RgbTuple, text: string): string;
 }
 
-export function agPaint(theme: Theme): AgPainter {
-  const noColor = isNoColor();
-  const colorMode = colorModeOf(theme);
+function createAgPainter(theme: Theme, colorMode: ColorMode, noColor: boolean): AgPainter {
+  if (noColor) {
+    return {
+      theme,
+      noColor: true,
+      colorMode,
+      fg(_token, text) {
+        return text;
+      },
+      bg(_token, text) {
+        return text;
+      },
+      bold(text) {
+        return text;
+      },
+      rgb(_tuple, text) {
+        return text;
+      },
+    };
+  }
   return {
     theme,
-    noColor,
+    noColor: false,
     colorMode,
     fg(token, text) {
-      if (!text || noColor) return text;
+      if (!text) return text;
       return theme.fg(token, text);
     },
     bg(token, text) {
-      if (!text || noColor) return text;
+      if (!text) return text;
       return theme.bg(token, text);
     },
     bold(text) {
-      if (!text || noColor) return text;
+      if (!text) return text;
       return theme.bold(text);
     },
     rgb(tuple, text) {
-      return rgbFg(tuple, text, colorMode, noColor);
+      return rgbFg(tuple, text, colorMode, false);
     },
   };
+}
+
+export function agPaint(theme: Theme): AgPainter {
+  const noColor = isNoColor();
+  const colorMode = colorModeOf(theme);
+  if (!theme || typeof theme !== "object") {
+    return createAgPainter(theme, colorMode, noColor);
+  }
+  let slots = painterCache.get(theme);
+  if (!slots) {
+    slots = {};
+    painterCache.set(theme, slots);
+  }
+  if (colorMode === "truecolor") {
+    if (noColor) {
+      return slots.tcNoColor ?? (slots.tcNoColor = createAgPainter(theme, colorMode, true));
+    }
+    return slots.tcColor ?? (slots.tcColor = createAgPainter(theme, colorMode, false));
+  }
+  if (noColor) {
+    return slots.c256NoColor ?? (slots.c256NoColor = createAgPainter(theme, colorMode, true));
+  }
+  return slots.c256Color ?? (slots.c256Color = createAgPainter(theme, colorMode, false));
+}
+
+export function measureWidth(text: string): number {
+  const fast = fastVisibleWidth(text);
+  return fast >= 0 ? fast : visibleWidth(text);
+}
+
+/**
+ * Width-fitting wrapper when the caller already resolved `noColor`, avoiding a
+ * redundant `NO_COLOR` env check and guarding `SGR_RE` when no ESC is present.
+ */
+export function fitTextNoColor(
+  text: string,
+  width: number,
+  noColor: boolean,
+  options?: FitToWidthOptions,
+): string {
+  const fitted = fitToWidth(text, width, options);
+  if (!noColor) return fitted;
+  return fitted.includes("\x1b") ? fitted.replace(SGR_RE, "") : fitted;
 }
 
 /**
@@ -94,8 +214,7 @@ export function agPaint(theme: Theme): AgPainter {
  * around ellipses when `NO_COLOR=1` is active, while keeping APC cursor markers intact.
  */
 export function fitText(text: string, width: number, options?: FitToWidthOptions): string {
-  const fitted = fitToWidth(text, width, options);
-  return isNoColor() ? fitted.replace(SGR_RE, "") : fitted;
+  return fitTextNoColor(text, width, isNoColor(), options);
 }
 
 export function formatTokens(count: number): string {

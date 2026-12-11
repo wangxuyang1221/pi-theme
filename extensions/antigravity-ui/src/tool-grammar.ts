@@ -1,12 +1,13 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
 import { middleEllipsis } from "../../../shared/ui/layout.js";
 import type { PreviewStatus, ToolPaint } from "../../../shared/ui/mcp-tool-preview.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 import { renderKeyHint } from "./hints.js";
-import { agPaint, fitText, type AgPainter } from "./palette.js";
+import { agPaint, fitTextNoColor, measureWidth, type AgPainter } from "./palette.js";
 
 export type AgToolStatus = ToolStatus | PreviewStatus | "partial";
+
+const RAIL_INDENTS = ["", "  ", "    ", "      ", "        ", "          "] as const;
 
 /**
  * Unified Antigravity status markers:
@@ -41,13 +42,13 @@ export function agToolMarker(paint: AgPainter | ToolPaint, status: AgToolStatus)
 
 export function agRail(paint: AgPainter | ToolPaint, width: number, depth = 0): string {
   if (width < 8) return "  ";
-  const indent = depth > 0 ? "  ".repeat(Math.min(depth, 5)) : "";
-  return `  ${paint.fg("borderMuted", "│")} ${indent}`;
+  const clamped = depth <= 0 ? 0 : depth > 5 ? 5 : depth;
+  return `  ${paint.fg("borderMuted", "│")} ${RAIL_INDENTS[clamped]!}`;
 }
 
 export function agRailWidth(width: number, depth = 0): number {
   if (width < 8) return 2;
-  return 4 + Math.min(depth, 5) * 2;
+  return 4 + (depth <= 0 ? 0 : depth > 5 ? 5 : depth) * 2;
 }
 
 export function agHeading(options: {
@@ -65,38 +66,39 @@ export function agHeading(options: {
   const marker = agToolMarker(paint, status);
   const verbStyled = paint.bold(paint.fg("toolTitle", verb));
   const head = `${marker} ${verbStyled}`;
-  const headW = visibleWidth(head);
 
   if (!target && !meta) {
-    return fitText(head, width, { ellipsis: "…" });
+    return fitTextNoColor(head, width, paint.noColor, { ellipsis: "…" });
   }
 
   const metaSegment = meta ? `  ${paint.fg("dim", "· ")}${paint.fg("dim", meta)}` : "";
   const fullTarget = target ? (targetAlreadyStyled ? target : paint.fg("text", target)) : "";
 
   const full = `${head}${target ? `  ${fullTarget}` : ""}${metaSegment}`;
-  if (visibleWidth(full) <= width) return full;
+  if (measureWidth(full) <= width) return full;
 
   if (target) {
-    const roomWithMeta = width - headW - 2 - visibleWidth(metaSegment);
+    const headW = measureWidth(head);
+    const metaW = metaSegment ? measureWidth(metaSegment) : 0;
+    const roomWithMeta = width - headW - 2 - metaW;
     if (roomWithMeta >= 14) {
       const shrunk = targetIsPath && !targetAlreadyStyled
         ? paint.fg("text", middleEllipsis(target, roomWithMeta))
-        : fitText(fullTarget, roomWithMeta, { ellipsis: "…" });
+        : fitTextNoColor(fullTarget, roomWithMeta, paint.noColor, { ellipsis: "…" });
       const candidate = `${head}  ${shrunk}${metaSegment}`;
-      if (visibleWidth(candidate) <= width) return candidate;
+      if (measureWidth(candidate) <= width) return candidate;
     }
 
     const roomWithoutMeta = width - headW - 2;
     if (roomWithoutMeta >= 6) {
       const shrunk = targetIsPath && !targetAlreadyStyled
         ? paint.fg("text", middleEllipsis(target, roomWithoutMeta))
-        : fitText(fullTarget, roomWithoutMeta, { ellipsis: "…" });
-      return fitText(`${head}  ${shrunk}`, width, { ellipsis: "…" });
+        : fitTextNoColor(fullTarget, roomWithoutMeta, paint.noColor, { ellipsis: "…" });
+      return fitTextNoColor(`${head}  ${shrunk}`, width, paint.noColor, { ellipsis: "…" });
     }
   }
 
-  return fitText(full, width, { ellipsis: "…" });
+  return fitTextNoColor(full, width, paint.noColor, { ellipsis: "…" });
 }
 
 export function agTruncationRow(
@@ -111,6 +113,6 @@ export function agTruncationRow(
   const countText = paint.fg("dim", `… +${hiddenCount} ${unit}`);
   const hint = expandKeys ? `${paint.fg("dim", " · ")}${renderKeyHint(paint, expandKeys, "Expand")}` : "";
   const full = `${rail}${countText}${hint}`;
-  if (visibleWidth(full) <= width) return full;
-  return fitText(`${rail}${countText}`, width, { ellipsis: "…" });
+  if (measureWidth(full) <= width) return full;
+  return fitTextNoColor(`${rail}${countText}`, width, paint.noColor, { ellipsis: "…" });
 }

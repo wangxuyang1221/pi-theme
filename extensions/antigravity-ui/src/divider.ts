@@ -1,13 +1,13 @@
 import type { ContextUsage } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
 import {
   AG_PRISM,
   type AgPainter,
   type ColorMode,
   type RgbTuple,
   THINKING_LEVEL_ORDER,
-  fitText,
+  fitTextNoColor,
   formatTokens,
+  measureWidth,
   rgbFg,
   thinkingTokenOf,
 } from "./palette.js";
@@ -88,54 +88,84 @@ export interface DividerInput {
 export function composeDivider(input: DividerInput): string {
   const { width, left, right, ruleStyle, paint } = input;
   if (width <= 0) return "";
+
+  const leftLen = left.length;
+  const rightLen = right.length;
+  if (leftLen === 0 && rightLen === 0) {
+    return paintRuleSlice(paint, ruleStyle, width, 0, width);
+  }
+
+  const edge = width >= 12 ? 2 : 1;
+  const minMid = width >= 20 ? 3 : 1;
   const rule = (start: number, count: number) => paintRuleSlice(paint, ruleStyle, width, start, count);
 
-  const tryPair = (l?: string, r?: string): string | undefined => {
-    const lw = l ? visibleWidth(l) : 0;
-    const rw = r ? visibleWidth(r) : 0;
-    const edge = width >= 12 ? 2 : 1;
-    const minMid = width >= 20 ? 3 : 1;
+  const leftWidths = new Array<number>(leftLen);
+  for (let i = 0; i < leftLen; i++) {
+    const l = left[i]!;
+    leftWidths[i] = l ? measureWidth(l) : 0;
+  }
+  const rightWidths = new Array<number>(rightLen);
+  for (let i = 0; i < rightLen; i++) {
+    const r = right[i]!;
+    rightWidths[i] = r ? measureWidth(r) : 0;
+  }
 
-    if (l && r) {
-      const needed = edge + 1 + lw + 1 + minMid + 1 + rw + 1 + edge;
-      if (needed > width) return undefined;
-      const mid = width - edge - 1 - lw - 1 - 1 - rw - 1 - edge;
-      const midStart = edge + 1 + lw + 1;
-      const rightStart = midStart + mid + 1 + rw + 1;
-      return `${rule(0, edge)} ${l} ${rule(midStart, mid)} ${r} ${rule(rightStart, edge)}`;
-    }
-    if (l) {
-      const needed = edge + 1 + lw + 1 + edge;
-      if (needed > width) return undefined;
-      const tail = width - edge - 1 - lw - 1;
-      return `${rule(0, edge)} ${l} ${rule(edge + 1 + lw + 1, tail)}`;
-    }
-    if (r) {
-      const needed = edge + 1 + rw + 1 + edge;
-      if (needed > width) return undefined;
-      const lead = width - edge - 1 - rw - 1;
-      return `${rule(0, lead)} ${r} ${rule(width - edge, edge)}`;
-    }
-    return rule(0, width);
-  };
-
-  if (left.length > 0 && right.length > 0) {
-    for (const l of left) {
-      for (const r of right) {
-        const built = tryPair(l, r);
-        if (built) return built;
+  const pairOverhead = edge * 2 + 4;
+  if (leftLen > 0 && rightLen > 0) {
+    const minPairNeeded = pairOverhead + minMid;
+    for (let i = 0; i < leftLen; i++) {
+      const l = left[i]!;
+      const lw = leftWidths[i]!;
+      if (!l) {
+        for (let j = 0; j < rightLen; j++) {
+          const r = right[j]!;
+          const rw = rightWidths[j]!;
+          if (r && edge * 2 + 2 + rw <= width) {
+            const lead = width - edge - 1 - rw - 1;
+            return `${rule(0, lead)} ${r} ${rule(width - edge, edge)}`;
+          }
+          if (!r) return rule(0, width);
+        }
+        continue;
+      }
+      for (let j = 0; j < rightLen; j++) {
+        const r = right[j]!;
+        const rw = rightWidths[j]!;
+        if (r) {
+          if (minPairNeeded + lw + rw <= width) {
+            const mid = width - pairOverhead - lw - rw;
+            const midStart = edge + 1 + lw + 1;
+            const rightStart = midStart + mid + 1 + rw + 1;
+            return `${rule(0, edge)} ${l} ${rule(midStart, mid)} ${r} ${rule(rightStart, edge)}`;
+          }
+        } else if (edge * 2 + 2 + lw <= width) {
+          const tail = width - edge - 1 - lw - 1;
+          return `${rule(0, edge)} ${l} ${rule(edge + 1 + lw + 1, tail)}`;
+        }
       }
     }
   }
-  for (const l of left) {
-    const built = tryPair(l, undefined);
-    if (built) return built;
+
+  const singleOverhead = edge * 2 + 2;
+  for (let i = 0; i < leftLen; i++) {
+    const l = left[i]!;
+    const lw = leftWidths[i]!;
+    if (!l) return rule(0, width);
+    if (singleOverhead + lw <= width) {
+      const tail = width - edge - 1 - lw - 1;
+      return `${rule(0, edge)} ${l} ${rule(edge + 1 + lw + 1, tail)}`;
+    }
   }
-  for (const r of right) {
-    const built = tryPair(undefined, r);
-    if (built) return built;
+  for (let j = 0; j < rightLen; j++) {
+    const r = right[j]!;
+    const rw = rightWidths[j]!;
+    if (!r) return rule(0, width);
+    if (singleOverhead + rw <= width) {
+      const lead = width - edge - 1 - rw - 1;
+      return `${rule(0, lead)} ${r} ${rule(width - edge, edge)}`;
+    }
   }
-  return fitText(rule(0, width), width);
+  return fitTextNoColor(rule(0, width), width, paint.noColor);
 }
 
 /** Build wide -> narrow variants for the top-divider thinking meter (`thinking ▰▰▰▰▱▱ high`). */

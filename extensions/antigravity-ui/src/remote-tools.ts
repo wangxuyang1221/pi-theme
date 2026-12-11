@@ -18,8 +18,10 @@ import {
 } from "../../../shared/ui/mcp-tool-preview.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
-import { fitText } from "./palette.js";
+import { fitTextNoColor } from "./palette.js";
 import { agHeading, agRail, agToolMarker, type AgToolStatus } from "./tool-grammar.js";
+
+const CONT_INDENTS = ["    ", "      ", "        ", "          ", "            ", "              "] as const;
 
 function scriptStatusToMarkerStatus(model: ScriptHeading): AgToolStatus {
   if (model.status === "pending") return "pending";
@@ -95,9 +97,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
       const argsPart = safeWidth >= 36 && model.argumentSummary ? ` (${model.argumentSummary})` : "";
       if (standaloneCall) {
         return [
-          fitText(
+          fitTextNoColor(
             `${agToolMarker(paint, "pending")} ${paint.bold(paint.fg("toolTitle", model.label))}${argsPart ? paint.fg("muted", argsPart) : ""}`,
             safeWidth,
+            paint.noColor,
             { ellipsis: "…" },
           ),
         ];
@@ -135,9 +138,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
 
     if (surface === "inspector") {
       return [
-        fitText(
+        fitTextNoColor(
           `${agToolMarker(paint, model.status)} ${paint.bold(paint.fg("toolTitle", verb))}${target ? `  ${paint.fg("text", target)}` : ""}${meta ? `  ${paint.fg("dim", `· ${meta}`)}` : ""}`,
           safeWidth,
+          paint.noColor,
           { ellipsis: "…" },
         ),
       ];
@@ -159,7 +163,8 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     const safeWidth = normalizeWidth(width);
     if (safeWidth < 8) return "";
     if (kind === "continuation") {
-      return " ".repeat(4 + Math.min(depth, 5) * 2);
+      const clamped = depth <= 0 ? 0 : depth > 5 ? 5 : depth;
+      return CONT_INDENTS[clamped]!;
     }
     return agRail(paint, safeWidth, depth);
   },
@@ -167,9 +172,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
   scriptHeading(model: ScriptHeading, paint: ToolPaint, width: number, standaloneCall = false): string {
     const safeWidth = normalizeWidth(width);
     if (standaloneCall) {
-      return fitText(
+      return fitTextNoColor(
         `${agToolMarker(paint, "pending")} ${paint.bold(paint.fg("toolTitle", "Codemode"))}`,
         safeWidth,
+        paint.noColor,
         { ellipsis: "…" },
       );
     }
@@ -185,7 +191,7 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const safeWidth = normalizeWidth(width);
-    return fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", formatSummaryCounts(model))}`, safeWidth, { ellipsis: "…" });
+    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", formatSummaryCounts(model))}`, safeWidth, paint.noColor, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -207,28 +213,31 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     const meta = metaParts.join(" · ");
     const prefix = agRail(paint, safeWidth, call.depth);
     const marker = agToolMarker(paint, status);
-    return fitText(
+    return fitTextNoColor(
       `${prefix}${marker} ${paint.fg("text", label)}${meta ? `  ${paint.fg("dim", `· ${meta}`)}` : ""}`,
       safeWidth,
+      paint.noColor,
       { ellipsis: "…" },
     );
   },
 
   formatCodemodeChildPrefix(depth: number, _isLast: boolean, paint: ToolPaint) {
-    const first = agRail(paint, 80, depth + 1);
-    const cont = " ".repeat(4 + Math.min(depth + 1, 5) * 2);
+    const childDepth = depth + 1;
+    const clamped = childDepth <= 0 ? 0 : childDepth > 5 ? 5 : childDepth;
+    const first = agRail(paint, 80, childDepth);
+    const cont = CONT_INDENTS[clamped]!;
     return { first, cont };
   },
 
   formatCodemodeNotice(kind, text, paint, width): string {
     const safeWidth = normalizeWidth(width);
-    return fitText(`${agRail(paint, safeWidth)}${paint.fg(kind, text)}`, safeWidth, { ellipsis: "…" });
+    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg(kind, text)}`, safeWidth, paint.noColor, { ellipsis: "…" });
   },
 
   formatCodemodeOutputHeader(paint: ToolPaint, width: number) {
     const safeWidth = normalizeWidth(width);
     return {
-      header: fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", "output to model")}`, safeWidth, { ellipsis: "…" }),
+      header: fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", "output to model")}`, safeWidth, paint.noColor, { ellipsis: "…" }),
       lineIndent: "    ",
     };
   },
@@ -263,12 +272,12 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
           const selected = callIndex === model.selected;
           const marker = selected ? paint.bold(paint.fg("accent", "▸")) : " ";
           const name = model.formatCallName(call);
-          leftCell = fitText(`${marker} ${selected ? paint.bold(paint.fg("text", name)) : paint.fg("muted", name)}`, leftW, { pad: true, ellipsis: "…" });
+          leftCell = fitTextNoColor(`${marker} ${selected ? paint.bold(paint.fg("text", name)) : paint.fg("muted", name)}`, leftW, paint.noColor, { pad: true, ellipsis: "…" });
         } else {
           leftCell = " ".repeat(leftW);
         }
         const detailLine = model.detail[clampedScroll + row] ?? "";
-        const rightCell = fitText(detailLine, rightW, { pad: true, ellipsis: "…" });
+        const rightCell = fitTextNoColor(detailLine, rightW, paint.noColor, { pad: true, ellipsis: "…" });
         contentLines.push(`${leftCell}${divider}${rightCell}`);
       }
     } else {
@@ -276,9 +285,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
         const sel = model.calls[model.selected];
         if (sel) {
           contentLines.push(
-            fitText(
+            fitTextNoColor(
               `${paint.fg("dim", `${model.selected + 1}/${model.calls.length}`)} ${paint.bold(paint.fg("accent", "▸"))} ${paint.fg("text", model.formatCallName(sel))}`,
               inner,
+              paint.noColor,
               { ellipsis: "…" },
             ),
           );
@@ -287,18 +297,18 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
       const detailLimit = Math.max(1, bodyHeight - contentLines.length);
       const clampedScroll = Math.max(0, Math.min(model.scroll, Math.max(0, model.detail.length - detailLimit)));
       for (let i = 0; i < detailLimit; i++) {
-        contentLines.push(fitText(model.detail[clampedScroll + i] ?? "", inner, { ellipsis: "…" }));
+        contentLines.push(fitTextNoColor(model.detail[clampedScroll + i] ?? "", inner, paint.noColor, { ellipsis: "…" }));
       }
     }
 
+    const borderBar = framed ? paint.fg("borderMuted", "│") : "";
     const wrapRow = (text: string): string => {
       if (!framed) {
-        const fitted = fitText(text, safeWidth, { pad: Boolean(bg), ellipsis: "…" });
+        const fitted = fitTextNoColor(text, safeWidth, paint.noColor, { pad: Boolean(bg), ellipsis: "…" });
         return bg ? paintOverlayBackground(fitted, safeWidth, bg) : fitted;
       }
-      const fittedInner = fitText(text, inner, { pad: true, ellipsis: "…" });
-      const b = paint.fg("borderMuted", "│");
-      const row = `${b} ${fittedInner} ${b}`;
+      const fittedInner = fitTextNoColor(text, inner, paint.noColor, { pad: true, ellipsis: "…" });
+      const row = `${borderBar} ${fittedInner} ${borderBar}`;
       return bg ? paintOverlayBackground(row, safeWidth, bg) : row;
     };
 

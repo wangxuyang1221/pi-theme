@@ -1,11 +1,20 @@
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
 import { formatHomePath, middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import { EMBLEM_WIDTH, renderEmblemLines } from "./emblem.js";
 import { joinFittingHints } from "./hints.js";
-import { agPaint, colorModeOf, fitText, isNoColor, thinkingTokenOf } from "./palette.js";
+import {
+  agPaint,
+  colorModeOf,
+  fitTextNoColor,
+  getStaticThemeToken,
+  isNoColor,
+  measureWidth,
+  thinkingTokenOf,
+  type ColorMode,
+} from "./palette.js";
 
 const HEADER_TOKENS: readonly ThemeColor[] = [
   "borderAccent",
@@ -23,26 +32,29 @@ const HEADER_TOKENS: readonly ThemeColor[] = [
   "thinkingMax",
 ];
 
-function headerThemeKey(theme: Theme): string {
-  const noColor = isNoColor();
-  const mode = colorModeOf(theme);
-  if (noColor) return `${mode}\0nc`;
-  const parts: string[] = [mode, theme.appearance ?? "dark"];
-  for (const token of HEADER_TOKENS) parts.push(theme.fg(token, "x"));
-  parts.push(theme.bold("x"));
-  return parts.join("\0");
+function headerLiveThemeKey(theme: Theme, mode: ColorMode): string {
+  let out = `${mode}\0${theme.appearance ?? "dark"}`;
+  for (let i = 0; i < HEADER_TOKENS.length; i++) {
+    out += `\0${theme.fg(HEADER_TOKENS[i]!, "x")}`;
+  }
+  out += `\0${theme.bold("x")}`;
+  return out;
 }
 
-type HeaderInputs = readonly [
-  width: number,
-  theme: Theme,
-  themeKey: string,
-  modelId: string,
-  thinking: string,
-  branch: string | null,
-  thinkingKey: string,
-  expandKey: string,
-];
+interface CachedHeaderFrame {
+  width: number;
+  modelId: string;
+  thinking: string;
+  branch: string | null;
+  thinkingKey: string;
+  expandKey: string;
+  noColor: boolean;
+  colorMode: ColorMode;
+  appearance: string;
+  themeToken: object | null | undefined;
+  liveThemeKey: string;
+  lines: string[];
+}
 
 /**
  * Antigravity CLI borderless 5-line prism cockpit header (wide >= 80, medium 60-79,
@@ -50,7 +62,7 @@ type HeaderInputs = readonly [
  * with top and bottom Spacer(1).
  */
 export class AntigravityHeader implements Component {
-  private cached?: { inputs: HeaderInputs; lines: string[] };
+  private cached?: CachedHeaderFrame;
 
   constructor(private readonly options: HeaderOptions) {}
 
@@ -63,21 +75,31 @@ export class AntigravityHeader implements Component {
     const modelId = this.options.getModelId() ?? "No model";
     const thinking = this.options.getThinkingLevel();
     const branch = this.options.getBranch?.() ?? null;
-    const thinkingKey = bindingText(keybindings, "app.thinking.cycle");
-    const expandKey = bindingText(keybindings, "app.tools.expand");
+    const thinkingKey = safeWidth >= 60 ? bindingText(keybindings, "app.thinking.cycle") : "";
+    const expandKey = safeWidth >= 80 ? bindingText(keybindings, "app.tools.expand") : "";
 
-    const inputs: HeaderInputs = [
-      safeWidth,
-      theme,
-      headerThemeKey(theme),
-      modelId,
-      thinking,
-      branch,
-      thinkingKey,
-      expandKey,
-    ];
-    if (this.cached && this.cached.inputs.every((value, idx) => Object.is(value, inputs[idx]))) {
-      return this.cached.lines.slice();
+    const noColor = isNoColor();
+    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
+    const appearance = noColor ? "" : (theme.appearance ?? "dark");
+    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const liveThemeKey = themeToken === undefined ? headerLiveThemeKey(theme, colorMode) : "";
+
+    const prev = this.cached;
+    if (
+      prev !== undefined
+      && prev.width === safeWidth
+      && prev.modelId === modelId
+      && prev.thinking === thinking
+      && prev.branch === branch
+      && prev.thinkingKey === thinkingKey
+      && prev.expandKey === expandKey
+      && prev.noColor === noColor
+      && prev.colorMode === colorMode
+      && prev.appearance === appearance
+      && prev.themeToken === themeToken
+      && prev.liveThemeKey === liveThemeKey
+    ) {
+      return prev.lines.slice();
     }
 
     const paint = agPaint(theme);
@@ -87,9 +109,10 @@ export class AntigravityHeader implements Component {
 
     if (safeWidth < 28) {
       lines = [
-        fitText(
+        fitTextNoColor(
           `${paint.bold(paint.fg("accent", "▴"))} ${paint.bold(paint.fg("borderAccent", "Pi"))} ${paint.fg("dim", `v${version}`)}`,
           safeWidth,
+          noColor,
           { ellipsis: "…" },
         ),
       ];
@@ -97,24 +120,23 @@ export class AntigravityHeader implements Component {
       const title = `${paint.bold(paint.fg("accent", "▴"))} ${paint.bold(paint.fg("borderAccent", "Pi"))} ${paint.fg("dim", `v${version} · antigravity-ui`)}`;
       const branchPart = branch ? ` ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
       const prefix = `${paint.fg("text", modelId)}${paint.fg("dim", " · ")}`;
-      const pathRoom = Math.max(8, safeWidth - visibleWidth(prefix) - visibleWidth(branchPart));
+      const pathRoom = Math.max(8, safeWidth - measureWidth(prefix) - (branchPart ? measureWidth(branchPart) : 0));
       const meta = `${prefix}${paint.fg("muted", middleEllipsis(homePath, pathRoom))}${branchPart}`;
       lines = [
-        fitText(title, safeWidth, { ellipsis: "…" }),
-        fitText(meta, safeWidth, { ellipsis: "…" }),
+        fitTextNoColor(title, safeWidth, noColor, { ellipsis: "…" }),
+        fitTextNoColor(meta, safeWidth, noColor, { ellipsis: "…" }),
       ];
     } else {
       const wide = safeWidth >= 80;
       const gap = wide ? "   " : "  ";
       const rightWidth = Math.max(10, safeWidth - EMBLEM_WIDTH - gap.length);
-      const emblem = renderEmblemLines(paint.colorMode, paint.noColor);
+      const emblem = renderEmblemLines(paint.colorMode, noColor);
       const thinkingColor = thinking === "off" ? "dim" : thinkingTokenOf(thinking);
-      const branchSuffix = branch ? `  ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
 
       let rightRows: string[];
       if (wide) {
-        const label = (name: string) => paint.fg("dim", name.padEnd(9));
-        const cwdRoom = Math.max(10, rightWidth - 9 - visibleWidth(branchSuffix));
+        const branchSuffix = branch ? `  ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
+        const cwdRoom = Math.max(10, rightWidth - 9 - (branchSuffix ? measureWidth(branchSuffix) : 0));
         const hints = joinFittingHints(
           paint,
           [
@@ -129,13 +151,13 @@ export class AntigravityHeader implements Component {
         rightRows = [
           `${paint.bold(paint.fg("borderAccent", "Welcome to Pi"))}  ${paint.fg("dim", `v${version}`)}`,
           paint.fg("dim", "antigravity-ui · Pi Coding Agent"),
-          `${label("model")}${paint.fg("text", modelId)}${paint.fg("dim", " · thinking ")}${paint.fg(thinkingColor, thinking)}`,
-          `${label("cwd")}${paint.fg("muted", middleEllipsis(homePath, cwdRoom))}${branchSuffix}`,
+          `${paint.fg("dim", "model    ")}${paint.fg("text", modelId)}${paint.fg("dim", " · thinking ")}${paint.fg(thinkingColor, thinking)}`,
+          `${paint.fg("dim", "cwd      ")}${paint.fg("muted", middleEllipsis(homePath, cwdRoom))}${branchSuffix}`,
           hints,
         ];
       } else {
         const compactBranch = branch ? ` ${paint.fg("mdCode", `⎇ ${branch}`)}` : "";
-        const cwdRoom = Math.max(10, rightWidth - visibleWidth(compactBranch));
+        const cwdRoom = Math.max(10, rightWidth - (compactBranch ? measureWidth(compactBranch) : 0));
         const hints = joinFittingHints(
           paint,
           [
@@ -154,10 +176,26 @@ export class AntigravityHeader implements Component {
         ];
       }
 
-      lines = emblem.map((emblemLine, i) => fitText(`${emblemLine}${gap}${rightRows[i] ?? ""}`, safeWidth, { ellipsis: "…" }));
+      lines = new Array<string>(emblem.length);
+      for (let i = 0; i < emblem.length; i++) {
+        lines[i] = fitTextNoColor(`${emblem[i]!}${gap}${rightRows[i] ?? ""}`, safeWidth, noColor, { ellipsis: "…" });
+      }
     }
 
-    this.cached = { inputs, lines };
+    this.cached = {
+      width: safeWidth,
+      modelId,
+      thinking,
+      branch,
+      thinkingKey,
+      expandKey,
+      noColor,
+      colorMode,
+      appearance,
+      themeToken,
+      liveThemeKey,
+      lines,
+    };
     return lines.slice();
   }
 

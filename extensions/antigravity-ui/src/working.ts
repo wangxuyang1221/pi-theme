@@ -1,14 +1,33 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import { normalizeWidth } from "../../../shared/ui/layout.js";
 import { WORKING_FRAME_MS, WorkingActivity } from "../../../shared/ui/working-activity.js";
 import { elapsedLabel } from "../../../shared/ui/working-session.js";
 import { renderKeyHint } from "./hints.js";
-import { AG_PRISM, agPaint, fitText, formatTokens, isReducedMotion, type AgPainter } from "./palette.js";
+import {
+  AG_PRISM,
+  agPaint,
+  colorModeOf,
+  fitTextNoColor,
+  formatTokens,
+  getStaticThemeToken,
+  isNoColor,
+  isReducedMotion,
+  measureWidth,
+  rgbFg,
+  type AgPainter,
+  type ColorMode,
+} from "./palette.js";
 
 export { WORKING_FRAME_MS, WorkingActivity };
 
 const RUNNING_LIGHT_PERIOD = 19;
+const RUNNING_LIGHT_CACHE_LIMIT = 256;
+const runningLightCache = new Map<number, string>();
+
+function workingLiveThemeKey(theme: Theme, colorMode: ColorMode): string {
+  return `${colorMode}\0${theme.fg("dim", "x")}\0${theme.fg("text", "x")}\0${theme.fg("muted", "x")}\0${theme.fg("accent", "x")}\0${theme.bold("x")}`;
+}
 
 export function workingFrameKey(elapsed: number, streamTokens: number): string {
   const safeElapsed = Math.max(0, elapsed);
@@ -17,6 +36,41 @@ export function workingFrameKey(elapsed: number, streamTokens: number): string {
   if (isReducedMotion()) return `r:${sec}:${tok}`;
   const step = Math.floor(safeElapsed / WORKING_FRAME_MS) % RUNNING_LIGHT_PERIOD;
   return `${step}:${sec}:${tok}`;
+}
+
+function renderRunningLightByStep(
+  step: number,
+  trackLength: number,
+  colorMode: ColorMode,
+  noColor: boolean,
+): string {
+  const modeBits = noColor ? 2 : colorMode === "256color" ? 1 : 0;
+  const cacheKey = (trackLength << 7) | (step << 2) | modeBits;
+  const cached = runningLightCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  const lead = Math.floor((step * trackLength) / 12);
+  let out = "";
+  if (noColor) {
+    for (let i = 0; i < trackLength; i++) {
+      const dist = lead - i;
+      out += dist >= 0 && dist <= 2 ? "━" : "─";
+    }
+  } else {
+    for (let i = 0; i < trackLength; i++) {
+      const dist = lead - i;
+      if (dist === 0) out += rgbFg(AG_PRISM.lightHead, "━", colorMode, false);
+      else if (dist === 1) out += rgbFg(AG_PRISM.googleBlue, "━", colorMode, false);
+      else if (dist === 2) out += rgbFg(AG_PRISM.deepTail, "━", colorMode, false);
+      else out += rgbFg(AG_PRISM.track, "━", colorMode, false);
+    }
+  }
+
+  if (runningLightCache.size >= RUNNING_LIGHT_CACHE_LIMIT) {
+    runningLightCache.clear();
+  }
+  runningLightCache.set(cacheKey, out);
+  return out;
 }
 
 export function renderRunningLight(
@@ -29,26 +83,7 @@ export function renderRunningLight(
   if (trackLength <= 0) return "";
 
   const step = Math.floor(Math.max(0, elapsed) / WORKING_FRAME_MS) % RUNNING_LIGHT_PERIOD;
-  const lead = Math.floor((step * trackLength) / 12);
-
-  if (paint.noColor) {
-    let out = "";
-    for (let i = 0; i < trackLength; i++) {
-      const dist = lead - i;
-      out += dist >= 0 && dist <= 2 ? "━" : "─";
-    }
-    return out;
-  }
-
-  let out = "";
-  for (let i = 0; i < trackLength; i++) {
-    const dist = lead - i;
-    if (dist === 0) out += paint.rgb(AG_PRISM.lightHead, "━");
-    else if (dist === 1) out += paint.rgb(AG_PRISM.googleBlue, "━");
-    else if (dist === 2) out += paint.rgb(AG_PRISM.deepTail, "━");
-    else out += paint.rgb(AG_PRISM.track, "━");
-  }
-  return out;
+  return renderRunningLightByStep(step, trackLength, paint.colorMode, paint.noColor);
 }
 
 function numericRateOrEmpty(rate: string | undefined): string {
@@ -74,39 +109,103 @@ export function renderAntigravityWorkingLine(options: {
   const rateText = numericRateOrEmpty(options.rate);
   const ratePart = rateText ? paint.fg("muted", rateText) : "";
   const fullInterrupt = interruptKey ? renderKeyHint(paint, interruptKey, "Interrupt") : "";
-  const shortInterrupt = interruptKey ? paint.bold(paint.fg("accent", interruptKey)) : "";
 
+  let reducedPrefix: string | undefined;
   const build = (trackLen: number, includeTok: boolean, includeRate: boolean, interruptStr: string): string => {
-    const prefix = reduced
-      ? ` ${renderRunningLight(paint, elapsed, 0, true)} `
-      : trackLen > 0
-        ? ` ${renderRunningLight(paint, elapsed, trackLen, false)}  `
-        : " ";
-    const parts = [workingWord, timePart];
-    if (includeTok && tokPart) parts.push(tokPart);
-    if (includeRate && ratePart) parts.push(ratePart);
-    if (interruptStr) parts.push(interruptStr);
-    return `${prefix}${parts.join(sep)}`;
+    let prefix: string;
+    if (reduced) {
+      reducedPrefix ??= ` ${renderRunningLight(paint, elapsed, 0, true)} `;
+      prefix = reducedPrefix;
+    } else if (trackLen > 0) {
+      prefix = ` ${renderRunningLight(paint, elapsed, trackLen, false)}  `;
+    } else {
+      prefix = " ";
+    }
+    let body = `${workingWord}${sep}${timePart}`;
+    if (includeTok && tokPart) body += `${sep}${tokPart}`;
+    if (includeRate && ratePart) body += `${sep}${ratePart}`;
+    if (interruptStr) body += `${sep}${interruptStr}`;
+    return `${prefix}${body}`;
   };
 
   const baseTrack = width >= 80 ? 12 : width >= 40 ? 6 : 0;
-  const candidates = [
-    build(baseTrack, true, true, fullInterrupt),
-    build(baseTrack, true, false, fullInterrupt),
-    build(baseTrack, false, false, fullInterrupt),
-    build(Math.min(baseTrack, 6), false, false, fullInterrupt),
-    build(Math.min(baseTrack, 6), false, false, shortInterrupt),
-    build(0, false, false, shortInterrupt),
-    ` ${workingWord} ${timePart}`,
-  ];
 
-  for (const candidate of candidates) {
-    if (visibleWidth(candidate) <= width) return candidate;
+  // Candidate 0 (richest): fits at standard terminal widths >= 80.
+  const c0 = build(baseTrack, true, true, fullInterrupt);
+  if (measureWidth(c0) <= width) return c0;
+
+  // Candidate 1: drop rate.
+  if (ratePart) {
+    const c1 = build(baseTrack, true, false, fullInterrupt);
+    if (measureWidth(c1) <= width) return c1;
   }
-  return fitText(` ${workingWord} ${timePart}`, width, { ellipsis: "…" });
+
+  // Candidate 2: drop token count.
+  if (tokPart) {
+    const c2 = build(baseTrack, false, false, fullInterrupt);
+    if (measureWidth(c2) <= width) return c2;
+  }
+
+  // Candidate 3: shrink track from 12 to 6.
+  const shortTrack = baseTrack > 6 ? 6 : baseTrack;
+  if (!reduced && shortTrack !== baseTrack) {
+    const c3 = build(shortTrack, false, false, fullInterrupt);
+    if (measureWidth(c3) <= width) return c3;
+  }
+
+  // Candidate 4: shorten interrupt hint to key only.
+  const shortInterrupt = interruptKey ? paint.bold(paint.fg("accent", interruptKey)) : "";
+  if (shortInterrupt !== fullInterrupt) {
+    const c4 = build(shortTrack, false, false, shortInterrupt);
+    if (measureWidth(c4) <= width) return c4;
+  }
+
+  // Candidate 5: drop running light track.
+  if (!reduced && shortTrack > 0) {
+    const c5 = build(0, false, false, shortInterrupt);
+    if (measureWidth(c5) <= width) return c5;
+  }
+
+  // Candidate 6: minimal ` Working <time>`.
+  const minimal = ` ${workingWord} ${timePart}`;
+  if (measureWidth(minimal) <= width) return minimal;
+  return fitTextNoColor(minimal, width, paint.noColor, { ellipsis: "…" });
+}
+
+interface CachedWorkingFrame {
+  readonly width: number;
+  readonly sec: number;
+  readonly step: number;
+  readonly tokStr: string;
+  readonly rate: string | undefined;
+  readonly interruptKey: string;
+  readonly noColor: boolean;
+  readonly reduced: boolean;
+  readonly colorMode: ColorMode;
+  readonly themeToken: object | null | undefined;
+  readonly liveThemeKey: string;
+  readonly lines: string[];
+}
+
+interface CachedWorkingSuffix {
+  readonly width: number;
+  readonly sec: number;
+  readonly tokStr: string;
+  readonly rate: string | undefined;
+  readonly interruptKey: string;
+  readonly noColor: boolean;
+  readonly colorMode: ColorMode;
+  readonly themeToken: object | null | undefined;
+  readonly liveThemeKey: string;
+  readonly baseTrack: number;
+  readonly body: string;
+  readonly fitsCandidate0: boolean;
 }
 
 export class Working implements Component {
+  private cached?: CachedWorkingFrame;
+  private cachedSuffix?: CachedWorkingSuffix;
+
   constructor(
     private readonly activity: WorkingActivity,
     private readonly getTheme: () => Theme,
@@ -116,17 +215,124 @@ export class Working implements Component {
   render(width: number): string[] {
     const safeWidth = normalizeWidth(width);
     if (!this.activity.active || safeWidth === 0) return [];
-    return [
-      renderAntigravityWorkingLine({
-        width: safeWidth,
-        elapsed: this.activity.elapsed(),
-        streamTokens: this.activity.estimatedStreamTokens(),
-        rate: this.activity.label(),
-        interruptKey: this.getInterruptKey(),
-        theme: this.getTheme(),
-      }),
-    ];
+
+    const elapsed = Math.max(0, this.activity.elapsed());
+    const sec = Math.floor(elapsed / 1000);
+    const reduced = isReducedMotion();
+    const step = reduced ? -1 : Math.floor(elapsed / WORKING_FRAME_MS) % RUNNING_LIGHT_PERIOD;
+    const streamTokens = this.activity.estimatedStreamTokens();
+    const tokStr = streamTokens > 0 ? formatTokens(streamTokens) : "";
+    const rate = this.activity.label();
+    const interruptKey = this.getInterruptKey();
+    const theme = this.getTheme();
+    const noColor = isNoColor();
+    const colorMode: ColorMode = noColor ? "truecolor" : colorModeOf(theme);
+    const themeToken = noColor ? null : getStaticThemeToken(theme);
+    const liveThemeKey = themeToken === undefined ? workingLiveThemeKey(theme, colorMode) : "";
+
+    const prev = this.cached;
+    if (
+      prev !== undefined
+      && prev.width === safeWidth
+      && prev.sec === sec
+      && prev.step === step
+      && prev.tokStr === tokStr
+      && prev.rate === rate
+      && prev.interruptKey === interruptKey
+      && prev.noColor === noColor
+      && prev.reduced === reduced
+      && prev.colorMode === colorMode
+      && prev.themeToken === themeToken
+      && prev.liveThemeKey === liveThemeKey
+    ) {
+      return prev.lines;
+    }
+
+    // Fast path for animated ticks where only `step` changed and Candidate 0 fits:
+    // reuse the invariant styled suffix and swap in the cached running light string.
+    const baseTrack = safeWidth >= 80 ? 12 : safeWidth >= 40 ? 6 : 0;
+    let lines: string[] | undefined;
+    if (!reduced && baseTrack > 0) {
+      let suffix = this.cachedSuffix;
+      if (
+        suffix === undefined
+        || suffix.width !== safeWidth
+        || suffix.sec !== sec
+        || suffix.tokStr !== tokStr
+        || suffix.rate !== rate
+        || suffix.interruptKey !== interruptKey
+        || suffix.noColor !== noColor
+        || suffix.colorMode !== colorMode
+        || suffix.themeToken !== themeToken
+        || suffix.liveThemeKey !== liveThemeKey
+      ) {
+        const paint = agPaint(theme);
+        const sep = paint.fg("dim", " · ");
+        const workingWord = paint.bold(paint.fg("text", "Working"));
+        const timePart = paint.fg("muted", elapsedLabel(elapsed));
+        const tokPart = tokStr ? paint.fg("muted", `↓ ${tokStr} tokens`) : "";
+        const rateText = numericRateOrEmpty(rate);
+        const ratePart = rateText ? paint.fg("muted", rateText) : "";
+        const fullInterrupt = interruptKey ? renderKeyHint(paint, interruptKey, "Interrupt") : "";
+        let body = `${workingWord}${sep}${timePart}`;
+        if (tokPart) body += `${sep}${tokPart}`;
+        if (ratePart) body += `${sep}${ratePart}`;
+        if (fullInterrupt) body += `${sep}${fullInterrupt}`;
+        const fitsCandidate0 = 1 + baseTrack + 2 + measureWidth(body) <= safeWidth;
+        suffix = {
+          width: safeWidth,
+          sec,
+          tokStr,
+          rate,
+          interruptKey,
+          noColor,
+          colorMode,
+          themeToken,
+          liveThemeKey,
+          baseTrack,
+          body,
+          fitsCandidate0,
+        };
+        this.cachedSuffix = suffix;
+      }
+      if (suffix.fitsCandidate0) {
+        const light = renderRunningLightByStep(step, suffix.baseTrack, colorMode, noColor);
+        lines = [` ${light}  ${suffix.body}`];
+      }
+    }
+
+    if (lines === undefined) {
+      lines = [
+        renderAntigravityWorkingLine({
+          width: safeWidth,
+          elapsed,
+          streamTokens,
+          rate,
+          interruptKey,
+          theme,
+        }),
+      ];
+    }
+
+    this.cached = {
+      width: safeWidth,
+      sec,
+      step,
+      tokStr,
+      rate,
+      interruptKey,
+      noColor,
+      reduced,
+      colorMode,
+      themeToken,
+      liveThemeKey,
+      lines,
+    };
+    return lines;
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.cached = undefined;
+    this.cachedSuffix = undefined;
+  }
 }
