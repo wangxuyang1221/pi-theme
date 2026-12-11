@@ -94,32 +94,38 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
     let settled = false;
     let bootElapsedMs = null;
     let killTimer = null;
+    let hardKillTimer = null;
+    let shutdownError = null;
 
     const finalize = (err, elapsedMs) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       if (killTimer !== null) clearTimeout(killTimer);
+      if (hardKillTimer !== null) clearTimeout(hardKillTimer);
       if (err) reject(err);
       else resolvePromise(elapsedMs);
     };
 
     const stopAndWait = (err) => {
+      if (err && shutdownError === null) shutdownError = err;
       try { child.stdin.end(); } catch {}
       try { child.kill("SIGTERM"); } catch {}
       if (killTimer === null) {
         killTimer = setTimeout(() => {
+          if (shutdownError === null) {
+            shutdownError = new Error(`Pi CLI did not exit cleanly after SIGTERM for ${distPath}; sent SIGKILL`);
+          }
           try { child.kill("SIGKILL"); } catch {}
-          if (err) finalize(err);
-          else if (bootElapsedMs !== null) finalize(null, bootElapsedMs);
+          hardKillTimer = setTimeout(() => {
+            finalize(shutdownError);
+          }, 2_000);
         }, 5_000);
       }
     };
 
     const timer = setTimeout(() => {
-      const err = new Error(`RPC cold boot timed out for ${distPath}. stderr=${stderr}`);
-      stopAndWait(err);
-      finalize(err);
+      stopAndWait(new Error(`RPC cold boot timed out for ${distPath}. stderr=${stderr}`));
     }, 30_000);
 
     child.stdout.setEncoding("utf8");
@@ -145,7 +151,9 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
     child.stderr.on("data", (chunk) => { stderr += chunk; });
     child.on("error", (err) => finalize(err));
     child.on("close", (code) => {
-      if (bootElapsedMs !== null) {
+      if (shutdownError !== null) {
+        finalize(shutdownError);
+      } else if (bootElapsedMs !== null) {
         finalize(null, bootElapsedMs);
       } else if (!settled) {
         finalize(new Error(`Pi CLI exited early (code=${code}) before get_state response. stderr=${stderr}`));
