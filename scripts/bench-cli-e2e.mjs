@@ -75,6 +75,7 @@ function summarize(values) {
 function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
   return new Promise((resolvePromise, reject) => {
     const t0 = process.hrtime.bigint();
+    const useProcessGroup = process.platform !== "win32";
     const child = spawn(process.execPath, [
       hostCli,
       "--mode", "rpc",
@@ -86,15 +87,27 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
     ], {
       cwd,
       env,
+      detached: useProcessGroup,
       stdio: ["pipe", "pipe", "pipe"],
     });
+
+    const signalChild = (sig) => {
+      if (useProcessGroup && typeof child.pid === "number") {
+        try {
+          process.kill(-child.pid, sig);
+          return;
+        } catch {
+          // Fall back to direct child kill if group already exited.
+        }
+      }
+      try { child.kill(sig); } catch {}
+    };
 
     let stdout = "";
     let stderr = "";
     let settled = false;
     let bootElapsedMs = null;
     let killTimer = null;
-    let hardKillTimer = null;
     let shutdownError = null;
 
     const finalize = (err, elapsedMs) => {
@@ -102,24 +115,21 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
       settled = true;
       clearTimeout(timer);
       if (killTimer !== null) clearTimeout(killTimer);
-      if (hardKillTimer !== null) clearTimeout(hardKillTimer);
       if (err) reject(err);
       else resolvePromise(elapsedMs);
     };
 
     const stopAndWait = (err) => {
+      clearTimeout(timer);
       if (err && shutdownError === null) shutdownError = err;
       try { child.stdin.end(); } catch {}
-      try { child.kill("SIGTERM"); } catch {}
+      signalChild("SIGTERM");
       if (killTimer === null) {
         killTimer = setTimeout(() => {
           if (shutdownError === null) {
             shutdownError = new Error(`Pi CLI did not exit cleanly after SIGTERM for ${distPath}; sent SIGKILL`);
           }
-          try { child.kill("SIGKILL"); } catch {}
-          hardKillTimer = setTimeout(() => {
-            finalize(shutdownError);
-          }, 2_000);
+          signalChild("SIGKILL");
         }, 5_000);
       }
     };
@@ -139,6 +149,7 @@ function runPiRpcColdBoot(hostCli, distPath, env, cwd) {
           const msg = JSON.parse(trimmed);
           if (msg.type === "response" && msg.command === "get_state") {
             bootElapsedMs = Number(process.hrtime.bigint() - t0) / 1e6;
+            clearTimeout(timer);
             stopAndWait(null);
             return;
           }
