@@ -152,6 +152,51 @@ const COULD_NOT_SAVE_RE = /\n\n\[Could not save the full output: ([^\n]+)\]$/u;
 const MAX_JSON_PARSE_CHARS = 24 * 1024;
 const MAX_PREVIEW_TEXT_CHARS = 24 * 1024;
 const MAX_EXPANDED_ARG_LINES = 16;
+const MAX_REDACTED_JSON_CACHE_ENTRIES = 32;
+const MAX_REDACTED_JSON_CACHE_BYTES = 512 * 1024;
+
+interface RedactedJsonCacheEntry {
+  readonly sanitizedBody: string;
+  readonly limited: boolean;
+  readonly redactedValue: unknown;
+  readonly bytes: number;
+  prettyJsonLines?: readonly string[];
+}
+
+// Bounded LRU of already-redacted JSON previews (never retains raw unredacted inputs).
+const redactedJsonCache = new Map<string, RedactedJsonCacheEntry>();
+let redactedJsonCacheBytes = 0;
+
+function getCachedRedactedJson(trimmedRaw: string): RedactedJsonCacheEntry | undefined {
+  const entry = redactedJsonCache.get(trimmedRaw);
+  if (entry === undefined) return undefined;
+  if (redactedJsonCache.size > 1) {
+    redactedJsonCache.delete(trimmedRaw);
+    redactedJsonCache.set(trimmedRaw, entry);
+  }
+  return entry;
+}
+
+function setCachedRedactedJson(trimmedRaw: string, entry: RedactedJsonCacheEntry): void {
+  if (entry.bytes > MAX_REDACTED_JSON_CACHE_BYTES) return;
+  const existing = redactedJsonCache.get(trimmedRaw);
+  if (existing) {
+    redactedJsonCache.delete(trimmedRaw);
+    redactedJsonCacheBytes = Math.max(0, redactedJsonCacheBytes - existing.bytes);
+  }
+  while (
+    redactedJsonCache.size >= MAX_REDACTED_JSON_CACHE_ENTRIES
+    || redactedJsonCacheBytes + entry.bytes > MAX_REDACTED_JSON_CACHE_BYTES
+  ) {
+    const oldestKey = redactedJsonCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = redactedJsonCache.get(oldestKey)!;
+    redactedJsonCache.delete(oldestKey);
+    redactedJsonCacheBytes = Math.max(0, redactedJsonCacheBytes - oldest.bytes);
+  }
+  redactedJsonCache.set(trimmedRaw, entry);
+  redactedJsonCacheBytes += entry.bytes;
+}
 
 export function createToolPaint(theme: Theme): ToolPaint {
   const noColor = isNoColor();
@@ -470,32 +515,54 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
   let hasParsedRawJson = false;
   let redactedJsonValue: unknown;
   let hasRedactedJson = false;
+  let cachedJsonEntry: RedactedJsonCacheEntry | undefined;
   let sanitizedBody: string | undefined;
   const trimmedRaw = body.trim();
+  const needsRawResourceJson =
+    (identity.kind === "mcp-list-resources" || identity.kind === "mcp-list-templates") && !rawFullOutputPath;
   if (
     availability === "complete"
     && trimmedRaw.length > 0
     && trimmedRaw.length <= MAX_JSON_PARSE_CHARS
     && (trimmedRaw.charCodeAt(0) === 0x7b || trimmedRaw.charCodeAt(0) === 0x5b)
   ) {
-    try {
-      parsedRawJson = JSON.parse(trimmedRaw);
-      hasParsedRawJson = true;
-      const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, {
-        maxDepth: 12,
-        maxNodes: 2048,
-        trustPlainData: true,
-      });
-      if (!redactedJson.complete) {
-        availability = "limited";
+    const cached = !needsRawResourceJson ? getCachedRedactedJson(trimmedRaw) : undefined;
+    if (cached !== undefined) {
+      cachedJsonEntry = cached;
+      redactedJsonValue = cached.redactedValue;
+      hasRedactedJson = true;
+      sanitizedBody = cached.sanitizedBody;
+      if (cached.limited) availability = "limited";
+    } else {
+      try {
+        parsedRawJson = JSON.parse(trimmedRaw);
+        hasParsedRawJson = true;
+        const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, {
+          maxDepth: 12,
+          maxNodes: 2048,
+          trustPlainData: true,
+        });
+        if (!redactedJson.complete) {
+          availability = "limited";
+        }
+        if (redactedJson.value !== undefined) {
+          redactedJsonValue = redactedJson.value;
+          hasRedactedJson = true;
+          sanitizedBody = JSON.stringify(redactedJsonValue);
+          if (!needsRawResourceJson) {
+            const entry: RedactedJsonCacheEntry = {
+              sanitizedBody,
+              limited: !redactedJson.complete,
+              redactedValue: redactedJsonValue,
+              bytes: (trimmedRaw.length + sanitizedBody.length) * 2 + 256,
+            };
+            setCachedRedactedJson(trimmedRaw, entry);
+            cachedJsonEntry = entry;
+          }
+        }
+      } catch {
+        // Not valid JSON; fall back to text sanitization below.
       }
-      if (redactedJson.value !== undefined) {
-        redactedJsonValue = redactedJson.value;
-        hasRedactedJson = true;
-        sanitizedBody = JSON.stringify(redactedJsonValue);
-      }
-    } catch {
-      // Not valid JSON; fall back to text sanitization below.
     }
   }
   sanitizedBody ??= sanitizeDisplayText(body, MAX_PREVIEW_TEXT_CHARS);
@@ -625,9 +692,12 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     }
   }
 
-  let cachedPrettyJsonLines: string[] | undefined;
+  let cachedPrettyJsonLines: readonly string[] | undefined;
   const getPrettyJsonLines = (): readonly string[] | undefined => {
     if (!hasRedactedJson) return undefined;
+    if (cachedJsonEntry !== undefined) {
+      return (cachedJsonEntry.prettyJsonLines ??= JSON.stringify(cachedJsonEntry.redactedValue, null, 2).split("\n"));
+    }
     if (cachedPrettyJsonLines === undefined) {
       cachedPrettyJsonLines = JSON.stringify(redactedJsonValue, null, 2).split("\n");
     }

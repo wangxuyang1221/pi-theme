@@ -6,6 +6,7 @@ import {
 
 const BACKGROUND_RESET = "\x1b[49m";
 const PAD_OPTIONS = { pad: true } as const;
+const PAD_SPACES = ["", " ", "  ", "   ", "    "] as const;
 let graphemeSegmenter: Intl.Segmenter | undefined;
 
 function getGraphemeSegmenter(): Intl.Segmenter {
@@ -60,7 +61,7 @@ export function padOutputLines(
 ): string[] {
   const pad = resolveOutputPad(width, outputPad);
   if (pad === 0 || lines.length === 0) return [...lines];
-  const left = " ".repeat(pad);
+  const left = pad < PAD_SPACES.length ? PAD_SPACES[pad]! : " ".repeat(pad);
   const out = new Array<string>(lines.length);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -72,69 +73,29 @@ export function padOutputLines(
 /**
  * Verified single-cell BMP UI glyphs outside the box-drawing/block/Braille blocks
  * that always form standalone width-1 grapheme clusters in host `pi-tui`.
+ * Stored in a 256-byte bitset for U+2000..U+27FF so lookups execute in O(1).
  */
+const UI_GLYPH_BITS = new Uint8Array(256);
+for (const code of [
+  0x2013, 0x2014, 0x2022, 0x2026, 0x2039, 0x203a,
+  0x2190, 0x2191, 0x2192, 0x2193, 0x21af, 0x21b5,
+  0x2219, 0x2234, 0x2248, 0x2298, 0x22c5, 0x22ee, 0x22ef,
+  0x2387, 0x23bf, 0x23f5,
+  0x25aa, 0x25ab, 0x25b0, 0x25b1, 0x25b4, 0x25b6, 0x25b8, 0x25b9,
+  0x25bc, 0x25be, 0x25c6, 0x25c7, 0x25c9, 0x25cb, 0x25cf, 0x25e6,
+  0x2713, 0x2714, 0x2715, 0x2716, 0x2717, 0x2718, 0x2722, 0x2726,
+  0x2727, 0x2733, 0x2736, 0x273b, 0x273d, 0x276f,
+]) {
+  const idx = code - 0x2000;
+  UI_GLYPH_BITS[idx >> 3] = (UI_GLYPH_BITS[idx >> 3] ?? 0) | (1 << (idx & 7));
+}
+
 function isSingleCellUiGlyph(code: number): boolean {
-  if (code < 0x2013) {
-    return code === 0x00b7 || code === 0x00d7 || code === 0x03c0;
+  if (code >= 0x2000 && code <= 0x27ff) {
+    const idx = code - 0x2000;
+    return (UI_GLYPH_BITS[idx >> 3]! & (1 << (idx & 7))) !== 0;
   }
-  switch (code) {
-    case 0x2013: // –
-    case 0x2014: // —
-    case 0x2022: // •
-    case 0x2026: // …
-    case 0x2039: // ‹
-    case 0x203a: // ›
-    case 0x2190: // ←
-    case 0x2191: // ↑
-    case 0x2192: // →
-    case 0x2193: // ↓
-    case 0x21af: // ↯
-    case 0x21b5: // ↵
-    case 0x2219: // ∙
-    case 0x2234: // ∴
-    case 0x2248: // ≈
-    case 0x2298: // ⊘
-    case 0x22c5: // ⋅
-    case 0x22ee: // ⋮
-    case 0x22ef: // ⋯
-    case 0x2387: // ⎇
-    case 0x23bf: // ⎿
-    case 0x23f5: // ⏵
-    case 0x25aa: // ▪
-    case 0x25ab: // ▫
-    case 0x25b0: // ▰
-    case 0x25b1: // ▱
-    case 0x25b4: // ▴
-    case 0x25b6: // ▶
-    case 0x25b8: // ▸
-    case 0x25b9: // ▹
-    case 0x25bc: // ▼
-    case 0x25be: // ▾
-    case 0x25c6: // ◆
-    case 0x25c7: // ◇
-    case 0x25c9: // ◉
-    case 0x25cb: // ○
-    case 0x25cf: // ●
-    case 0x25e6: // ◦
-    case 0x2713: // ✓
-    case 0x2714: // ✔
-    case 0x2715: // ✕
-    case 0x2716: // ✖
-    case 0x2717: // ✗
-    case 0x2718: // ✘
-    case 0x2722: // ✢
-    case 0x2726: // ✦
-    case 0x2727: // ✧
-    case 0x2733: // ✳
-    case 0x2736: // ✶
-    case 0x273b: // ✻
-    case 0x273d: // ✽
-    case 0x276f: // ❯
-    case 0xe0a0: // 
-      return true;
-    default:
-      return false;
-  }
+  return code === 0x00b7 || code === 0x00d7 || code === 0x03c0 || code === 0xe0a0;
 }
 
 function isSingleCellNonAsciiFastChar(code: number): boolean {
@@ -355,16 +316,34 @@ export function fitToWidth(
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
   const pad = options?.pad ?? false;
-  if (text.length === 0) return pad ? " ".repeat(safeWidth) : "";
+  const length = text.length;
+  if (length === 0) return pad ? " ".repeat(safeWidth) : "";
 
   const ellipsis = options?.ellipsis ?? "";
   const ellipsisWidth = fastEllipsisWidth(ellipsis, safeWidth);
   if (ellipsisWidth >= 0 && ellipsisWidth < safeWidth) {
     const targetWidth = safeWidth - ellipsisWidth;
-    let visible = 0;
-    let prefixEnd = 0;
+    // Fused leading printable-ASCII scan: handles plain-ASCII fits & truncations in one pass
+    // and hands off to the general loop at `i` without re-scanning the ASCII prefix.
+    const asciiLimit = length <= safeWidth ? length : safeWidth + 1;
     let i = 0;
-    const length = text.length;
+    while (i < asciiLimit) {
+      const c = text.charCodeAt(i);
+      if (c >= 0x20 && c <= 0x7e) i++;
+      else break;
+    }
+    if (i > safeWidth) {
+      const prefix = text.slice(0, targetWidth);
+      return ellipsis.length > 0
+        ? `${prefix}\x1b[0m${ellipsis}\x1b[0m`
+        : `${prefix}\x1b[0m`;
+    }
+    if (i === length) {
+      return pad && length < safeWidth ? text + " ".repeat(safeWidth - length) : text;
+    }
+
+    let visible = i;
+    let prefixEnd = i >= targetWidth ? targetWidth : 0;
     let fallback = false;
     while (i < length) {
       const code = text.charCodeAt(i);
@@ -485,10 +464,11 @@ function trimTrailingSpaces(text: string): string {
   return end === text.length ? text : text.slice(0, end);
 }
 
-/** Fast plain-text word wrapper matching host `wrapSingleLine` for non-ANSI single-cell text. */
+/** Fast plain-text word wrapper matching host `wrapSingleLine` with one slice per emitted row. */
 function wrapPlainSingleLine(line: string, width: number): string[] {
   const wrapped: string[] = [];
-  let currentLine = "";
+  let rowStart = -1;
+  let rowEnd = -1;
   let i = 0;
   const len = line.length;
   while (i < len) {
@@ -501,28 +481,45 @@ function wrapPlainSingleLine(line: string, width: number): string[] {
     }
     const tokLen = i - start;
     if (!isSpace && tokLen > width) {
-      if (currentLine.length > 0) {
-        wrapped.push(trimTrailingSpaces(currentLine));
-        currentLine = "";
+      if (rowStart !== -1) {
+        let end = rowEnd;
+        while (end > rowStart && line.charCodeAt(end - 1) === 0x20) end--;
+        wrapped.push(line.slice(rowStart, end));
+        rowStart = -1;
+        rowEnd = -1;
       }
       let pos = start;
       while (i - pos > width) {
         wrapped.push(line.slice(pos, pos + width));
         pos += width;
       }
-      currentLine = line.slice(pos, i);
+      rowStart = pos;
+      rowEnd = i;
       continue;
     }
-    const curLen = currentLine.length;
+    const curLen = rowStart === -1 ? 0 : rowEnd - rowStart;
     if (curLen + tokLen > width && curLen > 0) {
-      wrapped.push(trimTrailingSpaces(currentLine));
-      currentLine = isSpace ? "" : line.slice(start, i);
+      let end = rowEnd;
+      while (end > rowStart && line.charCodeAt(end - 1) === 0x20) end--;
+      wrapped.push(line.slice(rowStart, end));
+      if (isSpace) {
+        rowStart = -1;
+        rowEnd = -1;
+      } else {
+        rowStart = start;
+        rowEnd = i;
+      }
+    } else if (rowStart === -1) {
+      rowStart = start;
+      rowEnd = i;
     } else {
-      currentLine = curLen === 0 ? line.slice(start, i) : currentLine + line.slice(start, i);
+      rowEnd = i;
     }
   }
-  if (currentLine.length > 0) {
-    wrapped.push(trimTrailingSpaces(currentLine));
+  if (rowStart !== -1) {
+    let end = rowEnd;
+    while (end > rowStart && line.charCodeAt(end - 1) === 0x20) end--;
+    wrapped.push(line.slice(rowStart, end));
   }
   return wrapped.length > 0 ? wrapped : [""];
 }
@@ -876,11 +873,12 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
   const tokSpaces: boolean[] = [];
   const tokAnsi: boolean[] = [];
 
-  let current = "";
+  let tokStart = -1;
+  let tokEnd = -1;
   let currentWidth = 0;
   let currentIsSpace = false;
   let currentHasAnsi = false;
-  let pendingAnsi = "";
+  let pendingStart = -1;
   let totalVisible = 0;
   let i = 0;
 
@@ -889,7 +887,7 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
     if (c === 0x1b) {
       const end = scanSgrSequenceEnd(line, i, len);
       if (end < 0) return null;
-      pendingAnsi += line.slice(i, end);
+      if (pendingStart === -1) pendingStart = i;
       i = end;
       continue;
     }
@@ -909,48 +907,47 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
       }
     }
 
-    if (current.length > 0 && currentIsSpace !== isSpace) {
-      tokTexts.push(current);
+    const runLen = i - runStart;
+    totalVisible += runLen;
+
+    if (tokStart === -1) {
+      tokStart = pendingStart !== -1 ? pendingStart : runStart;
+      tokEnd = i;
+      currentIsSpace = isSpace;
+      currentHasAnsi = pendingStart !== -1;
+      currentWidth = runLen;
+      pendingStart = -1;
+    } else if (currentIsSpace !== isSpace) {
+      tokTexts.push(line.slice(tokStart, tokEnd));
       tokWidths.push(currentWidth);
       tokSpaces.push(currentIsSpace);
       tokAnsi.push(currentHasAnsi);
-      current = "";
-      currentWidth = 0;
-      currentHasAnsi = false;
+      tokStart = pendingStart !== -1 ? pendingStart : runStart;
+      tokEnd = i;
+      currentIsSpace = isSpace;
+      currentHasAnsi = pendingStart !== -1;
+      currentWidth = runLen;
+      pendingStart = -1;
+    } else {
+      if (pendingStart !== -1) {
+        currentHasAnsi = true;
+        pendingStart = -1;
+      }
+      tokEnd = i;
+      currentWidth += runLen;
     }
-
-    const runLen = i - runStart;
-    totalVisible += runLen;
-    if (pendingAnsi.length > 0) {
-      current += pendingAnsi;
-      pendingAnsi = "";
-      currentHasAnsi = true;
-    }
-    currentIsSpace = isSpace;
-    current += line.slice(runStart, i);
-    currentWidth += runLen;
   }
 
   if (totalVisible <= width) {
     return [line];
   }
 
-  if (pendingAnsi.length > 0) {
-    if (current.length > 0) {
-      current += pendingAnsi;
-      currentHasAnsi = true;
-    } else if (tokTexts.length > 0) {
-      const last = tokTexts.length - 1;
-      tokTexts[last] += pendingAnsi;
-      tokAnsi[last] = true;
-    } else {
-      current = pendingAnsi;
-      currentIsSpace = true;
+  if (tokStart !== -1) {
+    if (pendingStart !== -1) {
+      tokEnd = len;
       currentHasAnsi = true;
     }
-  }
-  if (current.length > 0) {
-    tokTexts.push(current);
+    tokTexts.push(line.slice(tokStart, tokEnd));
     tokWidths.push(currentWidth);
     tokSpaces.push(currentIsSpace);
     tokAnsi.push(currentHasAnsi);
@@ -1055,8 +1052,20 @@ function wrapSgrSingleLine(line: string, width: number): string[] | null {
  * fast ASCII/UI-glyph/SGR lines; falls back to host `wrapTextWithAnsi` otherwise.
  */
 export function wrapSingleLineFast(line: string, width: number): string[] {
-  if (!line) return [""];
+  const len = line.length;
+  if (len === 0) return [""];
   if (width < 1) return wrapTextWithAnsi(line, width);
+
+  // Single-pass plain printable-ASCII fast path: handles both fitting and wrapping without extra scans.
+  let asciiEnd = 0;
+  while (asciiEnd < len) {
+    const c = line.charCodeAt(asciiEnd);
+    if (c >= 0x20 && c <= 0x7e) asciiEnd++;
+    else break;
+  }
+  if (asciiEnd === len) {
+    return len <= width ? [line] : wrapPlainSingleLine(line, width);
+  }
 
   // Fast path: line already fits (also rejects embedded \n / \r since they are < 0x20).
   if (fastAnsiWidth(line, width) >= 0) {
@@ -1071,7 +1080,7 @@ export function wrapSingleLineFast(line: string, width: number): string[] {
   // Fast plain-text wrapping (no ANSI escapes).
   if (!line.includes("\x1b")) {
     let allFast = true;
-    for (let i = 0; i < line.length; i++) {
+    for (let i = asciiEnd; i < len; i++) {
       const c = line.charCodeAt(i);
       if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) {
         allFast = false;
@@ -1094,22 +1103,34 @@ export function wrapSingleLineFast(line: string, width: number): string[] {
  * without allocating wrapped strings for plain-text or CSI-SGR lines.
  */
 export function countWrappedSingleLineFast(line: string, width: number): number {
-  if (!line) return 1;
-  if (width >= 1 && fastAnsiWidth(line, width) >= 0) return 1;
-  if (width >= 1 && !line.includes("\n") && !line.includes("\r")) {
-    if (!line.includes("\x1b")) {
-      let allFast = true;
-      for (let i = 0; i < line.length; i++) {
-        const c = line.charCodeAt(i);
-        if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) {
-          allFast = false;
-          break;
+  const len = line.length;
+  if (len === 0) return 1;
+  if (width >= 1) {
+    let asciiEnd = 0;
+    while (asciiEnd < len) {
+      const c = line.charCodeAt(asciiEnd);
+      if (c >= 0x20 && c <= 0x7e) asciiEnd++;
+      else break;
+    }
+    if (asciiEnd === len) {
+      return len <= width ? 1 : countWrappedPlainSingleLine(line, width);
+    }
+    if (fastAnsiWidth(line, width) >= 0) return 1;
+    if (!line.includes("\n") && !line.includes("\r")) {
+      if (!line.includes("\x1b")) {
+        let allFast = true;
+        for (let i = asciiEnd; i < len; i++) {
+          const c = line.charCodeAt(i);
+          if (!(c >= 0x20 && c <= 0x7e) && !isSingleCellWrapChar(c)) {
+            allFast = false;
+            break;
+          }
         }
+        if (allFast) return countWrappedPlainSingleLine(line, width);
+      } else {
+        const counted = countWrappedSgrSingleLine(line, width);
+        if (counted >= 0) return counted;
       }
-      if (allFast) return countWrappedPlainSingleLine(line, width);
-    } else {
-      const counted = countWrappedSgrSingleLine(line, width);
-      if (counted >= 0) return counted;
     }
   }
   const wrapped = wrapSingleLineFast(line, width);

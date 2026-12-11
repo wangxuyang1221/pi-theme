@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
 import {
   initTheme,
   loadThemeFromPath,
@@ -56,9 +56,15 @@ import {
 } from "../../shared/ui/service-tier.js";
 import {
   canMemoizeTheme,
+  clearHighlightCaches,
+  createLineHighlighter,
   getEditSyntaxFingerprint,
   getThemeMemoToken,
+  highlightCodeBlockCached,
+  highlightLineCached,
+  matchesThemeMemoToken,
 } from "../../shared/ui/syntax-palette.js";
+import { parseDisplayDiff, parseUnifiedPatch } from "../../shared/ui/native-tools.js";
 import { getToolThemeFingerprint } from "../../shared/ui/theme-fingerprint.js";
 import {
   estimateTextMilliTokens,
@@ -509,4 +515,75 @@ test("second-pass fast paths stay byte-exact for CJK fitToWidth, SGR row countin
   assert.equal(draftLinesStartWithBang(["", "   ", "  !ls"]), true);
   assert.equal(draftLinesStartWithBang(["\u3000!ls"]), true);
   assert.equal(draftLinesStartWithBang(["  hello !ls"]), false);
+});
+
+test("Wave 3 shared syntax highlight LRU, theme token fast check, and diff parser parity", () => {
+  clearHighlightCaches();
+  initTheme("dark", false);
+  const darkTheme = loadThemeFromPath("extensions/codex-ui/themes/codex-pi.json", "truecolor");
+  const lightTheme = loadThemeFromPath("extensions/claude-code-ui/themes/claude-code.json", "truecolor");
+
+  try {
+    setThemeInstance(darkTheme);
+    const darkToken = getThemeMemoToken(globalThemeProxy);
+    assert.ok(darkToken !== undefined);
+    assert.equal(matchesThemeMemoToken(globalThemeProxy, globalThemeProxy, darkToken), true);
+
+    const tsLine = "export const answer: number = 42;";
+    const expectedDarkTs = highlightCode(tsLine, "typescript")[0] ?? tsLine;
+    assert.equal(highlightLineCached(tsLine, "typescript", globalThemeProxy), expectedDarkTs);
+    assert.equal(createLineHighlighter("typescript", globalThemeProxy)(tsLine), expectedDarkTs);
+
+    const jsonLines = ["{", '  "ok": true,', '  "count": 7', "}"];
+    const expectedDarkJson = highlightCode(jsonLines.join("\n"), "json");
+    const cachedDarkJson1 = highlightCodeBlockCached(jsonLines, "json", globalThemeProxy);
+    const cachedDarkJson2 = highlightCodeBlockCached(jsonLines, "json", globalThemeProxy);
+    assert.deepEqual(cachedDarkJson1, expectedDarkJson);
+    assert.equal(cachedDarkJson2, cachedDarkJson1, "identical array ref reuses highlighted block in O(1)");
+
+    // Theme switch invalidates matchesThemeMemoToken and cached syntax highlights immediately.
+    setThemeInstance(lightTheme);
+    assert.equal(matchesThemeMemoToken(globalThemeProxy, globalThemeProxy, darkToken), false);
+    const lightToken = getThemeMemoToken(globalThemeProxy);
+    assert.ok(lightToken !== undefined && lightToken !== darkToken);
+    assert.equal(matchesThemeMemoToken(globalThemeProxy, globalThemeProxy, lightToken), true);
+
+    const expectedLightTs = highlightCode(tsLine, "typescript")[0] ?? tsLine;
+    assert.equal(highlightLineCached(tsLine, "typescript", globalThemeProxy), expectedLightTs);
+    const expectedLightJson = highlightCode(jsonLines.join("\n"), "json");
+    assert.deepEqual(highlightCodeBlockCached(jsonLines, "json", globalThemeProxy), expectedLightJson);
+
+    // Switching back to dark still matches exact dark output.
+    setThemeInstance(darkTheme);
+    assert.equal(highlightLineCached(tsLine, "typescript", globalThemeProxy), expectedDarkTs);
+    assert.deepEqual(highlightCodeBlockCached(jsonLines, "json", globalThemeProxy), expectedDarkJson);
+
+    // Monkey-patched theme fails matchesThemeMemoToken immediately.
+    const patched = loadThemeFromPath("extensions/codex-ui/themes/codex-pi.json", "truecolor");
+    const patchedTok = getThemeMemoToken(patched);
+    assert.ok(patchedTok !== undefined);
+    assert.equal(matchesThemeMemoToken(patched, patched, patchedTok), true);
+    const origFg = patched.fg.bind(patched);
+    (patched as unknown as { fg: Theme["fg"] }).fg = (token, text) => origFg(token, text);
+    assert.equal(matchesThemeMemoToken(patched, patched, patchedTok), false);
+
+    // parseDisplayDiff & parseUnifiedPatch edge cases
+    assert.deepEqual(parseDisplayDiff(""), []);
+    assert.deepEqual(parseDisplayDiff("+10 const x = 1;\n-11 const y = 2;\n    ...\n 12\u00a0tail\n"), [
+      { kind: "added", lineNumber: 10, text: "const x = 1;" },
+      { kind: "removed", lineNumber: 11, text: "const y = 2;" },
+      { kind: "hunk", lineNumber: undefined, text: "⋮" },
+      { kind: "context", lineNumber: 12, text: "tail" },
+    ]);
+    assert.deepEqual(
+      parseUnifiedPatch("--- a.ts\n+++ a.ts\n@@ -1,2 +1,2 @@\n-old\n+new\n\\ No newline at end of file\n"),
+      [
+        { kind: "removed", lineNumber: 1, text: "old" },
+        { kind: "added", lineNumber: 1, text: "new" },
+      ],
+    );
+  } finally {
+    initTheme("dark", false);
+    clearHighlightCaches();
+  }
 });

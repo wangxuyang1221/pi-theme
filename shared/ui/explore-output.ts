@@ -92,12 +92,9 @@ function cleanStrippedText(source: string, startAt = 0): string {
   return chunks.length === 1 ? chunks[0]! : chunks.join("");
 }
 
-/**
- * Strip ANSI/terminal sequences and unsafe control/bidi/lone-surrogate code points
- * while expanding tabs to 2 spaces. Single-pass zero-alloc on clean ASCII lines and
- * fused single-pass chunk-slicing on ANSI-styled lines.
- */
-export function cleanTerminalText(text: string): string {
+let lastCleanUnclosedBeforeEnd = false;
+
+function cleanTerminalTextInternal(text: string, prefixEnd: number): string {
   const len = text.length;
   let i = 0;
   while (i < len) {
@@ -108,19 +105,29 @@ export function cleanTerminalText(text: string): string {
       break;
     }
   }
-  if (i === len) return text;
+  if (i === len) {
+    lastCleanUnclosedBeforeEnd = false;
+    return text;
+  }
 
   let out = "";
   let dirty = false;
   let copyFrom = 0;
+  let unclosedBeforeEnd = false;
 
   while (i < len) {
     const c = text.charCodeAt(i);
     if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) {
       i++;
+      while (i < len) {
+        const ch = text.charCodeAt(i);
+        if ((ch >= 0x20 && ch <= 0x7e) || ch === 0x0a) i++;
+        else break;
+      }
       continue;
     }
     if (c === 0x1b) {
+      const escStart = i;
       dirty = true;
       if (i > copyFrom) out += text.slice(copyFrom, i);
       if (i + 1 < len) {
@@ -137,14 +144,27 @@ export function cleanTerminalText(text: string): string {
             }
             j++;
           }
-          if (!matched) i++;
+          if (!matched) {
+            if (escStart < prefixEnd) unclosedBeforeEnd = true;
+            i++;
+          } else if (escStart < prefixEnd && i > prefixEnd) {
+            unclosedBeforeEnd = true;
+          }
         } else if (next === 0x5d || next === 0x5f) {
           const seqLen = hostAnsiCodeLength(text, i);
-          i += seqLen > 0 ? seqLen : 1;
+          if (seqLen > 0) {
+            i += seqLen;
+            if (escStart < prefixEnd && i > prefixEnd) unclosedBeforeEnd = true;
+          } else {
+            if (escStart < prefixEnd) unclosedBeforeEnd = true;
+            i++;
+          }
         } else {
+          if (escStart + 1 >= prefixEnd && escStart < prefixEnd) unclosedBeforeEnd = true;
           i++;
         }
       } else {
+        if (escStart < prefixEnd) unclosedBeforeEnd = true;
         i++;
       }
       copyFrom = i;
@@ -166,6 +186,7 @@ export function cleanTerminalText(text: string): string {
         }
         // An escape sequence between a high surrogate and a low surrogate can join them after stripping.
         if (low === 0x1b) {
+          lastCleanUnclosedBeforeEnd = prefixEnd > 0 ? hasUnclosedEscapeInRange(text, 0, prefixEnd) : false;
           return cleanStrippedText(stripTerminalSequencesFast(text), 0);
         }
       }
@@ -185,8 +206,18 @@ export function cleanTerminalText(text: string): string {
     i++;
   }
 
+  lastCleanUnclosedBeforeEnd = unclosedBeforeEnd;
   if (!dirty) return text;
   return copyFrom < len ? out + text.slice(copyFrom) : out;
+}
+
+/**
+ * Strip ANSI/terminal sequences and unsafe control/bidi/lone-surrogate code points
+ * while expanding tabs to 2 spaces. Single-pass zero-alloc on clean ASCII lines and
+ * fused single-pass chunk-slicing on ANSI-styled lines.
+ */
+export function cleanTerminalText(text: string): string {
+  return cleanTerminalTextInternal(text, 0);
 }
 
 function hasUnclosedEscapeInRange(text: string, start: number, end: number): boolean {
@@ -238,37 +269,45 @@ export function cleanTerminalTextIncremental(
   text: string,
   cache?: CleanTerminalCache,
 ): { cleaned: string; cache: CleanTerminalCache } {
-  if (
-    cache
-    && cache.rawPrefix.length > 0
-    && text.length >= cache.rawPrefix.length
-    && text.startsWith(cache.rawPrefix)
-  ) {
-    if (text.length === cache.rawPrefix.length) {
+  if (cache && cache.rawPrefix.length > 0) {
+    if (text === cache.rawPrefix) {
       return { cleaned: cache.cleanedPrefix, cache };
     }
-    const suffix = text.slice(cache.rawPrefix.length);
-    const cleanedSuffix = cleanTerminalText(suffix);
-    const cleaned = cache.cleanedPrefix + cleanedSuffix;
-    const lastNl = text.lastIndexOf("\n");
-    if (lastNl >= cache.rawPrefix.length && !hasUnclosedEscapeInRange(text, cache.rawPrefix.length, lastNl + 1)) {
-      const splitClean = cleaned.lastIndexOf("\n");
-      if (splitClean >= 0) {
+    if (text.length >= cache.rawPrefix.length && text.startsWith(cache.rawPrefix)) {
+      if (text.length === cache.rawPrefix.length) {
+        return { cleaned: cache.cleanedPrefix, cache };
+      }
+      const suffix = text.slice(cache.rawPrefix.length);
+      const lastSuffixNl = suffix.lastIndexOf("\n");
+      const suffixPrefixEnd = lastSuffixNl >= 0 ? lastSuffixNl + 1 : 0;
+      const cleanedSuffix = cleanTerminalTextInternal(suffix, suffixPrefixEnd);
+      const unclosedBeforeEnd = lastCleanUnclosedBeforeEnd;
+      const cleaned = cache.cleanedPrefix + cleanedSuffix;
+      if (lastSuffixNl >= 0 && !unclosedBeforeEnd) {
+        // Scan only `cleanedSuffix` for the last newline to avoid flattening the growing ConsString `cleaned`.
+        const suffixSplitClean = cleanedSuffix.lastIndexOf("\n");
+        const lastNl = cache.rawPrefix.length + lastSuffixNl;
+        const cleanedPrefix = suffixSplitClean >= 0
+          ? (suffixSplitClean === cleanedSuffix.length - 1
+            ? cleaned
+            : cache.cleanedPrefix + cleanedSuffix.slice(0, suffixSplitClean + 1))
+          : cache.cleanedPrefix;
         return {
           cleaned,
           cache: {
             rawPrefix: text.slice(0, lastNl + 1),
-            cleanedPrefix: cleaned.slice(0, splitClean + 1),
+            cleanedPrefix,
           },
         };
       }
+      return { cleaned, cache };
     }
-    return { cleaned, cache };
   }
 
-  const cleaned = cleanTerminalText(text);
   const lastNl = text.lastIndexOf("\n");
-  if (lastNl >= 0 && !hasUnclosedEscapeInRange(text, 0, lastNl + 1)) {
+  const prefixEnd = lastNl >= 0 ? lastNl + 1 : 0;
+  const cleaned = cleanTerminalTextInternal(text, prefixEnd);
+  if (lastNl >= 0 && !lastCleanUnclosedBeforeEnd) {
     const splitClean = cleaned.lastIndexOf("\n");
     if (splitClean >= 0) {
       return {

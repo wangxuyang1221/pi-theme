@@ -21,6 +21,7 @@ import {
   type CodexExecutionOptions,
 } from "./execution-settings.js";
 import {
+  createLineHighlighter,
   getEditSyntaxFingerprint,
   getHighlightGrammarEpoch,
 } from "./syntax-palette.js";
@@ -40,30 +41,26 @@ import type { ReadMember } from "./read-groups.js";
 import type { BashGroup } from "./bash-groups.js";
 
 const MAX_DIFF_HIGHLIGHT_CHARS = 4096;
-const MAX_SHORT_HIGHLIGHT_LINE_CHARS = 160;
-const MAX_SHORT_HIGHLIGHT_ENTRIES = 2048;
+const MAX_PARSED_DIFF_CACHE_ENTRIES = 64;
+const MAX_PARSED_DIFF_CACHE_CHARS = 65536;
+const MAX_HIGHLIGHT_VARIANTS_PER_DIFF = 4;
 const DISPLAY_DIFF_LINE_RE = /^\s*(\d+)(?:\s(.*))?$/u;
 const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/u;
 
-const shortHighlightByCache = new WeakMap<ToolRenderCache, { scope: RenderCacheScope; map: Map<string, string> }>();
+interface PreparedDiffEntry {
+  readonly lines: readonly DisplayDiffLine[];
+  readonly stats: DiffStats;
+  readonly pureAddition: boolean;
+}
+
+const parsedDiffCache = new Map<string, PreparedDiffEntry>();
+const highlightedByDiffLines = new WeakMap<readonly DisplayDiffLine[], Map<string, string[]>>();
 const emptyComponents = new WeakSet<ResponsiveLinesComponent>();
 const EMPTY_RENDERER = (): string[] => [];
 
-function getShortHighlightMap(renderCache: ToolRenderCache): Map<string, string> {
-  let entry = shortHighlightByCache.get(renderCache);
-  if (!entry || !entry.scope.active) {
-    entry = { scope: renderCache.scope(), map: new Map() };
-    shortHighlightByCache.set(renderCache, entry);
-  }
-  return entry.map;
-}
-
-function highlightDiffLineMemoized(
+function highlightDiffLineWith(
   text: string,
-  language: string,
-  syntaxKey: string,
-  localCache: Map<string, string>,
-  sessionLru: Map<string, string>,
+  highlightLine: (line: string) => string,
 ): string {
   let end = Math.min(text.length, MAX_DIFF_HIGHLIGHT_CHARS);
   if (end > 0 && end < text.length) {
@@ -71,25 +68,7 @@ function highlightDiffLineMemoized(
     if (last >= 0xd800 && last <= 0xdbff) end--;
   }
   const prefix = end === text.length ? text : text.slice(0, end);
-  let highlightedPrefix = localCache.get(prefix);
-  if (highlightedPrefix === undefined) {
-    const useSessionLru = prefix.length <= MAX_SHORT_HIGHLIGHT_LINE_CHARS;
-    const lruKey = useSessionLru ? `${language}\0${syntaxKey}\0${prefix}` : "";
-    if (useSessionLru) {
-      highlightedPrefix = sessionLru.get(lruKey);
-    }
-    if (highlightedPrefix === undefined) {
-      highlightedPrefix = highlightCode(prefix, language)[0] ?? prefix;
-      if (useSessionLru) {
-        if (sessionLru.size >= MAX_SHORT_HIGHLIGHT_ENTRIES) {
-          const oldest = sessionLru.keys().next().value;
-          if (oldest !== undefined) sessionLru.delete(oldest);
-        }
-        sessionLru.set(lruKey, highlightedPrefix);
-      }
-    }
-    localCache.set(prefix, highlightedPrefix);
-  }
+  const highlightedPrefix = highlightLine(prefix);
   return end === text.length ? highlightedPrefix : highlightedPrefix + text.slice(end);
 }
 
@@ -143,7 +122,7 @@ export interface EditState {
   preparedDiffText?: string;
   preparedPath?: string;
   preparedTheme?: Theme;
-  preparedDiff?: DisplayDiffLine[];
+  preparedDiff?: readonly DisplayDiffLine[];
   preparedStats?: { added: number; removed: number };
   preparedPureAddition?: boolean;
   callRenderThemeToken?: object;
@@ -154,8 +133,16 @@ export interface EditState {
   callRenderAppearance?: string;
   resultRenderComponent?: ResponsiveLinesComponent;
   resultRenderThemeToken?: object;
-  resultRenderDiff?: DisplayDiffLine[];
-  resultRenderSig?: string;
+  resultRenderDiff?: readonly DisplayDiffLine[];
+  resultRenderValid?: boolean;
+  resultRenderPath?: string;
+  resultRenderTool?: MutationTool;
+  resultRenderOutputPad?: number;
+  resultRenderExpanded?: boolean;
+  resultRenderExpandKeys?: string;
+  resultRenderNoColor?: boolean;
+  resultRenderAppearance?: string;
+  resultRenderGrammar?: string;
 }
 
 interface BashState extends BashGroupRowState {
@@ -611,30 +598,91 @@ export function registerTools(
 }
 
 export function parseDisplayDiff(diff: string): DisplayDiffLine[] {
-  const rawLines = diff.split("\n").map(sanitizeDiffSource);
-  if (rawLines.at(-1) === "") rawLines.pop();
+  const parsed: DisplayDiffLine[] = [];
+  const totalLen = diff.length;
+  let pos = 0;
+  while (pos <= totalLen) {
+    let nl = diff.indexOf("\n", pos);
+    const isLast = nl === -1;
+    if (isLast) nl = totalLen;
+    const raw = pos === 0 && isLast ? diff : diff.slice(pos, nl);
+    pos = nl + 1;
+    const line = sanitizeDiffSource(raw);
+    if (isLast && line.length === 0) break;
 
-  return rawLines.map((line) => {
-    const marker = line[0];
-    const kind: DisplayDiffLine["kind"] = marker === "+"
+    const firstCode = line.charCodeAt(0);
+    const kind: DisplayDiffLine["kind"] = firstCode === 0x2b
       ? "added"
-      : marker === "-"
+      : firstCode === 0x2d
         ? "removed"
         : "context";
-    const body = marker === "+" || marker === "-" || marker === " "
+    const body = firstCode === 0x2b || firstCode === 0x2d || firstCode === 0x20
       ? line.slice(1)
       : line;
-    const match = body.match(DISPLAY_DIFF_LINE_RE);
-    if (!match && kind === "context" && body.trim() === "...") {
-      return { kind: "hunk", lineNumber: undefined, text: "⋮" };
+
+    // Fast inline scan for /^\s*(\d+)(?:\s(.*))?$/ on ASCII spaces/tabs + digits.
+    const bodyLen = body.length;
+    let i = 0;
+    while (i < bodyLen) {
+      const c = body.charCodeAt(i);
+      if (c === 0x20 || c === 0x09) i++;
+      else break;
+    }
+    const firstNonWs = i < bodyLen ? body.charCodeAt(i) : -1;
+    let needsRegexFallback = firstNonWs >= 0x80 || firstNonWs === 0x0b || firstNonWs === 0x0c || firstNonWs === 0x0d;
+    if (!needsRegexFallback && firstNonWs >= 0x30 && firstNonWs <= 0x39) {
+      let num = firstNonWs - 0x30;
+      i++;
+      while (i < bodyLen) {
+        const c = body.charCodeAt(i);
+        if (c >= 0x30 && c <= 0x39) {
+          num = num * 10 + (c - 0x30);
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i === bodyLen) {
+        parsed.push({ kind, lineNumber: num, text: "" });
+        if (isLast) break;
+        continue;
+      }
+      const sep = body.charCodeAt(i);
+      if (sep === 0x20 || sep === 0x09) {
+        parsed.push({ kind, lineNumber: num, text: body.slice(i + 1) });
+        if (isLast) break;
+        continue;
+      }
+      if (sep >= 0x80 || sep === 0x0b || sep === 0x0c || sep === 0x0d) {
+        needsRegexFallback = true;
+      }
     }
 
-    return {
-      kind,
-      lineNumber: match ? Number.parseInt(match[1] ?? "", 10) : undefined,
-      text: match ? (match[2] ?? "") : body.trimStart(),
-    };
-  });
+    if (needsRegexFallback) {
+      const match = DISPLAY_DIFF_LINE_RE.exec(body);
+      if (match) {
+        parsed.push({
+          kind,
+          lineNumber: Number.parseInt(match[1] ?? "", 10),
+          text: match[2] ?? "",
+        });
+        if (isLast) break;
+        continue;
+      }
+    }
+
+    if (kind === "context" && body.trim() === "...") {
+      parsed.push({ kind: "hunk", lineNumber: undefined, text: "⋮" });
+    } else {
+      parsed.push({
+        kind,
+        lineNumber: undefined,
+        text: body.trimStart(),
+      });
+    }
+    if (isLast) break;
+  }
+  return parsed;
 }
 
 export function parseUnifiedPatch(patch: string): DisplayDiffLine[] {
@@ -644,7 +692,15 @@ export function parseUnifiedPatch(patch: string): DisplayDiffLine[] {
   let hunkCount = 0;
   let inHunk = false;
 
-  for (const line of patch.split("\n")) {
+  const totalLen = patch.length;
+  let pos = 0;
+  while (pos <= totalLen) {
+    let nl = patch.indexOf("\n", pos);
+    const isLast = nl === -1;
+    if (isLast) nl = totalLen;
+    const line = pos === 0 && isLast ? patch : patch.slice(pos, nl);
+    pos = nl + 1;
+
     if (line.charCodeAt(0) === 0x40 && line.charCodeAt(1) === 0x40) {
       const hunk = UNIFIED_HUNK_RE.exec(line);
       if (hunk) {
@@ -655,24 +711,28 @@ export function parseUnifiedPatch(patch: string): DisplayDiffLine[] {
         newLine = Number.parseInt(hunk[2] ?? "0", 10);
         hunkCount += 1;
         inHunk = true;
+        if (isLast) break;
         continue;
       }
     }
-    if (!inHunk || line.startsWith("\\ No newline at end of file")) continue;
+    if (!inHunk || (line.charCodeAt(0) === 0x5c && line.startsWith("\\ No newline at end of file"))) {
+      if (isLast) break;
+      continue;
+    }
 
-    const marker = line[0];
-    const text = sanitizeDiffSource(line.slice(1));
-    if (marker === "-") {
-      parsed.push({ kind: "removed", lineNumber: oldLine, text });
+    const marker = line.charCodeAt(0);
+    if (marker === 0x2d) {
+      parsed.push({ kind: "removed", lineNumber: oldLine, text: sanitizeDiffSource(line.slice(1)) });
       oldLine += 1;
-    } else if (marker === "+") {
-      parsed.push({ kind: "added", lineNumber: newLine, text });
+    } else if (marker === 0x2b) {
+      parsed.push({ kind: "added", lineNumber: newLine, text: sanitizeDiffSource(line.slice(1)) });
       newLine += 1;
-    } else if (marker === " ") {
-      parsed.push({ kind: "context", lineNumber: newLine, text });
+    } else if (marker === 0x20) {
+      parsed.push({ kind: "context", lineNumber: newLine, text: sanitizeDiffSource(line.slice(1)) });
       oldLine += 1;
       newLine += 1;
     }
+    if (isLast) break;
   }
 
   return parsed;
@@ -763,14 +823,14 @@ function renderMutationResult(
   };
   if (options.isPartial) {
     updateHeading();
-    state.resultRenderSig = undefined;
+    state.resultRenderValid = false;
     return getEmptyComponent(context.lastComponent);
   }
   const failure = tool === "write" ? "Write failed" : "Edit failed";
   const error = context.isError ? getMutationFailure(result.content, failure) : undefined;
   state.failureStatus = error?.status;
   if (error !== undefined) {
-    state.resultRenderSig = undefined;
+    state.resultRenderValid = false;
     updateHeading(error.status, layout.failureTitle?.(failure, path, theme, error.status));
     const color = toolStatusColor(error.status);
     return updateComponent(context.lastComponent, (width) => {
@@ -783,7 +843,7 @@ function renderMutationResult(
   const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details) : undefined;
   updateHeading("completed", layout.successTitle?.(action, path, theme, diff ? state.preparedStats : undefined));
   if (tool === "write" && !diff) {
-    state.resultRenderSig = undefined;
+    state.resultRenderValid = false;
     return updateComponent(context.lastComponent, (width) => {
       const pad = resolveOutputPad(width, outputPad);
       const inner = width - pad * 2;
@@ -795,26 +855,41 @@ function renderMutationResult(
   const noColor = isNoColor();
   const appearance = themeToken ? (theme.appearance ?? "") : "";
   const grammar = themeToken ? getHighlightGrammarEpoch(theme) : "";
-  const sig = `${path}\0${tool}\0${outputPad}\0${options.expanded ? "1" : "0"}\0${expandKeys}\0${noColor ? "1" : "0"}\0${appearance}\0${grammar}`;
   if (
-    component === state.resultRenderComponent
+    state.resultRenderValid
+    && component === state.resultRenderComponent
     && themeToken !== undefined
     && state.resultRenderThemeToken === themeToken
     && state.resultRenderDiff === diff
-    && state.resultRenderSig === sig
+    && state.resultRenderPath === path
+    && state.resultRenderTool === tool
+    && state.resultRenderOutputPad === outputPad
+    && state.resultRenderExpanded === options.expanded
+    && state.resultRenderExpandKeys === expandKeys
+    && state.resultRenderNoColor === noColor
+    && state.resultRenderAppearance === appearance
+    && state.resultRenderGrammar === grammar
   ) {
     return component;
   }
+  state.resultRenderValid = true;
   state.resultRenderComponent = component;
   state.resultRenderThemeToken = themeToken;
   state.resultRenderDiff = diff;
-  state.resultRenderSig = sig;
+  state.resultRenderPath = path;
+  state.resultRenderTool = tool;
+  state.resultRenderOutputPad = outputPad;
+  state.resultRenderExpanded = options.expanded;
+  state.resultRenderExpandKeys = expandKeys;
+  state.resultRenderNoColor = noColor;
+  state.resultRenderAppearance = appearance;
+  state.resultRenderGrammar = grammar;
   const expanded = options.expanded;
   emptyComponents.delete(component);
   component.setRenderer((width) => {
     const pad = resolveOutputPad(width, outputPad);
     return padOutputLines(
-      getEditResultLayout(layout, state, diff, expanded, path, theme, width - pad * 2, expandKeys, tool, renderCache),
+      getEditResultLayout(layout, state, diff, expanded, path, theme, width - pad * 2, expandKeys, tool),
       width,
       pad,
     );
@@ -872,24 +947,77 @@ function getEditResultThemeFingerprint(theme: Theme): string {
 function getEditResultLayout(
   layout: ToolLayout,
   state: EditState,
-  diffLines: DisplayDiffLine[] | undefined,
+  diffLines: readonly DisplayDiffLine[] | undefined,
   expanded: boolean,
   path: string,
   theme: Theme,
   width: number,
   expandKeys: string,
   tool: MutationTool,
-  renderCache: ToolRenderCache,
 ): string[] {
   if (!diffLines) return [layout.applied(theme, width)];
   const cache = state.cache!;
   const syntaxKey = getEditSyntaxFingerprint(theme);
-  const themeKey = getThemeMemoToken(theme) !== undefined
+  const themeToken = getThemeMemoToken(theme);
+  const themeKey = themeToken !== undefined
     ? getToolThemeFingerprint(theme)
     : getEditResultThemeFingerprint(theme);
-  const key = ["edit-layout", cache.identity(diffLines), width, expanded,
-    path, tool, themeKey, syntaxKey, expandKeys].join("\0");
-  return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, state.preparedPureAddition ?? diffLines.every(line => line.kind === "added" || line.kind === "hunk"), expanded, path, theme, width, cache, syntaxKey, expandKeys, tool, renderCache));
+  const key = `edit-layout\0${cache.identity(diffLines)}\0${width}\0${expanded ? "1" : "0"}\0${path}\0${tool}\0${themeKey}\0${syntaxKey}\0${expandKeys}`;
+  return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, state.preparedPureAddition ?? diffLines.every(line => line.kind === "added" || line.kind === "hunk"), expanded, path, theme, themeToken, width, cache, syntaxKey, expandKeys, tool));
+}
+
+function getHighlightedDiffLines(
+  diffLines: readonly DisplayDiffLine[],
+  visible: readonly DisplayDiffLine[],
+  language: string | undefined,
+  theme: Theme,
+  themeToken: object | undefined,
+  syntaxKey: string,
+  cache: RenderCacheScope,
+  path: string,
+): readonly string[] {
+  const count = visible.length;
+  if (count === 0) return [];
+  if (!language) {
+    const plain = new Array<string>(count);
+    for (let i = 0; i < count; i++) plain[i] = visible[i]!.text;
+    return plain;
+  }
+
+  // Width-independent highlighted diff cache keyed by (diffLines identity, language, syntaxKey, noColor)
+  // so 120 -> 100 -> 80 resizes and dark <-> light switches skip 100% of highlight.js work.
+  if (themeToken !== undefined) {
+    const variantKey = `${language}\0${syntaxKey}\0${isNoColor() ? "1" : "0"}`;
+    let byVariant = highlightedByDiffLines.get(diffLines);
+    let cached = byVariant?.get(variantKey);
+    if (cached && cached.length >= count) {
+      return cached;
+    }
+    const highlightLine = createLineHighlighter(language, theme, syntaxKey);
+    const prevLen = cached ? cached.length : 0;
+    const out = new Array<string>(count);
+    for (let i = 0; i < prevLen; i++) out[i] = cached![i]!;
+    for (let i = prevLen; i < count; i++) {
+      const line = visible[i]!;
+      out[i] = line.kind === "hunk" ? line.text : highlightDiffLineWith(line.text, highlightLine);
+    }
+    if (!byVariant) {
+      byVariant = new Map();
+      highlightedByDiffLines.set(diffLines, byVariant);
+    } else if (byVariant.size >= MAX_HIGHLIGHT_VARIANTS_PER_DIFF && !byVariant.has(variantKey)) {
+      const oldest = byVariant.keys().next().value;
+      if (oldest !== undefined) byVariant.delete(oldest);
+    }
+    byVariant.set(variantKey, out);
+    return out;
+  }
+
+  const highlightLine = createLineHighlighter(language, theme, syntaxKey);
+  return cache.prefix(`edit-syntax\0${cache.identity(diffLines)}\0${path}\0${syntaxKey}`, count, (index) => {
+    const line = visible[index]!;
+    if (line.kind === "hunk") return line.text;
+    return highlightDiffLineWith(line.text, highlightLine);
+  });
 }
 
 function renderEditResult(
@@ -900,26 +1028,18 @@ function renderEditResult(
   expanded: boolean,
   path: string,
   theme: Theme,
+  themeToken: object | undefined,
   width: number,
   cache: RenderCacheScope,
   syntaxKey: string,
   expandKeys: string,
   tool: MutationTool,
-  renderCache: ToolRenderCache,
 ): string[] {
   const collapsedLimit = layout.collapsedLines(tool, pureAddition);
   const maximum = expanded ? diffLines.length : collapsedLimit;
-  const visible = diffLines.slice(0, maximum);
+  const visible = maximum >= diffLines.length ? diffLines : diffLines.slice(0, maximum);
   const language = getLanguageFromPath(path);
-  let localHighlightCache: Map<string, string> | undefined;
-  let sessionLru: Map<string, string> | undefined;
-  const highlighted = cache.prefix(["edit-syntax", cache.identity(diffLines), path, syntaxKey].join("\0"), visible.length, (index) => {
-    const line = visible[index]!;
-    if (line.kind === "hunk" || !language) return line.text;
-    localHighlightCache ??= new Map();
-    sessionLru ??= getShortHighlightMap(renderCache);
-    return highlightDiffLineMemoized(line.text, language, syntaxKey, localHighlightCache, sessionLru);
-  });
+  const highlighted = getHighlightedDiffLines(diffLines, visible, language, theme, themeToken, syntaxKey, cache, path);
 
   return layout.diff({
     tool, path, visible, allLines: diffLines, collapsedLimit, highlighted, stats, pureAddition, expanded,
@@ -946,7 +1066,7 @@ function parseEditDiff(details: MutationDiffDetails): DisplayDiffLine[] {
 function getPreparedEditDiff(
   state: EditState,
   details: MutationDiffDetails,
-): DisplayDiffLine[] {
+): readonly DisplayDiffLine[] {
   if (
     state.preparedDiff
     && state.preparedDetails === details
@@ -956,15 +1076,38 @@ function getPreparedEditDiff(
     return state.preparedDiff;
   }
 
-  const prepared = parseEditDiff(details);
-  const { added, removed, pureAddition } = countDiffStats(prepared);
+  const cacheSource = details.patch && !details.diff
+    ? (details.patch.length <= MAX_PARSED_DIFF_CACHE_CHARS ? `p\0${details.patch}` : undefined)
+    : !details.patch && details.diff
+      ? (details.diff.length <= MAX_PARSED_DIFF_CACHE_CHARS ? `d\0${details.diff}` : undefined)
+      : undefined;
+
+  let entry = cacheSource !== undefined ? parsedDiffCache.get(cacheSource) : undefined;
+  if (entry !== undefined) {
+    if (parsedDiffCache.size > 1) {
+      parsedDiffCache.delete(cacheSource!);
+      parsedDiffCache.set(cacheSource!, entry);
+    }
+  } else {
+    const prepared = parseEditDiff(details);
+    const { added, removed, pureAddition } = countDiffStats(prepared);
+    entry = { lines: prepared, stats: { added, removed }, pureAddition };
+    if (cacheSource !== undefined) {
+      if (parsedDiffCache.size >= MAX_PARSED_DIFF_CACHE_ENTRIES) {
+        const oldest = parsedDiffCache.keys().next().value;
+        if (oldest !== undefined) parsedDiffCache.delete(oldest);
+      }
+      parsedDiffCache.set(cacheSource, entry);
+    }
+  }
+
   state.preparedDetails = details;
   state.preparedPatch = details.patch;
   state.preparedDiffText = details.diff;
-  state.preparedDiff = prepared;
-  state.preparedStats = { added, removed };
-  state.preparedPureAddition = pureAddition;
-  return prepared;
+  state.preparedDiff = entry.lines;
+  state.preparedStats = entry.stats;
+  state.preparedPureAddition = entry.pureAddition;
+  return entry.lines;
 }
 
 function countDiffStats(lines: readonly DisplayDiffLine[]): { added: number; removed: number; pureAddition: boolean } {

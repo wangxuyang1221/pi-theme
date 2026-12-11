@@ -17,6 +17,7 @@ import {
   type MentionSpan,
   type VisualLineSlice,
 } from "./skill-mentions.js";
+import { matchesThemeMemoToken } from "./syntax-palette.js";
 import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
@@ -56,6 +57,7 @@ interface CachedSourceFrame {
   paintMode: InlineSkillsPaintMode | undefined;
   paintOpen: string | undefined;
   paintClose: string | undefined;
+  theme: Theme | undefined;
   themeToken: object | undefined;
   noColor: boolean;
   frame: SourceFrameResult;
@@ -130,6 +132,11 @@ export abstract class ProfileEditor extends CustomEditor {
   private readonly readContextUsage: (() => ContextUsage | undefined) | undefined;
   private readonly getInlineSkillsHandle: (() => InlineSkillsHandle | undefined) | undefined;
   private readonly inlineSkillsSkin: InlineSkillsSkin | undefined;
+  private activeSubmitTarget: ((text: string) => void) | undefined;
+  private readonly wrappedSubmit = (text: string): void => {
+    if (text === "/copy" && this.onCopy) this.onCopy();
+    else this.activeSubmitTarget?.(text);
+  };
 
   constructor(
     tui: TUI,
@@ -234,56 +241,50 @@ export abstract class ProfileEditor extends CustomEditor {
     return super.renderBottomBorder(width, hiddenLineCount);
   }
 
-  private getGuardedEditorState(): {
-    lines: string[];
-    cursorLine: number;
-    cursorCol: number;
-    lastWidth: number;
-    tryTriggerAutocomplete?: () => void;
-    buildVisualLineMap?: (width: number) => VisualLineSlice[];
-  } {
-    const raw = this as unknown as {
-      state?: { lines: string[]; cursorLine: number; cursorCol: number };
-      lastWidth?: number;
-      tryTriggerAutocomplete?: () => void;
-      buildVisualLineMap?: (width: number) => VisualLineSlice[];
-    };
-    const cursor = this.getCursor();
-    return {
-      lines: raw.state?.lines ?? this.getLines(),
-      cursorLine: raw.state?.cursorLine ?? cursor.line,
-      cursorCol: raw.state?.cursorCol ?? cursor.col,
-      lastWidth: typeof raw.lastWidth === "number" ? raw.lastWidth : 80,
-      tryTriggerAutocomplete: typeof raw.tryTriggerAutocomplete === "function" ? () => raw.tryTriggerAutocomplete!.call(this) : undefined,
-      buildVisualLineMap: typeof raw.buildVisualLineMap === "function" ? (w) => raw.buildVisualLineMap!.call(this, w) : undefined,
-    };
-  }
-
   handleInput(data: string): void {
     const previousKeys = getKeybindings();
     setKeybindings(this.hostKeybindings);
     const submit = this.onSubmit;
-    this.onSubmit = text => {
-      if (text === "/copy" && this.onCopy) this.onCopy();
-      else submit?.(text);
-    };
+    if (this.onCopy) {
+      this.activeSubmitTarget = submit;
+      this.onSubmit = this.wrappedSubmit;
+    }
     const handle = this.getInlineSkillsHandle?.();
-    const wasShowingAutocomplete = this.isShowingAutocomplete();
-    const isEsc = getKeybindings().matches(data, "tui.select.cancel");
+    const raw = this as unknown as {
+      state?: { lines: string[]; cursorLine: number; cursorCol: number };
+      tryTriggerAutocomplete?: () => void;
+    };
+    const isEsc = handle ? getKeybindings().matches(data, "tui.select.cancel") : false;
     try {
-      if (handle && wasShowingAutocomplete && isEsc) {
-        const state = this.getGuardedEditorState();
-        handle.notifyAutocompleteEscape(state.lines, state.cursorLine, state.cursorCol);
+      if (handle && isEsc && this.isShowingAutocomplete()) {
+        const lines = raw.state?.lines ?? this.getLines();
+        const cursor = raw.state ? undefined : this.getCursor();
+        handle.notifyAutocompleteEscape(
+          lines,
+          raw.state?.cursorLine ?? cursor!.line,
+          raw.state?.cursorCol ?? cursor!.col,
+        );
       }
       super.handleInput(data);
       if (handle && !isEsc && !this.isShowingAutocomplete()) {
-        const state = this.getGuardedEditorState();
-        if (handle.isCjkTriggerContext(state.lines, state.cursorLine, state.cursorCol)) {
-          state.tryTriggerAutocomplete?.();
+        const lines = raw.state?.lines ?? this.getLines();
+        const cursor = raw.state ? undefined : this.getCursor();
+        if (
+          handle.isCjkTriggerContext(
+            lines,
+            raw.state?.cursorLine ?? cursor!.line,
+            raw.state?.cursorCol ?? cursor!.col,
+          )
+          && typeof raw.tryTriggerAutocomplete === "function"
+        ) {
+          raw.tryTriggerAutocomplete.call(this);
         }
       }
     } finally {
-      this.onSubmit = submit;
+      if (this.onCopy) {
+        this.onSubmit = submit;
+        this.activeSubmitTarget = undefined;
+      }
       setKeybindings(previousKeys);
       this.syncBashDraft(true);
     }
@@ -301,7 +302,6 @@ export abstract class ProfileEditor extends CustomEditor {
     const style = handle?.getStyle();
     const noColor = isNoColor();
     const theme = this.getTheme();
-    const themeToken = getThemeMemoToken(theme);
     const paddingX = this.getEditorPaddingX(1);
     const terminalRows = this.tui.terminal.rows;
     const focused = this.focused;
@@ -314,11 +314,10 @@ export abstract class ProfileEditor extends CustomEditor {
 
     // Fast-path unmodified real Theme instances (including Pi's global theme Proxy) on steady frames.
     const cached = this.cachedSourceFrame;
+    let themeToken: object | undefined;
     if (
       !showingAutocomplete
       && cached !== undefined
-      && themeToken !== undefined
-      && cached.themeToken === themeToken
       && cached.width === width
       && cached.terminalRows === terminalRows
       && cached.focused === focused
@@ -333,7 +332,18 @@ export abstract class ProfileEditor extends CustomEditor {
       && cached.noColor === noColor
       && shallowLinesEqual(cached.lines, currentLines)
     ) {
-      return cached.frame;
+      if (matchesThemeMemoToken(theme, cached.theme, cached.themeToken)) {
+        return cached.frame;
+      }
+      themeToken = getThemeMemoToken(theme);
+      if (themeToken !== undefined && cached.themeToken === themeToken) {
+        cached.theme = theme;
+        return cached.frame;
+      }
+    } else if (cached !== undefined && matchesThemeMemoToken(theme, cached.theme, cached.themeToken)) {
+      themeToken = cached.themeToken;
+    } else {
+      themeToken = getThemeMemoToken(theme);
     }
 
     this.capturingBorders = true;
@@ -371,22 +381,33 @@ export abstract class ProfileEditor extends CustomEditor {
         }
       }
       if (resolvedPaintSeq) {
-        const state = this.getGuardedEditorState();
+        const rawBuild = this as unknown as {
+          state?: { lines: string[] };
+          lastWidth?: number;
+          buildVisualLineMap?: (width: number) => VisualLineSlice[];
+        };
+        const logicalLines = rawBuild.state?.lines ?? this.getLines();
+        const layoutWidth = typeof rawBuild.lastWidth === "number" ? rawBuild.lastWidth : 80;
         let analysis = this.cachedMentionAnalysis;
-        if (!analysis || analysis.handle !== handle || !shallowLinesEqual(analysis.lines, state.lines)) {
-          const mentions = handle.findMentions(state.lines.join("\n"));
-          const visualLines = mentions.length > 0 ? state.buildVisualLineMap?.(state.lastWidth) : undefined;
+        if (!analysis || analysis.handle !== handle || !shallowLinesEqual(analysis.lines, logicalLines)) {
+          const text = logicalLines.length === 1 ? logicalLines[0]! : logicalLines.join("\n");
+          const mentions = handle.findMentions(text);
+          const visualLines = mentions.length > 0 && typeof rawBuild.buildVisualLineMap === "function"
+            ? rawBuild.buildVisualLineMap.call(this, layoutWidth)
+            : undefined;
           analysis = {
             handle,
-            lines: [...state.lines],
+            lines: logicalLines.length === 1 ? [logicalLines[0]!] : [...logicalLines],
             mentions,
-            visualWidth: state.lastWidth,
+            visualWidth: layoutWidth,
             visualLines,
           };
           this.cachedMentionAnalysis = analysis;
-        } else if (analysis.mentions.length > 0 && (analysis.visualWidth !== state.lastWidth || analysis.visualLines === undefined)) {
-          analysis.visualWidth = state.lastWidth;
-          analysis.visualLines = state.buildVisualLineMap?.(state.lastWidth);
+        } else if (analysis.mentions.length > 0 && (analysis.visualWidth !== layoutWidth || analysis.visualLines === undefined)) {
+          analysis.visualWidth = layoutWidth;
+          analysis.visualLines = typeof rawBuild.buildVisualLineMap === "function"
+            ? rawBuild.buildVisualLineMap.call(this, layoutWidth)
+            : undefined;
         }
         if (analysis.mentions.length > 0) {
           const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
@@ -396,7 +417,7 @@ export abstract class ProfileEditor extends CustomEditor {
             bottomBorderIndex,
             hiddenAbove: this.capturedHiddenAbove,
             paddingX: effectivePaddingX,
-            logicalLines: state.lines,
+            logicalLines,
             visualLines: analysis.visualLines,
             mentions: analysis.mentions,
             paintSeq: resolvedPaintSeq,
@@ -415,6 +436,7 @@ export abstract class ProfileEditor extends CustomEditor {
 
     if (!showingAutocomplete) {
       const postScrollOffset = typeof raw.scrollOffset === "number" ? raw.scrollOffset : scrollOffset;
+      const snapshotLines = currentLines.length === 1 ? [currentLines[0]!] : [...currentLines];
       this.cachedSourceFrame = {
         width,
         terminalRows,
@@ -425,11 +447,12 @@ export abstract class ProfileEditor extends CustomEditor {
         cursorLine,
         cursorCol,
         borderColor,
-        lines: [...currentLines],
+        lines: snapshotLines,
         handle,
         paintMode: style?.paint,
         paintOpen: resolvedPaintSeq?.open,
         paintClose: resolvedPaintSeq?.close,
+        theme,
         themeToken,
         noColor,
         frame,

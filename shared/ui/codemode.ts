@@ -19,7 +19,7 @@ import {
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
-import { getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getHighlightGrammarEpoch, matchesThemeMemoToken } from "./syntax-palette.js";
 import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor, paintOverlayBackground } from "./tool-preview-lines.js";
 
@@ -140,9 +140,11 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
     let paddedSource: readonly string[] | undefined;
     let paddedWidth = 0;
     let paddedPad = 0;
+    let lastRawOutputPad = -1;
     let padded: string[] = [];
     let lastPresentationGen = -1;
     let lastRow: CodemodeRow | undefined;
+    let lastLiveRow: CodemodeRow | undefined;
     let lastRowRevision = -1;
     let lastRowGeneration = -1;
     let lastResultsRevision = -1;
@@ -150,6 +152,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
     let lastExpanded = false;
     let lastCwd = "";
     let lastHints: HostKeybindingHints | undefined;
+    let lastTheme: Theme | undefined;
     let lastThemeToken: object | undefined;
     let lastAppearance: string | undefined;
     let lastNoColor = false;
@@ -167,6 +170,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
       invalidate() {
         paddedSource = undefined;
         lastRow = undefined;
+        lastLiveRow = undefined;
         cachedExpandKey = undefined;
       },
       render(width) {
@@ -177,11 +181,41 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           this.hints = hostKeybindingHints(hintContext as RenderContext & Partial<HostKeybindingHints>, hintKeys);
           cachedExpandKey = undefined;
         }
-        const liveRow = useLiveStore ? store.get(this.row.id) : undefined;
+        const liveRow = !useLiveStore
+          ? undefined
+          : lastLiveRow !== undefined
+              && lastLiveRow === this.row
+              && !lastLiveRow.evicted
+              && lastLiveRow.generation === store.generation
+            ? lastLiveRow
+            : store.get(this.row.id);
         const current = liveRow ?? this.row;
         const effectiveSection = resolveSection ? resolveSection(liveRow) : this.section;
-        const pad = resolveOutputPad(width, this.outputPad);
         const resultsRevision = this.expanded || current.failures.size > 0 ? current.resultsRevision : 0;
+
+        if (
+          paddedSource !== undefined
+          && width === paddedWidth
+          && this.outputPad === lastRawOutputPad
+          && presentation.cacheGeneration === lastPresentationGen
+          && current === lastRow
+          && current.revision === lastRowRevision
+          && current.generation === lastRowGeneration
+          && resultsRevision === lastResultsRevision
+          && effectiveSection === lastSection
+          && this.expanded === lastExpanded
+          && this.cwd === lastCwd
+          && this.hints === lastHints
+          && matchesThemeMemoToken(this.theme, lastTheme, lastThemeToken)
+          && isNoColor() === lastNoColor
+          && (!this.expanded || (getHighlightGrammarEpoch(this.theme) === "full") === lastGrammarFull)
+        ) {
+          return padded;
+        }
+
+        const pad = width === paddedWidth && this.outputPad === lastRawOutputPad
+          ? paddedPad
+          : resolveOutputPad(width, this.outputPad);
         const themeToken = getThemeMemoToken(this.theme);
         const noColor = isNoColor();
         const appearance = themeToken ? (this.theme.appearance ?? "") : undefined;
@@ -206,6 +240,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           && this.cwd === lastCwd
           && this.hints === lastHints
         ) {
+          lastTheme = this.theme;
           return padded;
         }
 
@@ -231,8 +266,10 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
           paddedWidth = width;
           paddedPad = pad;
         }
+        lastRawOutputPad = this.outputPad;
         lastPresentationGen = presentation.cacheGeneration;
         lastRow = current;
+        lastLiveRow = liveRow;
         lastRowRevision = current.revision;
         lastRowGeneration = current.generation;
         lastResultsRevision = resultsRevision;
@@ -240,6 +277,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         lastExpanded = this.expanded;
         lastCwd = this.cwd;
         lastHints = this.hints;
+        lastTheme = this.theme;
         lastThemeToken = themeToken;
         lastAppearance = appearance;
         lastNoColor = noColor;

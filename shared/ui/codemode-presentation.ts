@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import {
-  highlightCode,
   type BashToolDetails,
   type ReadToolDetails,
   type Theme,
@@ -35,7 +34,7 @@ import {
 } from "./mcp-tool-preview.js";
 import { renderRemotePreviewBody } from "./mcp-tool-renderers.js";
 import { redactDisplayText, redactValueBounded } from "./sanitize.js";
-import { getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getHighlightGrammarEpoch, highlightCodeBlockCached } from "./syntax-palette.js";
 import { getThemeMemoToken, getToolThemeFingerprint } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
@@ -114,6 +113,8 @@ export class CodemodePresentation {
   private generation = 0;
   private inspectorGeneration = 0;
   private extraFpCache = new WeakMap<CodemodeRow, { revision: number; themeToken: object; noColor: boolean; appearance: string; fp: string }>();
+  private extraRendererFpCache = new WeakMap<NestedExtraRenderer, { themeToken: object; noColor: boolean; appearance: string; grammar: string; fp: string }>();
+  private childRenderCache = new WeakMap<CodemodeCall, { generation: number; callRev: number; capRev: number | undefined; width: number; cwd: string; themeFp: string; hintKey: string; lines: string[] }>();
   private nestedRemotePreviews = new WeakMap<CodemodeCall, { callRev: number; capRev: number | undefined; preview: ToolPreview }>();
   private nestedMutationStates = new WeakMap<CodemodeCall, Record<string, unknown>>();
 
@@ -134,6 +135,7 @@ export class CodemodePresentation {
     this.inspectorGeneration++;
     this.cache.clear();
     this.scope = this.cache.scope();
+    this.childRenderCache = new WeakMap();
     this.nestedRemotePreviews = new WeakMap();
     this.nestedMutationStates = new WeakMap();
   }
@@ -181,6 +183,32 @@ export class CodemodePresentation {
     return fp;
   }
 
+  private getExtraRendererFp(
+    renderer: NestedExtraRenderer,
+    theme: Theme,
+    themeToken: object | undefined,
+    noColor: boolean,
+    appearance: string,
+    grammar: string,
+  ): string {
+    if (themeToken !== undefined) {
+      const cached = this.extraRendererFpCache.get(renderer);
+      if (
+        cached
+        && cached.themeToken === themeToken
+        && cached.noColor === noColor
+        && cached.appearance === appearance
+        && cached.grammar === grammar
+      ) {
+        return cached.fp;
+      }
+      const fp = renderer.themeFingerprint(theme);
+      this.extraRendererFpCache.set(renderer, { themeToken, noColor, appearance, grammar, fp });
+      return fp;
+    }
+    return renderer.themeFingerprint(theme);
+  }
+
   tree(
     row: CodemodeRow,
     theme: Theme,
@@ -194,6 +222,7 @@ export class CodemodePresentation {
     // Result cache eviction can make an earlier child's body unavailable without changing its status.
     const hintKey = hintsKey(hints);
     const extraFp = this.extraThemeFingerprint(theme, row, expanded);
+    const treeThemeFp = themeKey(theme, expanded, this.skin, extraFp);
     const key = [
       "tree",
       section,
@@ -205,19 +234,34 @@ export class CodemodePresentation {
       expanded,
       cwd,
       expandHint,
-      themeKey(theme, expanded, this.skin, extraFp),
+      treeThemeFp,
       hintKey,
     ].join("\0");
-    return this.scope.lines(key, () => renderCodemodeTree(row, {
-      theme,
-      width,
-      expanded,
-      expandHint,
-      skin: this.skin,
-      section,
-      resolveCallStatus: (call) => resolveCodemodeCallPreviewStatus(call, this.store.results.get(call.id)?.result.details),
-      child: (call, available, colors) => this.child(call, available, colors, cwd, hints, hintKey),
-    }));
+    return this.scope.lines(key, () => {
+      let cachedNoSyntaxKey: string | undefined;
+      let cachedWithSyntaxKey: string | undefined;
+      const memoToken = getThemeMemoToken(theme);
+      const noColor = isNoColor();
+      const appearance = memoToken ? (theme.appearance ?? "") : "";
+      const grammar = memoToken ? getHighlightGrammarEpoch(theme) : "";
+      return renderCodemodeTree(row, {
+        theme,
+        width,
+        expanded,
+        expandHint,
+        skin: this.skin,
+        section,
+        resolveCallStatus: (call) => resolveCodemodeCallPreviewStatus(call, this.store.results.get(call.id)?.result.details),
+        child: (call, available, colors) => {
+          const baseProvider = (includesSyntax: boolean) => {
+            if (colors !== theme) return themeKey(colors, includesSyntax, this.skin);
+            if (includesSyntax) return (cachedWithSyntaxKey ??= themeKey(theme, true, this.skin));
+            return (cachedNoSyntaxKey ??= themeKey(theme, false, this.skin));
+          };
+          return this.childWithThemeCache(call, available, colors, cwd, hints, hintKey, baseProvider, colors === theme ? memoToken : getThemeMemoToken(colors), noColor, appearance, grammar);
+        },
+      });
+    });
   }
 
   child(
@@ -228,7 +272,40 @@ export class CodemodePresentation {
     hints: HostKeybindingHints = defaultHints,
     hintKey = hintsKey(hints),
   ): string[] {
+    const memoToken = getThemeMemoToken(theme);
+    const noColor = isNoColor();
+    const appearance = memoToken ? (theme.appearance ?? "") : "";
+    const grammar = memoToken ? getHighlightGrammarEpoch(theme) : "";
+    return this.childWithThemeCache(
+      call,
+      width,
+      theme,
+      cwd,
+      hints,
+      hintKey,
+      (includesSyntax) => themeKey(theme, includesSyntax, this.skin),
+      memoToken,
+      noColor,
+      appearance,
+      grammar,
+    );
+  }
+
+  private childWithThemeCache(
+    call: CodemodeCall,
+    width: number,
+    theme: Theme,
+    cwd: string,
+    hints: HostKeybindingHints,
+    hintKey: string,
+    resolveBaseThemeKey: (includesSyntax: boolean) => string,
+    memoToken: object | undefined,
+    noColor: boolean,
+    appearance: string,
+    grammar: string,
+  ): string[] {
     const captured = this.store.results.get(call.id);
+    const capRev = captured?.revision;
     const extraRenderer = this.nestedExtras?.get(call.name);
     const isRemote = isRemoteTool(call.name);
     const includesSyntax =
@@ -238,18 +315,31 @@ export class CodemodePresentation {
       || call.name === "read"
       || call.name === "powershell"
       || isRemote;
-    const extraFp = extraRenderer ? extraRenderer.themeFingerprint(theme) : "";
-    const key = [
-      "child",
-      this.scope.identity(call),
-      call.revision,
-      captured?.revision ?? "missing",
-      width,
-      themeKey(theme, includesSyntax, this.skin, extraFp),
-      hintKey,
-    ].join("\0");
+    const baseThemeFp = resolveBaseThemeKey(includesSyntax);
+    const extraFp = extraRenderer
+      ? this.getExtraRendererFp(extraRenderer, theme, memoToken, noColor, appearance, grammar)
+      : "";
+    const fullThemeFp = extraFp ? `${baseThemeFp}\0${extraFp}` : baseThemeFp;
 
-    return this.scope.lines(key, () => {
+    if (memoToken !== undefined) {
+      const fast = this.childRenderCache.get(call);
+      if (
+        fast
+        && fast.generation === this.generation
+        && fast.callRev === call.revision
+        && fast.capRev === capRev
+        && fast.width === width
+        && fast.cwd === cwd
+        && fast.themeFp === fullThemeFp
+        && fast.hintKey === hintKey
+      ) {
+        return fast.lines;
+      }
+    }
+
+    const key = `child\0${this.scope.identity(call)}\0${call.revision}\0${capRev ?? "missing"}\0${width}\0${fullThemeFp}\0${hintKey}`;
+
+    const lines = this.scope.lines(key, () => {
       const paint = createToolPaint(theme);
       const costPart = call.cost ? ` · ${formatModelCost(call.cost)}` : "";
       const heading = paint.fg(
@@ -426,6 +516,19 @@ export class CodemodePresentation {
 
       return wrapDetail(fallback(), width);
     });
+    if (memoToken !== undefined) {
+      this.childRenderCache.set(call, {
+        generation: this.generation,
+        callRev: call.revision,
+        capRev,
+        width,
+        cwd,
+        themeFp: fullThemeFp,
+        hintKey,
+        lines,
+      });
+    }
+    return lines;
   }
 
   detail(
@@ -470,7 +573,7 @@ export class CodemodePresentation {
           let styled: readonly string[] = highlightable;
           if (safeForHighlight) {
             try {
-              styled = highlightCode(highlightable.join("\n"), "javascript");
+              styled = highlightCodeBlockCached(highlightable, "javascript", theme);
             } catch {
               styled = highlightable;
             }

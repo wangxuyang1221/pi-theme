@@ -45,6 +45,9 @@ export class ResponsiveLinesComponent implements Component {
   }
 
   render(width: number): string[] {
+    if (this.cachedLines !== undefined && this.cachedWidth === width) {
+      return this.cachedLines;
+    }
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
     if (this.cachedLines !== undefined && this.cachedWidth === safeWidth) {

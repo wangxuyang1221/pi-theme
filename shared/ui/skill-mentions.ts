@@ -142,8 +142,8 @@ function tokenizeRenderedLine(line: string): TokenChunk[] {
         continue;
       }
     }
-    let j = i + 1;
-    while (j < line.length && line.charCodeAt(j) !== 0x1b) j++;
+    const nextEsc = line.indexOf("\x1b", i + 1);
+    const j = nextEsc === -1 ? line.length : nextEsc;
     const raw = line.slice(i, j);
     chunks.push({ kind: "text", raw, visibleText: raw, visibleLength: raw.length });
     i = j;
@@ -195,12 +195,31 @@ function paintTokenizedLineSpans(chunks: readonly TokenChunk[], spans: readonly 
   return out;
 }
 
+function paintPlainLineSpans(line: string, spans: readonly PaintSpan[]): string {
+  const sorted = spans.length <= 1 || isSortedByStart(spans) ? spans : [...spans].sort((a, b) => a.start - b.start);
+  let pos = 0;
+  let out = "";
+  const len = line.length;
+  for (let i = 0; i < sorted.length; i++) {
+    const span = sorted[i]!;
+    if (span.end <= pos || span.start >= len) continue;
+    const start = Math.max(pos, span.start);
+    const end = Math.min(len, span.end);
+    if (start > pos) out += line.slice(pos, start);
+    if (end > start) out += `${span.open}${line.slice(start, end)}${span.close}`;
+    pos = end;
+  }
+  if (pos < len) out += line.slice(pos);
+  return out;
+}
+
 /**
  * Paint visible UTF-16 ranges `[start, end)` on a rendered editor line without ever injecting SGR
  * inside `\x1b_pi:c\x07` or `\x1b_pi:fc\x07...\x1b_pi:/fc\x07` markers, preserving exact `visibleWidth`.
  */
 export function paintLineSpans(line: string, spans: readonly PaintSpan[]): string {
   if (spans.length === 0) return line;
+  if (line.indexOf("\x1b") === -1) return paintPlainLineSpans(line, spans);
   return paintTokenizedLineSpans(tokenizeRenderedLine(line), spans);
 }
 
@@ -223,11 +242,14 @@ export function paintEditorFrameMentions(options: {
     return [...lines];
   }
 
-  const lineOffsets: number[] = [];
-  let offset = 0;
-  for (const l of logicalLines) {
-    lineOffsets.push(offset);
-    offset += l.length + 1;
+  let lineOffsets: number[] | undefined;
+  if (logicalLines.length > 1) {
+    lineOffsets = new Array<number>(logicalLines.length);
+    let offset = 0;
+    for (let i = 0; i < logicalLines.length; i++) {
+      lineOffsets[i] = offset;
+      offset += logicalLines[i]!.length + 1;
+    }
   }
 
   const out = [...lines];
@@ -236,7 +258,7 @@ export function paintEditorFrameMentions(options: {
     if (!vl) continue;
     const logicalLine = logicalLines[vl.logicalLine];
     if (logicalLine === undefined) continue;
-    const lineBase = lineOffsets[vl.logicalLine]!;
+    const lineBase = lineOffsets ? lineOffsets[vl.logicalLine]! : 0;
     const sliceStart = lineBase + vl.startCol;
     const sliceEnd = sliceStart + vl.length;
 
@@ -259,14 +281,22 @@ export function paintEditorFrameMentions(options: {
     }
     if (!rowSpans) continue;
 
-    const expectedText = logicalLine.slice(vl.startCol, vl.startCol + vl.length);
+    const expectedText = vl.startCol === 0 && vl.length === logicalLine.length
+      ? logicalLine
+      : logicalLine.slice(vl.startCol, vl.startCol + vl.length);
     const rendered = out[row]!;
+    if (rendered.indexOf("\x1b") === -1) {
+      if (!rendered.startsWith(expectedText, paddingX)) continue;
+      out[row] = paintPlainLineSpans(rendered, rowSpans);
+      continue;
+    }
     const chunks = tokenizeRenderedLine(rendered);
     let visible = "";
-    for (const chunk of chunks) {
+    for (let c = 0; c < chunks.length; c++) {
+      const chunk = chunks[c]!;
       if (chunk.visibleLength > 0) visible += chunk.visibleText;
     }
-    if (visible.slice(paddingX, paddingX + expectedText.length) !== expectedText) {
+    if (!visible.startsWith(expectedText, paddingX)) {
       continue;
     }
 

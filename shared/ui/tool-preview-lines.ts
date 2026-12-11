@@ -1,7 +1,6 @@
 import {
   asVisualRowCount,
   countWrappedSingleLineFast,
-  fastVisibleWidth,
   fitToWidth,
   normalizeWidth,
   wrapSingleLineFast,
@@ -73,12 +72,7 @@ export function previewVisualLines(
     } else if (line.length === 0) {
       hidden++;
     } else {
-      const fastW = fastVisibleWidth(line);
-      if (fastW >= 0 && fastW <= safeWidth) {
-        hidden++;
-      } else {
-        hidden += countWrappedSingleLineFast(line, safeWidth);
-      }
+      hidden += countWrappedSingleLineFast(line, safeWidth);
     }
   }
 

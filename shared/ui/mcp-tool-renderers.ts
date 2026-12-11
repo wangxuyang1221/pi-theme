@@ -1,5 +1,4 @@
 import {
-  highlightCode,
   sessionEntryToContextMessages,
   type ExtensionAPI,
   type ExtensionContext,
@@ -13,6 +12,8 @@ import { themeKey } from "./codemode-presentation.js";
 import { wrapExpandedLines } from "./explore-output.js";
 import { resolveKeyText, type HostKeybindingHints } from "./keybinding-hints.js";
 import {
+  countWrappedSingleLineFast,
+  fastVisibleWidth,
   fitToWidth,
   normalizeOutputPad,
   normalizeWidth,
@@ -33,7 +34,7 @@ import {
 } from "./mcp-tool-preview.js";
 import type { ToolRenderCache } from "./render-cache.js";
 import { ResponsiveLinesComponent } from "./responsive-lines.js";
-import { getEditSyntaxFingerprint, getHighlightGrammarEpoch } from "./syntax-palette.js";
+import { getHighlightGrammarEpoch, highlightCodeBlockCached } from "./syntax-palette.js";
 import { getThemeMemoToken } from "./theme-fingerprint.js";
 import { isNoColor, previewVisualLines } from "./tool-preview-lines.js";
 
@@ -87,11 +88,39 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
   const out: string[] = [];
   const styledElbow = paint.fg("dim", elbow);
   const styledCont = paint.fg("dim", cont);
+  const elbowVis = fastVisibleWidth(styledElbow);
+  const contVis = fastVisibleWidth(styledCont);
+  const connectorsFit = safeWidth > contWidth && elbowVis >= 0 && elbowVis <= contWidth && contVis >= 0 && contVis <= contWidth;
+  const memoTheme = getThemeMemoToken(theme) !== undefined;
+  let toolOutputOpen = "";
+  let toolOutputClose = "";
+  let fastToolOutputPaint = paint.noColor;
+  if (!paint.noColor && memoTheme) {
+    const probe = theme.fg("toolOutput", "\u0000");
+    const split = probe.indexOf("\u0000");
+    if (split >= 0) {
+      toolOutputOpen = probe.slice(0, split);
+      toolOutputClose = probe.slice(split + 1);
+      fastToolOutputPaint = true;
+    }
+  }
+  const paintToolOutput = (text: string): string => (
+    paint.noColor
+      ? text
+      : fastToolOutputPaint
+        ? `${toolOutputOpen}${text}${toolOutputClose}`
+        : paint.fg("toolOutput", text)
+  );
   let usedFirst = false;
   const pushLine = (styled: string) => {
     const lead = !usedFirst ? styledElbow : styledCont;
     usedFirst = true;
     out.push(fitToWidth(`${lead}${styled}`, safeWidth, ELLIPSIS_OPTIONS));
+  };
+  const pushKnownFittingLine = (styled: string) => {
+    const lead = !usedFirst ? styledElbow : styledCont;
+    usedFirst = true;
+    out.push(`${lead}${styled}`);
   };
 
   if (isPartial) {
@@ -161,9 +190,16 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     if (expanded) {
       let emitted = 0;
       for (const item of preview.items) {
+        const fastW = connectorsFit && fastToolOutputPaint ? fastVisibleWidth(item) : -1;
+        if (fastW >= 0 && fastW <= contentWidth) {
+          pushKnownFittingLine(paintToolOutput(item));
+          emitted++;
+          if (emitted >= maxExpandedVisual) break;
+          continue;
+        }
         for (const seg of wrapSingleLineFast(item, contentWidth)) {
           if (emitted >= maxExpandedVisual) break;
-          pushLine(paint.fg("toolOutput", seg));
+          pushLine(paintToolOutput(seg));
           emitted++;
         }
         if (emitted >= maxExpandedVisual) break;
@@ -189,7 +225,14 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     const collapsedLimit = surface === "transcript" ? COLLAPSED_PREVIEW_LINES : 3;
     const prev = previewVisualLines(preview.bodyText, contentWidth, collapsedLimit);
     for (const line of prev.lines) {
-      pushLine(paint.fg("toolOutput", line));
+      if (connectorsFit && fastToolOutputPaint) {
+        const w = fastVisibleWidth(line);
+        if (w >= 0 && w <= contentWidth) {
+          pushKnownFittingLine(paintToolOutput(line));
+          continue;
+        }
+      }
+      pushLine(paintToolOutput(line));
     }
     if (prev.hiddenRows > 0 || prev.scanLimited) {
       const more = prev.scanLimited
@@ -233,31 +276,61 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
         try {
           styledLines = options.getHighlightedJson
             ? options.getHighlightedJson(prettyJsonLines)
-            : highlightCode(prettyJsonLines.join("\n"), "json");
+            : highlightCodeBlockCached(prettyJsonLines, "json", theme);
         } catch {
           styledLines = prettyJsonLines;
         }
       }
-      for (const line of styledLines) {
+      for (let i = 0; i < styledLines.length; i++) {
+        const line = styledLines[i]!;
+        if (emitted >= maxExpandedVisual) {
+          totalVisual += countWrappedSingleLineFast(line, contentWidth);
+          continue;
+        }
+        if (connectorsFit && (canHighlight || fastToolOutputPaint)) {
+          const w = fastVisibleWidth(line);
+          if (w >= 0 && w <= contentWidth) {
+            totalVisual++;
+            pushKnownFittingLine(canHighlight ? line : paintToolOutput(line));
+            emitted++;
+            continue;
+          }
+        }
         const wrapped = wrapSingleLineFast(line, contentWidth);
         const chunks = wrapped.length > 0 ? wrapped : [""];
-        for (const seg of chunks) {
+        for (let j = 0; j < chunks.length; j++) {
+          const seg = chunks[j]!;
           totalVisual++;
           if (emitted < maxExpandedVisual) {
-            pushLine(canHighlight ? seg : paint.fg("toolOutput", seg));
+            pushLine(canHighlight ? seg : paintToolOutput(seg));
             emitted++;
           }
         }
       }
     } else {
       const logical = preview.bodyText.split("\n");
-      for (const line of logical) {
+      for (let i = 0; i < logical.length; i++) {
+        const line = logical[i]!;
+        if (emitted >= maxExpandedVisual) {
+          totalVisual += countWrappedSingleLineFast(line, contentWidth);
+          continue;
+        }
+        if (connectorsFit && fastToolOutputPaint) {
+          const w = fastVisibleWidth(line);
+          if (w >= 0 && w <= contentWidth) {
+            totalVisual++;
+            pushKnownFittingLine(paintToolOutput(line));
+            emitted++;
+            continue;
+          }
+        }
         const wrapped = wrapSingleLineFast(line, contentWidth);
         const chunks = wrapped.length > 0 ? wrapped : [""];
-        for (const seg of chunks) {
+        for (let j = 0; j < chunks.length; j++) {
+          const seg = chunks[j]!;
           totalVisual++;
           if (emitted < maxExpandedVisual) {
-            pushLine(paint.fg("toolOutput", seg));
+            pushLine(paintToolOutput(seg));
             emitted++;
           }
         }
@@ -675,16 +748,8 @@ export function registerRemoteToolRenderers(
           const inner = safeWidth - pad * 2;
           const scope = activeScope();
           const stateId = scope ? scope.identity(state) : -1;
-          const getHighlightedJson = scope
-            ? (lines: readonly string[]): readonly string[] => {
-                const syntaxFp = getEditSyntaxFingerprint(theme);
-                const jsonKey = `remote-json\0${stateId}\0${revision}\0${syntaxFp}`;
-                const computeJson = () => highlightCode(lines.join("\n"), "json");
-                return scope.linesForRevision
-                  ? scope.linesForRevision(`remote-json\0${rowId}\0${stateId}`, revision, jsonKey, computeJson)
-                  : scope.lines(jsonKey, computeJson);
-              }
-            : undefined;
+          const getHighlightedJson = (lines: readonly string[]): readonly string[] =>
+            highlightCodeBlockCached(lines, "json", theme);
           const compute = () => padOutputLines(
             renderRemotePreviewBody({
               preview: activePreview,
