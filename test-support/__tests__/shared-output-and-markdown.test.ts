@@ -10,7 +10,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { Markdown, stripTerminalSequences, type TUI } from "@earendil-works/pi-tui";
+import { Markdown, stripTerminalSequences, visibleWidth, type TUI } from "@earendil-works/pi-tui";
 
 import { formatCodexMarkdown } from "../../extensions/codex-ui/src/markdown.js";
 import { registerCodexGenericToolRenderers } from "../../extensions/codex-ui/src/tools.js";
@@ -215,5 +215,49 @@ test("both plugins parse explore outputs without filename regex guesses and neve
       assert.ok(replayedText.includes("• Explored"), `${plugin.name}: replay missing Explored heading:\n${replayedText}`);
       assert.ok(!replayedText.includes("• Exploring"), `${plugin.name}: replay stuck in Exploring state:\n${replayedText}`);
     }
+  }
+});
+
+test("visibleWidth preserves exact display widths for box-drawing, blocks, CJK, ANSI, APC cursor markers, and double lightning", () => {
+  assert.equal(visibleWidth("┌──┐│"), 5);
+  assert.equal(visibleWidth("▐▛███▜▌"), 7);
+  assert.equal(visibleWidth("▄▀▀▄"), 4);
+  assert.equal(visibleWidth("中文AB"), 6);
+  assert.equal(visibleWidth("\x1b[38;2;120;180;255mhello\x1b[0m"), 5);
+  assert.equal(visibleWidth("\x1b_pi:c\x07"), 0);
+  assert.equal(visibleWidth("ab\x1b_pi:c\x07cd"), 4);
+  assert.equal(visibleWidth("a\x1b_pi:fc\x07$skill\x1b_pi:/fc\x07b"), 8);
+  assert.equal(visibleWidth("⚡"), 2);
+  assert.equal(visibleWidth("⚡⚡"), 4);
+});
+
+test("streaming Markdown updates match fresh Markdown line-for-line across all three theme formatters", () => {
+  initTheme("dark", false);
+  const mdTheme = getMarkdownTheme();
+  const chunks = [
+    "# Summary\n\nFirst paragraph with ",
+    "`inline code` and **bold** text.\n\n",
+    "- item one\n- item two\n\n",
+    "```ts\nconst answer = 42;\n```\n\n",
+    "| key | val |\n| --- | --- |\n| a | 中文 |\n",
+  ];
+  const fullSource = chunks.join("");
+  const formatters = [
+    { name: "codex-ui", format: formatCodexMarkdown },
+    { name: "claude-code-ui", format: formatClaudeMarkdown },
+    { name: "antigravity-ui", format: formatAntigravityMarkdown },
+  ] as const;
+
+  for (const { name, format } of formatters) {
+    const streaming = new Markdown("", 0, 0, mdTheme);
+    let accumulated = "";
+    for (const chunk of chunks) {
+      accumulated += chunk;
+      streaming.setText(format(accumulated, { messageType: "assistant" }));
+      streaming.render(64);
+    }
+    const streamedLines = streaming.render(64);
+    const freshLines = new Markdown(format(fullSource, { messageType: "assistant" }), 0, 0, mdTheme).render(64);
+    assert.deepEqual(streamedLines, freshLines, `${name}: streaming Markdown diverged from fresh Markdown`);
   }
 });

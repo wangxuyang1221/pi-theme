@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { test } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolve } from "node:path";
+import { test } from "vitest";
 const { KeybindingsManager } = await import(pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/core/keybindings.js")).href);
 import { bindingText, formatKeyBindings, hostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 
@@ -44,4 +46,18 @@ test("formatKeyBindings handles shortEscape, multi-bindings, and Darwin modifier
   assert.equal(formatKeyBindings(["alt+enter"]), expectedAlt);
   assert.equal(bindingText(new KeybindingsManager({ "app.interrupt": ["escape", "f8"] }), "app.interrupt", { shortEscape: true }), "esc/f8");
   assert.equal(bindingText(new KeybindingsManager({ "app.interrupt": [] }), "app.interrupt", { shortEscape: true }), "");
+});
+
+test("corrupted keybindings.json reports Invalid keybindings file while hostKeybindingHints degrades to defaults", () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-keybindings-invalid-"));
+  try {
+    writeFileSync(join(dir, "keybindings.json"), "{broken", "utf8");
+    const manager = KeybindingsManager.create(dir);
+    assert.match(manager.getLoadError() ?? "", /Invalid keybindings file/);
+    const hints = hostKeybindingHints({}, manager);
+    assert.equal(hints.keyText("app.tools.expand"), "ctrl+o");
+    assert.equal(hints.keyHint("app.tools.expand", "to expand"), "ctrl+o to expand");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

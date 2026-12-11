@@ -23,6 +23,7 @@
 | 修改终端任务状态时，须将生命周期事件与完整绘制帧配对并覆盖各主题插件普通和全屏模式 | [working-pty.py](scripts/working-pty.py) + [working_journey.py](test-support/fixtures/working/working_journey.py) |
 | 行内 `$skill` 语法解析与零宽光标安全着色不得在主题插件复制实现，须保持单源语法、不向光标 APC 标记内写入 SGR 且不改写用户消息原文 | [grammar.ts](extensions/inline-skills/src/grammar.ts) + [skill-mentions.ts](shared/ui/skill-mentions.ts) + [grammar-and-provider.test.ts](extensions/inline-skills/__tests__/grammar-and-provider.test.ts) + [runtime-and-painter.test.ts](extensions/inline-skills/__tests__/runtime-and-painter.test.ts) |
 | 速度档位（Fast / Ultrafast）仅作用于官方 ChatGPT 订阅 OAuth 路由，不得缓存能力目录到磁盘（进程内快照仅跨 `/new`、`/resume`、`/fork` 复用，`/reload` 与退出时清空）、不得覆盖上游 `service_tier`、不得在 `NO_COLOR=1` 下输出 ANSI 且双闪电不得截断成单闪电 | [service-tier.ts](shared/ui/service-tier.ts) + [catalog.ts](extensions/fast-mode/src/catalog.ts) + [request.ts](extensions/fast-mode/src/request.ts) + [catalog-and-routes.test.ts](extensions/fast-mode/__tests__/catalog-and-routes.test.ts) + [command-and-lifecycle.test.ts](extensions/fast-mode/__tests__/command-and-lifecycle.test.ts) + [service-tier-ui.test.ts](test-support/__tests__/service-tier-ui.test.ts) |
+| 交互式测试与验收必须从单一种子预置宿主首启设置，不得在插件运行时篡改或屏蔽宿主首启行为 | [host-first-run-settings.json](test-support/fixtures/host-first-run-settings.json) + [check-pi-host.mjs](scripts/check-pi-host.mjs) + [host_first_run.py](test-support/terminal/host_first_run.py) + [pty_journey.py](test-support/terminal/pty_journey.py) |
 
 ### Repository language policy
 
