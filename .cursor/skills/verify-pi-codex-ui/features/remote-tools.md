@@ -1,6 +1,6 @@
 # MCP, discovery and Codemode
 
-使用各自独立安装的 Codex UI、Claude Code UI 和 Antigravity UI，在 Pi 1.8.0 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
+使用各自独立安装的 Codex UI、Claude Code UI 和 Antigravity UI，在 Pi 1.9.1 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
 
 ## Expected observations
 
@@ -32,7 +32,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-cod
 pnpm test test-support/__tests__/remote-tool-host-contract.test.ts test-support/__tests__/remote-tool-preview.test.ts
 ```
 
-离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.8.0 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。旧的 [Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
+离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.9.1 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。旧的 [Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
 
 ## Evidence and cleanup
 

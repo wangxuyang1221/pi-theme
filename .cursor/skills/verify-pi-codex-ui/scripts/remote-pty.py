@@ -77,7 +77,7 @@ def verify_html(path, direct, script, skin):
 
 
 def needs_powershell_fixture(platform, path):
-    # Pi 1.8.0 rejects native PowerShell outside Windows, even when pwsh is on PATH.
+    # Pi 1.9.1 rejects native PowerShell outside Windows, even when pwsh is on PATH.
     return platform != 'win32' or not any(
         shutil.which(name, path=path) for name in ('pwsh.exe', 'powershell.exe')
     )

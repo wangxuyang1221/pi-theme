@@ -36,6 +36,14 @@ def draft_visible(journey, text, prompt):
     return any(row.strip() == (prompt + ' ' + text).strip() for row in journey.screen.display)
 
 
+def empty_composer_visible(journey, prompt):
+    for row in journey.screen.display:
+        glyph, _, content = row.strip().partition(' ')
+        if glyph == prompt and (not content or content.lstrip().startswith(('Ask ', 'Try "'))):
+            return True
+    return False
+
+
 def verify_editor_inputs(journey, prompt):
     backward, forward = b'\x1b[127;2u', b'\x1b[3;2~'
     bindings = journey.root / 'agent/keybindings.json'
@@ -135,6 +143,15 @@ def verify_tree_leaf(journey, text, prompt, skill_body=None):
                       'Resubmission shows one activation card and injects one skill body')
 
 
+def themed_footer_visible(journey, context_marker):
+    model = journey.cli[journey.cli.index('--model') + 1]
+    rows = journey.screen.display
+    if context_marker == 'Context':
+        return any(model in line and context_marker in line for line in rows)
+    return any(model in line for line in rows) and any(
+        line.startswith('─') and context_marker in line for line in rows)
+
+
 def verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint):
     journey.request('Quote style probe', {'reply': '> - quoted item'})
     theme_file, = (journey.root / 'installed/package/themes').glob('*.json')
@@ -160,14 +177,7 @@ def verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint):
     session = Path(context_observation(journey)['sessionFile'])
     journey.check(entries[0] in [json.loads(line) for line in session.read_text().splitlines()],
                   'The synthetic usage entry is persisted in the session')
-    model = journey.cli[journey.cli.index('--model') + 1]
-    rows = journey.screen.display
-    if context_marker == 'Context':
-        status_visible = any(model in line and context_marker in line for line in rows)
-    else:
-        status_visible = any(model in line for line in rows) and any(
-            line.startswith('─') and context_marker in line for line in rows)
-    journey.check(status_visible,
+    journey.check(themed_footer_visible(journey, context_marker),
                   'The themed model and context labels survive the usage redraw')
     journey.check(interrupt_hint.lower() not in journey.view().lower(),
                   'Appending usage leaves Working idle')
@@ -179,6 +189,73 @@ def verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint):
                  'Themed Working is visible during the next stream')
     journey.wait(lambda: interrupt_hint not in journey.view() and any(
         e['type'] == 'agent_settled' for e in journey.records()[before:]), 'Working clears after the stream')
+
+
+def verify_invalid_keybindings_warning(journey, prompt, context_marker):
+    bindings = journey.root / 'agent/keybindings.json'
+    warning = 'Invalid keybindings file'
+
+    def probe_composer(draft, label):
+        journey.keys(draft.encode(), f'Type {label}')
+        journey.wait(lambda: draft_visible(journey, draft, prompt), f'The themed editor accepts input {label}')
+        journey.check(themed_footer_visible(journey, context_marker), f'The themed footer remains visible {label}')
+        journey.keys(b'\x15', f'Clear draft {label}')
+        journey.wait(lambda: empty_composer_visible(journey, prompt), f'The themed editor clears the draft {label}')
+
+    with preserve_file(bindings):
+        bindings.write_text('{broken')
+        journey.reload()
+        journey.wait(lambda: warning in journey.view(), 'Invalid keybindings warning after reload')
+        probe_composer('invalid-keys', 'with invalid keybindings')
+
+    journey.reload()
+    probe_composer('restored-keys', 'after restoring keybindings')
+    journey.check('Reloaded keybindings' in journey.view() and warning not in journey.view(),
+                  'Reload after restoring keybindings succeeds without the warning')
+    journey.snap('keybindings warning cleared')
+
+
+def verify_first_run_intro(journey, header, prompt):
+    agent = journey.root / 'agent'
+    settings_file = agent / 'settings.json'
+    caption, dismiss_hint = 'Radius extends your Pi', ' to return'
+    fullscreen = journey.mode == 'fullscreen'
+    with preserve_file(settings_file), preserve_file(agent / 'keybindings.json'):
+        settings = json.loads(settings_file.read_text())
+        settings['radiusIntroShown'] = False
+        if fullscreen:
+            journey.save_keybindings({})
+            settings['showHardwareCursor'] = True
+        journey.save_settings(settings)
+        journey.start()
+        if fullscreen:
+            journey.wait(lambda: dismiss_hint in journey.view(),
+                         'First-run Radius intro offers its dismiss key', seconds=30)
+            before_dismissal = len(journey.raw)
+            journey.keys(b'\x1b', 'Dismiss the first-run Radius intro with Esc')
+            # The 2.4-second rewind redraws the composer before returning focus and showing its cursor.
+            journey.wait(lambda: journey.raw.find(b'\x1b[?25h', before_dismissal) != -1
+                         and dismiss_hint not in journey.view() and header in journey.view()
+                         and empty_composer_visible(journey, prompt),
+                         'The themed header, prompt and cursor return after the Radius rewind', seconds=10)
+            journey.keys(b'x', 'Type after the first-run Radius intro')
+            journey.wait(lambda: draft_visible(journey, 'x', prompt), 'The themed composer accepts input after the intro')
+            journey.keys(b'\x15', 'Clear the first-run composer draft')
+            journey.wait(lambda: empty_composer_visible(journey, prompt), 'The themed composer clears the first-run draft')
+            journey.stop()
+            journey.check(json.loads(settings_file.read_text()).get('radiusIntroShown') is True,
+                          'Fullscreen Pi persists Radius intro completion')
+            journey.start()
+
+        journey.settle(3)
+        journey.check(caption not in journey.view() and dismiss_hint not in journey.view()
+                      and header in journey.view() and empty_composer_visible(journey, prompt),
+                      'Startup shows the themed UI without the Radius intro')
+        journey.snap('startup without Radius intro')
+        journey.stop()
+        if not fullscreen:
+            journey.check(json.loads(settings_file.read_text()).get('radiusIntroShown') is False,
+                          'Regular Pi leaves the Radius intro unshown')
 
 
 def verify_pi_host(journey, header, *, prompt=None, context_marker='Context', interrupt_hint='to interrupt'):
@@ -200,7 +277,9 @@ def verify_pi_host(journey, header, *, prompt=None, context_marker='Context', in
         verify_editor_inputs(journey, prompt)
         verify_quote_and_usage(journey, prompt, context_marker, interrupt_hint)
         verify_tree_leaf(journey, 'Tree leaf 180', prompt)
+        verify_invalid_keybindings_warning(journey, prompt, context_marker)
         journey.stop()
+    verify_first_run_intro(journey, header, prompt)
 
 
 def verify_profile_and_resume(journey, header, prompt):

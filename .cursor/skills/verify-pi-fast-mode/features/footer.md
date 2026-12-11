@@ -6,7 +6,7 @@
 
 ## How to get to it (user POV)
 
-在原版 Pi 或任一主题里切换 `/fast fast`、`/fast ultra`、`/fast off`。缩小终端可观察布局变化。Claude 可在编辑器输入 `!` 查看 Bash 提示。Pi 1.8.0 的换色入口是 `/settings` → `Theme` → `light`。
+在原版 Pi 或任一主题里切换 `/fast fast`、`/fast ultra`、`/fast off`。缩小终端可观察布局变化。Claude 可在编辑器输入 `!` 查看 Bash 提示。Pi 1.9.1 的换色入口是 `/settings` → `Theme` → `light`。
 
 ## Driving it with the PTY
 
