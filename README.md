@@ -43,7 +43,7 @@ pnpm run build
 | 展开工具输出 | 默认 `Ctrl+O`，遵循 Pi 的 `app.tools.expand` 绑定 |
 | 复制最近一条已完成回复的正文 | 在输入框提交 `/copy` |
 | 在输入框任意位置激活并组合多个 Skill（需安装 `inline-skills`） | 输入 `$<skill-name>`（中文标点模式下也支持 `＄`/`￥` 触发补全），可用 `/inline-skills style fg\|chip\|none` 与 `/inline-skills bar on\|off` 调整显示 |
-| 切换 ChatGPT 订阅模型的 Fast / Ultrafast 推理档位（需安装 `fast-mode`） | 输入 `/fast` 打开当前账号与模型支持的档位菜单，或使用 `/fast off\|fast\|ultra\|status` 及启动参数 `--service-tier default\|priority\|ultrafast` |
+| 切换 ChatGPT 订阅模型的 Fast / Ultrafast 推理档位（需安装 `fast-mode`） | 支持 Fast 的 ChatGPT 订阅模型默认开启 Fast；输入 `/fast` 打开当前账号与模型支持的档位菜单，或使用 `/fast off\|fast\|ultra\|status` 及启动参数 `--service-tier default\|priority\|ultrafast` |
 
 ### Antigravity UI
 

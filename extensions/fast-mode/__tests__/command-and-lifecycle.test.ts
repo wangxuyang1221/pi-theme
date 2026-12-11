@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { zstdDecompressSync } from "node:zlib";
 import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, ModelRegistry } from "@earendil-works/pi-coding-agent";
@@ -226,6 +227,12 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       await host1.emitHook("session_start", { reason: "startup" });
       await new Promise((r) => setTimeout(r, 20));
 
+      // Cold startup without fast-mode.json defaults to Fast (priority) on supported models without jumping to Ultrafast
+      const initialProbe: ServiceTierProbePayload = { protocol: 1 };
+      host1.pi.events.emit(SERVICE_TIER_PROBE, initialProbe);
+      assert.equal(initialProbe.handle?.getActive(), "priority");
+      assert.ok(host1.statuses.get(SERVICE_TIER_STATUS_KEY)?.includes("fast"));
+
       const fastCmd = host1.commands.get("fast")!;
       // Leaf-safe completions return null on exact subcommand match
       assert.equal(fastCmd.getArgumentCompletions?.("ultra"), null);
@@ -235,13 +242,16 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       const partialMatches = fastCmd.getArgumentCompletions?.("ul");
       assert.ok(partialMatches && partialMatches.some((item) => item.value === "ultra"));
 
-      // Open /fast picker on Pro 200 gpt-6.2-sol
+      // Open /fast picker on Pro 200 gpt-6.2-sol (Fast is marked active by default)
       await fastCmd.handler("", host1.ctx);
       assert.equal(host1.selectCalls.length, 1);
       assert.equal(host1.selectCalls[0]!.items.length, 3);
       assert.equal(host1.selectCalls[0]!.items[0]!.includes("Standard"), true);
+      assert.equal(host1.selectCalls[0]!.items[0]!.includes("✓"), false);
       assert.equal(host1.selectCalls[0]!.items[1]!.includes("Fast"), true);
+      assert.equal(host1.selectCalls[0]!.items[1]!.includes("✓"), true);
       assert.equal(host1.selectCalls[0]!.items[2]!.includes("Ultrafast"), true);
+      assert.equal(host1.selectCalls[0]!.items[2]!.includes("✓"), false);
 
       // Active tier is now ultrafast and persisted to disk
       const probe1: ServiceTierProbePayload = { protocol: 1 };
@@ -293,6 +303,111 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       host2.pi.events.emit(SERVICE_TIER_PROBE, probe2);
       assert.equal(probe2.handle?.getActive(), "priority");
       await host2.emitHook("session_shutdown");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("defaults to priority on cold non-TUI turn without settings, respects /fast off across restart, and honors --service-tier default", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fast-mode-default-priority-"));
+    const configPath = join(dir, "fast-mode.json");
+    try {
+      const catalogJson = JSON.stringify({
+        models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "fast", "ultrafast"] }],
+      });
+
+      // 1. Cold non-TUI session with no fast-mode.json injects service_tier: "priority" on first turn
+      const headlessHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      (headlessHost.ctx as unknown as { mode: string; hasUI: boolean }).mode = "rpc";
+      (headlessHost.ctx as unknown as { mode: string; hasUI: boolean }).hasUI = false;
+      const ext1 = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: async () => new Response(catalogJson, { status: 200 }),
+      });
+      ext1(headlessHost.pi);
+      await headlessHost.emitHook("session_start", { reason: "startup" });
+
+      const ac = new AbortController();
+      (headlessHost.ctx as unknown as { signal?: AbortSignal }).signal = ac.signal;
+      await headlessHost.emitHook("turn_start");
+      const wrapped = (
+        headlessHost.ctx.modelRegistry as unknown as { getRegisteredNativeProvider: (id: string) => Provider }
+      ).getRegisteredNativeProvider("openai-codex");
+      const sentBodies: Array<Record<string, unknown>> = [];
+      const sse = `data: ${JSON.stringify({ type: "response.completed", response: { id: "resp_default_fast", status: "completed", service_tier: "priority", usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } })}\n\ndata: [DONE]\n\n`;
+      const opts: Record<string, unknown> = {
+        apiKey: makeFakeJwt("acct_lifecycle"),
+        sessionId: "sess_lifecycle",
+        signal: ac.signal,
+        transport: "sse",
+        maxRetries: 0,
+        onPayload: async (p: unknown) => p,
+        fetch: async (_url: unknown, init?: RequestInit) => {
+          const raw = init?.body;
+          const jsonText = typeof raw === "string"
+            ? raw
+            : raw instanceof Uint8Array || Buffer.isBuffer(raw)
+              ? (() => {
+                  const buf = Buffer.from(raw);
+                  try {
+                    return zstdDecompressSync(buf).toString("utf8");
+                  } catch {
+                    return buf.toString("utf8");
+                  }
+                })()
+              : "{}";
+          sentBodies.push(JSON.parse(jsonText) as Record<string, unknown>);
+          return new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } });
+        },
+      };
+      for await (const _ev of wrapped.streamSimple(
+        headlessHost.ctx.model!,
+        { messages: [{ role: "user", content: "hi", timestamp: 1 }] } as never,
+        opts as never,
+      )) {
+        // consume
+      }
+      assert.equal(sentBodies.length, 1);
+      assert.equal(sentBodies[0]!.service_tier, "priority");
+
+      // 2. --service-tier default overrides unconfigured default Fast without writing fast-mode.json
+      const cliOffHost = createFakeHost({ model: makeModel("gpt-6.2-sol"), cliTierFlag: "default" });
+      const extCliOff = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: async () => new Response(catalogJson, { status: 200 }),
+      });
+      extCliOff(cliOffHost.pi);
+      await cliOffHost.emitHook("session_start", { reason: "startup" });
+      await new Promise((r) => setTimeout(r, 20));
+      const cliOffProbe: ServiceTierProbePayload = { protocol: 1 };
+      cliOffHost.pi.events.emit(SERVICE_TIER_PROBE, cliOffProbe);
+      assert.equal(cliOffProbe.handle?.getActive(), undefined);
+      await cliOffHost.emitHook("session_shutdown");
+
+      // 3. Explicit /fast off persists desired: "default" and stays off after restart
+      await headlessHost.commands.get("fast")!.handler("off", headlessHost.ctx);
+      assert.equal(JSON.parse(readFileSync(configPath, "utf8")).desired, "default");
+      await headlessHost.emitHook("session_shutdown");
+
+      const restartedHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
+      const ext2 = createFastModeExtension({
+        settings: { getConfigPath: () => configPath },
+        isOffline: () => false,
+        builtinProvidersLoader: () => builtinProviders(),
+        fetchImpl: async () => new Response(catalogJson, { status: 200 }),
+      });
+      ext2(restartedHost.pi);
+      await restartedHost.emitHook("session_start", { reason: "startup" });
+      await new Promise((r) => setTimeout(r, 20));
+      const restartedProbe: ServiceTierProbePayload = { protocol: 1 };
+      restartedHost.pi.events.emit(SERVICE_TIER_PROBE, restartedProbe);
+      assert.equal(restartedProbe.handle?.getActive(), undefined);
+      assert.equal(restartedHost.statuses.get(SERVICE_TIER_STATUS_KEY), undefined);
+      await restartedHost.emitHook("session_shutdown");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

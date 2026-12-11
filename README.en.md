@@ -43,7 +43,7 @@ To switch plugins, use `pi list` to find the installed source, remove it with `p
 | Expand tool output | `Ctrl+O` by default, following Pi's `app.tools.expand` binding |
 | Copy the latest completed reply's body | Submit `/copy` in the editor |
 | Activate one or more skills anywhere in a prompt (with `inline-skills`) | Type `$<skill-name>` (also supports fullwidth `＄` and IME `￥` completion); configure with `/inline-skills style fg\|chip\|none` and `/inline-skills bar on\|off` |
-| Switch Fast / Ultrafast service tiers on ChatGPT subscription models (with `fast-mode`) | Run `/fast` to pick from tiers available to the active account and model, or use `/fast off\|fast\|ultra\|status` and `--service-tier default\|priority\|ultrafast` |
+| Switch Fast / Ultrafast service tiers on ChatGPT subscription models (with `fast-mode`) | Enabled at Fast by default on supported ChatGPT subscription models; run `/fast` to pick from tiers available to the active account and model, or use `/fast off\|fast\|ultra\|status` and `--service-tier default\|priority\|ultrafast` |
 
 ### Antigravity UI
 

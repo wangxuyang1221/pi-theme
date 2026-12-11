@@ -29,6 +29,13 @@ THEMES = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}
 CASES = {
     'offline': ('fast-mode',),
     'stock': ('fast-mode',),
+    'partial-settings': ('fast-mode',),
+    'cli-overrides': ('fast-mode',),
+    'invalid-settings': ('fast-mode',),
+    'standard-only': ('fast-mode',),
+    'unsupported-provider': ('fast-mode',),
+    'non-oauth': ('fast-mode',),
+    'foreign-provider': ('fast-mode',),
     'nocolor': ('fast-mode',),
     'duplicate': ('fast-mode', 'fast-mode'),
     'codex-theme-first': ('codex-ui', 'fast-mode'),
@@ -46,6 +53,7 @@ CASES = {
 }
 SOL, ASTRA, PLAIN = 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-plain'
 BOLT = '\U000f140b'
+FAST_BADGE = f'{BOLT} fast'
 ULTRA_BADGE = f'{BOLT * 2} ultrafast'
 DOWN, ESC, ENTER = b'\x1b[B', b'\x1b', b'\r'
 REPLY = 'Mock response complete.'
@@ -175,10 +183,10 @@ class Journey(PtyJourney):
         self.install_records.append({'command': cmd, 'exitCode': result.returncode})
         self.check(result.returncode == 0, f'{label} exits normally')
 
-    def start(self, extra=None):
-        self.model = SOL
+    def start(self, extra=None, *, model=SOL, provider='openai-codex'):
+        self.model = model
         self.cli = [*self.host, '--no-context-files', '--no-prompt-templates', '--use-theme', self.theme,
-                    '--session-dir', str(self.root / 'sessions'), '--provider', 'openai-codex', '--model', SOL,
+                    '--session-dir', str(self.root / 'sessions'), '--provider', provider, '--model', model,
                     '--thinking', 'low']
         self.ready_from = len(self.records())
         super().start(extra)
@@ -187,7 +195,7 @@ class Journey(PtyJourney):
         # The shared driver defaults to an extension's readiness event. This journey
         # observes the real model footer and the transport preload instead.
         if label == 'ready':
-            return super().wait(lambda: SOL in self.view() and any(
+            return super().wait(lambda: self.model in self.view() and any(
                 event['type'] == 'transport_ready' for event in self.records()[self.ready_from:]), label, 10)
         return super().wait(predicate, label, seconds)
 
@@ -299,6 +307,14 @@ class Journey(PtyJourney):
         self.command(prompt)
         self.expect_reply(label, before)
 
+    def observe_turn(self, prompt, label, tier):
+        before = len(self.requests())
+        self.submit(prompt, label)
+        actual = [(event['model'], event['tier'], event['hasTier'], event['status'])
+                  for event in self.requests()[before:]]
+        expected = [(self.model, tier, tier is not None, 200)]
+        self.observe(actual == expected, f'{label}: model, tier, field present and status were {actual!r}; expected {expected!r}')
+
     def expect_reply(self, label, before=0):
         self.wait(lambda: self.reply_count() > before, f'{label}-saved', seconds=5)
         self.seen(REPLY, label)
@@ -321,19 +337,26 @@ def menu_labels(active, *, ultra=True):
 
 
 def offline(j):
+    j.check(not j.config.exists(), 'Cold offline startup has no speed settings')
     j.start()
-    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')), 'Cold offline startup has no warning or error')
     j.observe_badge(0, 'offline-standard')
     j.command('/fast')
     j.seen(UNAVAILABLE, 'offline-unavailable')
     j.observe(any(row.strip() == UNAVAILABLE for row in j.rows()), 'Offline availability notice is informational')
+    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')), 'Cold offline startup has no warning or error')
     j.stop()
     j.observe(not any(e['type'] in ('fetch', 'blocked') for e in j.records()), 'PI_OFFLINE=1 makes zero network attempts')
 
 
 def stock(j):
+    j.check(not j.config.exists(), 'Cold startup has no speed settings')
     j.start()
-    j.picker(menu_labels('default'), 'stock-standard-picker')
+    j.seen(FAST_BADGE, 'stock-cold-fast-ready')
+    j.observe_badge(1, 'stock-cold-fast-footer', FAST_BADGE)
+    j.observe_turn('Verify the first request uses the default Fast tier.', 'stock-cold-fast-reply', 'priority')
+    j.observe((BOLT * 2).encode() not in SGR.sub(b'', j.raw), 'Cold startup and first reply never paint an Ultrafast badge')
+    j.observe(not j.config.exists(), 'Default Fast leaves fast-mode.json absent')
+    j.picker(menu_labels('priority'), 'stock-default-fast-picker')
     j.keys_and_settle(ESC, 'Close Speed')
     j.set_tier('ultra', 'ultrafast')
     j.observe_badge(2, 'stock-ultrafast', f'{BOLT * 2} ultrafast')
@@ -345,24 +368,155 @@ def stock(j):
     j.observe(f'{BOLT} Fast'.encode() in SGR.sub(b'', j.raw[before_status:]), 'A single Enter prints the active Fast status')
     j.set_tier('off', 'default')
     j.observe_badge(0, 'stock-off')
-    j.switch_model(PLAIN)
+    j.observe(j.persisted() == {'version': 1, 'desired': 'default'} and stat.S_IMODE(j.config.stat().st_mode) == 0o600,
+              '/fast off saves the explicit Standard preference with file mode 0600')
+    saved = j.config.read_bytes()
+    j.observe_turn('Verify the explicit choice takes effect immediately.', 'stock-off-reply', None)
+    j.stop()
+    j.start()
+    j.observe_badge(0, 'stock-restarted-standard')
+    j.picker(menu_labels('default'), 'stock-restarted-standard-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.observe_turn('Verify the saved Standard choice after restart.', 'stock-restarted-reply', None)
+    j.command('/new')
+    j.wait_frame(lambda: 'New session started' in j.view(), 'stock-new-session')
+    j.observe_badge(0, 'stock-new-standard')
+    j.observe_turn('Verify the saved Standard choice in the new session.', 'stock-new-reply', None)
+    j.stop()
+    j.observe(j.config.read_bytes() == saved, 'Restart and /new preserve the saved Standard preference')
+
+
+def partial_settings(j):
+    for name, model, settings in (
+        ('shortcut', ASTRA, {'version': 1, 'shortcut': 'ctrl+shift+f'}),
+        ('icon-style', SOL, {'version': 1, 'iconStyle': 'nerd'}),
+    ):
+        write_json(j.config, settings)
+        j.actions.append({'fastModeSettingsSeed': settings})
+        saved = j.config.read_bytes()
+        j.start(model=model)
+        j.seen(FAST_BADGE, f'{name}-fast-ready')
+        j.observe_badge(1, f'{name}-fast-footer', FAST_BADGE)
+        j.observe_turn('Verify settings without a speed preference still use Fast.', f'{name}-fast-reply', 'priority')
+        j.stop()
+        j.observe(j.config.read_bytes() == saved, f'Using default Fast preserves the {name} settings')
+
+
+def cli_overrides(j):
+    j.check(not j.config.exists(), 'The CLI default override starts without speed settings')
+    j.start(['--service-tier', 'default'])
+    j.observe_badge(0, 'cli-default-startup-footer')
+    j.observe_turn('Verify the startup flag disables default Fast.', 'cli-default-reply', None)
+    j.picker(menu_labels('default'), 'cli-default-picker')
+    j.keys_and_settle(ESC, 'Close Speed')
+    j.observe_badge(0, 'cli-default-footer')
+    j.stop()
+    j.observe(not j.config.exists(), 'The CLI default override leaves fast-mode.json absent')
+
+    for override, desired, badge, bolts in (
+        ('priority', 'ultrafast', FAST_BADGE, 1),
+        ('ultrafast', 'default', ULTRA_BADGE, 2),
+    ):
+        write_json(j.config, {'version': 1, 'desired': desired})
+        saved = j.config.read_bytes()
+        before = j.config.stat()
+        j.start(['--service-tier', override])
+        j.seen(badge, f'cli-{override}-ready')
+        j.observe_badge(bolts, f'cli-{override}-footer', badge)
+        j.observe_turn('Verify the startup flag takes precedence over saved settings.', f'cli-{override}-reply', override)
+        j.picker(menu_labels(override), f'cli-{override}-picker')
+        j.keys_and_settle(ESC, 'Close Speed')
+        j.stop()
+        after = j.config.stat()
+        j.observe(j.config.read_bytes() == saved and (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns),
+                  f'The CLI {override} override leaves the saved {desired} preference untouched')
+
+    j.start()
+    j.observe_turn('Verify a restart without the flag uses the saved preference.', 'cli-override-ended-reply', None)
+    j.observe_badge(0, 'cli-override-ended-footer')
+    j.stop()
+
+
+def invalid_settings(j):
+    for name, contents in (
+        ('corrupt-json', b'{"version": 1, "desired": "ultrafast"'),
+        ('non-object', b'["priority"]\n'),
+        ('future-version', b'{"version": 999, "desired": "ultrafast"}\n'),
+        ('unknown-desired', b'{"version": 1, "desired": "turbo"}\n'),
+        ('null-desired', b'{"version": 1, "desired": null}\n'),
+        ('unreadable', b'{"version": 1, "desired": "ultrafast"}\n'),
+    ):
+        j.config.write_bytes(contents)
+        j.config.chmod(0o600)
+        if name == 'unreadable':
+            j.config.chmod(0)
+        before = j.config.stat()
+        j.actions.append({'fastModeSettingsSeed': contents.decode(), 'fileMode': oct(stat.S_IMODE(before.st_mode))})
+        try:
+            if name == 'unreadable':
+                j.check(not os.access(j.config, os.R_OK), 'The isolated process cannot read the permission-denied fixture')
+            j.start()
+            j.observe_turn('Verify invalid settings fall back to Standard.', f'{name}-standard-reply', None)
+            j.picker(menu_labels('default'), f'{name}-standard-picker')
+            j.keys_and_settle(ESC, 'Close Speed')
+            j.observe_badge(0, f'{name}-standard-footer')
+            if name in ('corrupt-json', 'future-version'):
+                j.choose_command('/fast ultra')
+                j.settle()
+            j.stop()
+            after = j.config.stat()
+            j.observe((after.st_ino, after.st_mtime_ns, after.st_mode) ==
+                      (before.st_ino, before.st_mtime_ns, before.st_mode),
+                      f'{name}: the original settings file was neither replaced nor rewritten')
+        finally:
+            if name == 'unreadable' and j.config.exists():
+                j.config.chmod(0o600)
+        j.observe(j.config.read_bytes() == contents, f'{name}: original settings bytes are preserved')
+
+
+def standard_only(j):
+    j.check(not j.config.exists(), 'Cold Standard-only startup has no speed settings')
+    j.start(model=PLAIN)
+    j.observe_turn('Verify a Standard-only model sends no speed tier.', 'plain-model-reply', None)
+    j.observe_badge(0, 'plain-model-footer')
     j.command('/fast')
     j.seen(UNAVAILABLE, 'plain-model')
     j.observe(any(row.strip() == UNAVAILABLE for row in j.rows()), 'Standard-only availability notice is informational')
     j.observe(not any(row.strip() == 'Speed' for row in j.rows()), 'Standard-only model shows an availability notice instead of a picker')
-    j.switch_model(SOL)
-    j.set_tier('ultra', 'ultrafast')
-    j.observe(j.persisted() == {'version': 1, 'desired': 'ultrafast'} and stat.S_IMODE(j.config.stat().st_mode) == 0o600,
-              'The persisted preference contains only desired and version with file mode 0600')
-    saved = j.config.read_bytes()
+    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')), 'Cold Standard-only startup and turn have no warning or error')
     j.stop()
-    j.start(['--service-tier', 'priority'])
-    j.seen(f'{BOLT} fast', 'cli-priority')
-    j.observe_badge(1, 'cli-priority-footer')
-    j.picker(menu_labels('priority'), 'cli-priority-picker')
-    j.keys_and_settle(ESC, 'Close Speed')
+
+
+def ineligible_route(j):
+    j.check(not j.config.exists(), 'Cold start has no speed settings')
+    if j.case == 'foreign-provider':
+        j.start(['--extension', str(BASE / 'foreign-provider.ts')])
+    else:
+        provider = 'openai-codex' if j.case == 'non-oauth' else 'fixture-gateway'
+        if j.case == 'non-oauth':
+            write_json(j.agent / 'auth.json', {})
+        j.env['VERIFY_GATEWAY_KEY'] = 'fixture-gateway-key'
+        write_json(j.agent / 'models.json', {'providers': {provider: {
+            'baseUrl': 'https://gateway.invalid/v1',
+            'apiKey': '$VERIFY_GATEWAY_KEY',
+            'api': 'openai-responses',
+            'models': [{'id': SOL, 'reasoning': True}],
+        }}})
+        j.start(provider=provider)
+    j.observe_turn('Verify the configured route stays at Standard.', f'{j.case}-reply', None)
+    j.observe_badge(0, f'{j.case}-footer')
+    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')),
+              f'{j.case}: startup and first reply have no warning or error')
+    posts = [(event['origin'], event['pathname']) for event in j.records()
+             if event['type'] == 'fetch' and event['method'] == 'POST']
+    if j.case == 'foreign-provider':
+        j.observe(posts == [('https://chatgpt.com', '/backend-api/codex/responses')],
+                  f'The foreign provider forwards to the official OAuth endpoint: {posts!r}')
+        foreign = [event['model'] for event in j.records() if event['type'] == 'foreign_provider_request']
+        j.observe(foreign == [SOL], f'The foreign provider owns the first request: {foreign!r}')
+    else:
+        j.observe(posts == [('https://gateway.invalid', '/v1/responses')], f'The API-key gateway receives the first request: {posts!r}')
     j.stop()
-    j.observe(j.config.read_bytes() == saved, 'The CLI priority override leaves fast-mode.json byte-for-byte intact')
 
 
 def nocolor(j):
@@ -399,7 +553,7 @@ def duplicate(j):
 
 def sticky(j):
     j.start()
-    j.picker(menu_labels('default'), 'sticky-initial-picker')
+    j.picker(menu_labels('priority'), 'sticky-initial-picker')
     j.keys_and_settle(DOWN, 'Move from Standard to Fast')
     j.keys_and_settle(DOWN, 'Move from Fast to Ultrafast')
     j.keys_and_settle(ENTER, 'Select Ultrafast')
@@ -578,7 +732,16 @@ def switch_to_light_theme(j):
         j.keys_and_settle(DOWN, 'Move to the next theme')
     j.check(any(re.fullmatch(r'\s*→\s+light\s*', row) for row in j.rows()), 'The light theme is highlighted')
     j.keys(ENTER, 'Apply the light theme')
-    j.wait(lambda: json.loads((j.agent / 'settings.json').read_text()).get('theme') == 'light', 'theme-setting-saved', seconds=5)
+
+    def light_theme_saved():
+        try:
+            settings = json.loads((j.agent / 'settings.json').read_text())
+        except json.JSONDecodeError:
+            # Pi can truncate the file while committing the selected theme.
+            return False
+        return settings.get('theme') == 'light'
+
+    j.wait(light_theme_saved, 'theme-setting-saved', seconds=5)
     j.wait(lambda: any(re.fullmatch(r'\s*→\s+Theme\s+light\s*', row) for row in j.rows()),
            'settings-theme-light', seconds=5)
     j.keys(ESC, 'Close Settings')
@@ -596,9 +759,8 @@ def switch_to_light_theme(j):
 def theme(j):
     j.start()
     claude = j.theme == THEMES['claude-code-ui']
-    j.observe_badge(0, 'theme-standard')
-    j.set_tier('fast', 'priority')
-    j.observe_badge(1, 'theme-priority', f'{BOLT} fast')
+    j.seen(FAST_BADGE, 'theme-cold-fast-ready')
+    j.observe_badge(1, 'theme-cold-fast-footer', FAST_BADGE)
     j.set_tier('ultra', 'ultrafast')
     j.observe_badge(2, 'theme-ultrafast', f'{BOLT * 2} ultrafast')
     row = j.footer()[1]
@@ -635,6 +797,9 @@ def theme(j):
 
 JOURNEYS = {
     'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
+    'partial-settings': partial_settings, 'cli-overrides': cli_overrides,
+    'invalid-settings': invalid_settings, 'standard-only': standard_only,
+    'unsupported-provider': ineligible_route, 'non-oauth': ineligible_route, 'foreign-provider': ineligible_route,
     'sticky': sticky, 'fallback': fallback, 'catalog-lifecycle': catalog_lifecycle,
     'catalog-slow-picker': catalog_slow_picker, 'catalog-slow-turn': catalog_slow_turn,
     'catalog-retry-success': catalog_retry, 'catalog-retry-failure': catalog_retry,

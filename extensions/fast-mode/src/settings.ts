@@ -25,6 +25,7 @@ import {
 } from "../../../shared/ui/service-tier.js";
 
 export const SETTINGS_VERSION = 1;
+export const DEFAULT_DESIRED_TIER: ServiceTier = "priority";
 const LOCK_RETRY_ATTEMPTS = 25;
 const LOCK_STALE_MS = 15_000;
 
@@ -108,7 +109,11 @@ function parseSettingsObject(rawText: string): {
       },
     };
   }
-  const desired = isValidTier(parsed.desired) ? parsed.desired : "default";
+  const desired = parsed.desired === undefined
+    ? DEFAULT_DESIRED_TIER
+    : isValidTier(parsed.desired)
+      ? parsed.desired
+      : "default";
   const shortcut = typeof parsed.shortcut === "string" && parsed.shortcut.trim().length > 0
     ? parsed.shortcut.trim()
     : undefined;
@@ -128,7 +133,7 @@ export function loadFastModeSettings(options: SettingsStoreOptions = {}): FastMo
   const path = (options.getConfigPath ?? resolveSettingsPath)();
   if (!existsSync(path)) {
     return {
-      desired: "default",
+      desired: DEFAULT_DESIRED_TIER,
       iconStyle: DEFAULT_SPEED_ICON_STYLE,
       rawPresent: false,
     };

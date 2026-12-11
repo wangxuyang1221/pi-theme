@@ -1,6 +1,6 @@
 ---
 name: verify-pi-fast-mode
-description: Verify Fast Mode speed selection, provider fallback, and footer layout on stock Pi 1.9.1 and both UI themes. Use after changing fast-mode, the service-tier bridge, or either speed badge layout.
+description: Verify default Fast, explicit speed selection, provider fallback, and footer layout on stock Pi 1.9.1 and both UI themes. Use after changing fast-mode, the service-tier bridge, or either speed badge layout.
 ---
 
 # Verify Pi Fast Mode
@@ -21,7 +21,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fas
 
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode fullscreen --case fallback
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode fullscreen --case stock
 ```
 
 默认跑 `regular` 和 `fullscreen` 两种模式。用 `--mode` 选一种，重复传入 `--case` 可重跑多个场景，场景对应的按键和断言见[功能索引](features/README.md)。退出码 `0` 表示全部选中场景通过。
@@ -30,9 +30,11 @@ Codex UI 的两种加载顺序均通过 Pi 1.9.1 的 `/settings` → `Theme` →
 
 Pi 子进程用隔离的 `HOME`、`PI_CODING_AGENT_DIR`、`XDG_*` 和现场生成的合成 OAuth 凭据。[transport.mjs](scripts/transport.mjs) 在进程内拦截 HTTP，回放模拟目录、SSE 和拒绝响应。它阻断套接字连接与监听，Pi 的认证、provider、命令和绘制仍走真实路径。`offline` 场景还要求拦截器完全收不到网络尝试。
 
+`invalid-settings` 包含文件权限为 `000` 的场景，用普通用户运行以验证 Pi 确实无法读取该配置。
+
 ## Evidence
 
-`.tmp/verify-pi-fast-mode/` 中的 `summary-*.json` 汇总各场景。场景目录中的 `journey.json` 记录按键、宽度、彩色单元格、断言和进程退出状态。用 `terminal-*.ansi` 核对瞬时绘制与 SGR，用 `events.json` 核对 HTTP 尝试与请求档位，用 `agent/fast-mode.json` 和 `sessions/` 核对实际落盘结果。失败时用 `failure.txt` 和最后一帧复查触发点。确认驱动准确后，把失败断言、动作和证据交给实现者。
+`.tmp/verify-pi-fast-mode/` 中的 `summary-*.json` 汇总各场景。场景目录中的 `journey.json` 记录按键、宽度、彩色单元格、断言和进程退出状态。用 `terminal-*.ansi` 核对瞬时绘制与 SGR，用 `events.json` 核对 HTTP 尝试、请求档位和 `hasTier`，用 `agent/fast-mode.json` 和 `sessions/` 核对实际落盘结果。失败时用 `failure.txt` 和最后一帧复查触发点。确认驱动准确后，把失败断言、动作和证据交给实现者。
 
 ## Cleanup
 

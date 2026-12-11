@@ -13,6 +13,7 @@ import {
   tightenCap,
 } from "../src/policy.js";
 import {
+  DEFAULT_DESIRED_TIER,
   SETTINGS_VERSION,
   loadFastModeSettings,
   resolveSettingsPath,
@@ -122,10 +123,29 @@ describe("fast-mode settings persistence", () => {
     const configPath = join(dir, "fast-mode.json");
     try {
       assert.deepEqual(loadFastModeSettings({ getConfigPath: () => configPath }), {
-        desired: "default",
+        desired: DEFAULT_DESIRED_TIER,
         iconStyle: "nf-md",
         rawPresent: false,
       });
+
+      writeFileSync(
+        configPath,
+        JSON.stringify({ version: SETTINGS_VERSION, iconStyle: "unicode" }),
+        "utf8",
+      );
+      assert.deepEqual(loadFastModeSettings({ getConfigPath: () => configPath }), {
+        desired: DEFAULT_DESIRED_TIER,
+        shortcut: undefined,
+        iconStyle: "unicode",
+        rawPresent: true,
+      });
+
+      writeFileSync(
+        configPath,
+        JSON.stringify({ version: SETTINGS_VERSION, desired: "off" }),
+        "utf8",
+      );
+      assert.equal(loadFastModeSettings({ getConfigPath: () => configPath }).desired, "default");
 
       writeFileSync(
         configPath,
