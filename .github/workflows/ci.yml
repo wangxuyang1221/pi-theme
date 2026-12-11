@@ -129,6 +129,7 @@ jobs:
           node --test .cursor/skills/verify-pi-codex-ui/scripts/thinking-cache.test.mjs
           conda run -n codex-py312 python -m unittest discover -s .cursor/skills/verify-pi-codex-ui/scripts -p 'test_*.py'
           conda run -n codex-py312 python -m unittest discover -s test-support/fixtures/working
+          conda run -n codex-py312 python -m unittest discover -s test-support/terminal -p 'test_*.py'
           pnpm run tool-status:check 2>&1 | tee .tmp/test-results/host.log
           pnpm run codemode:check
           conda run -n codex-py312 python extensions/codex-ui/__tests__/codemode-pty.py --custom-keys
