@@ -12,7 +12,7 @@ import {
   type ScriptHeading,
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
-import { redactDisplayText } from "./sanitize.js";
+import { redactDisplayText, sanitizeInlineText } from "./sanitize.js";
 import { previewVisualLines } from "./tool-preview-lines.js";
 
 export type ChildRenderer = (call: CodemodeCall, width: number, theme: Theme) => string[];
@@ -27,14 +27,14 @@ const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
 export const callLabel = (call: CodemodeCall): string => {
   if (call.model) {
-    return `Model ${call.name} ${inline(call.args.path ?? call.args.command ?? call.args.preview ?? "", 1024)}`.trim();
+    return `Model ${call.name} ${sanitizeInlineText(inline(call.args.path ?? call.args.command ?? call.args.preview ?? "", 1024), 1024)}`.trim();
   }
   const remote = parseRemoteIdentity(call.name);
   if (remote) {
     const compact = formatCompactRemoteArgs(call.args, 64);
     return compact ? `${remote.label}(${compact})` : `${remote.label}()`;
   }
-  return `${call.name} ${inline(call.args.path ?? call.args.command ?? call.args.preview ?? "", 1024)}`.trim();
+  return `${call.name} ${sanitizeInlineText(inline(call.args.path ?? call.args.command ?? call.args.preview ?? "", 1024), 1024)}`.trim();
 };
 
 export const duration = (ms?: number): string => (ms === undefined ? "" : `${(ms / 1000).toFixed(1)}s`);

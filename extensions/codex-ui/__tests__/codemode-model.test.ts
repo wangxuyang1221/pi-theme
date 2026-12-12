@@ -123,6 +123,26 @@ test("placeholder /? cancelled entries reconcile onto running and restored unfin
   assert.equal(liveRow.counts.cancelled, 1);
   assert.equal(liveRow.counts.unknown, 0);
 
+  // Replaying the persisted toolResult at priority 3 must keep the reconciled child deduplicated.
+  const persistedResult = {
+    role: "toolResult",
+    toolCallId: "remote-proof-10",
+    toolName: "codemode",
+    isError: true,
+    content: [{ type: "text", text: "Script error:\nScript timed out: Execution timed out after 700 ms" }],
+    nestedCalls: {
+      complete: true,
+      calls: [{ id: "remote-proof-10/1", name: "bash", status: "unfinished", arguments: { command: "sleep 6" } }],
+    },
+    details: {
+      calls: [{ id: "remote-proof-10/?", name: "bash", args: '{"command":"sleep 6"}', status: "cancelled" }],
+    },
+  };
+  liveStore.message(persistedResult);
+  assert.equal(liveRow.calls.length, 1);
+  assert.equal(liveRow.calls[0]!.id, "remote-proof-10/1");
+  assert.equal(liveRow.counts.cancelled, 1);
+
   // Restored session holds both `nestedCalls` (`unfinished`) and `details` (`/?` + `cancelled`).
   const restoredStore = new CodemodeStore();
   restoredStore.rebuild([
@@ -130,20 +150,7 @@ test("placeholder /? cancelled entries reconcile onto running and restored unfin
       role: "assistant",
       content: [{ type: "toolCall", id: "remote-proof-10", name: "codemode", arguments: { code: 'await tools.bash({command:"sleep 6"});' } }],
     },
-    {
-      role: "toolResult",
-      toolCallId: "remote-proof-10",
-      toolName: "codemode",
-      isError: true,
-      content: [{ type: "text", text: "Script error:\nScript timed out: Execution timed out after 700 ms" }],
-      nestedCalls: {
-        complete: true,
-        calls: [{ id: "remote-proof-10/1", name: "bash", status: "unfinished", arguments: { command: "sleep 6" } }],
-      },
-      details: {
-        calls: [{ id: "remote-proof-10/?", name: "bash", args: '{"command":"sleep 6"}', status: "cancelled" }],
-      },
-    },
+    persistedResult,
   ]);
   const restoredRow = restoredStore.get("remote-proof-10")!;
   assert.equal(restoredRow.status, "timed_out");
@@ -229,4 +236,212 @@ test("models.generateImages tracks public model-ref metadata and rebuilds script
   assert.equal(rebuilt.calls.length, 1);
   assert.equal(rebuilt.calls[0]!.model, true);
   assert.match(rebuilt.code, /aspectRatio/);
+});
+
+test("pending-namespace /? wait shows live, promotes in-place on case-normalized start, and keeps authoritative total duration", () => {
+  const store = new CodemodeStore();
+  store.event(start("pn-ok"));
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "pn-ok",
+    partialResult: {
+      details: {
+        calls: [{ id: "pn-ok/?", name: "late__Echo", args: '{"msg":"hi"}', status: "running" }],
+      },
+    },
+  });
+  const live = store.get("pn-ok")!;
+  assert.equal(live.calls.length, 1);
+  assert.equal(live.counts.running, 1);
+  assert.equal(live.calls[0]!.name, "late__Echo");
+
+  store.event({
+    type: "tool_execution_start",
+    toolName: "late__echo",
+    toolCallId: "pn-ok/1",
+    parentToolCallId: "pn-ok",
+    args: { msg: "hi" },
+  });
+  assert.equal(live.calls.length, 1);
+  assert.equal(live.calls[0]!.id, "pn-ok/1");
+  assert.equal(live.calls[0]!.name, "late__echo");
+  assert.equal(live.counts.running, 1);
+
+  store.event({
+    type: "tool_execution_end",
+    toolName: "late__echo",
+    toolCallId: "pn-ok/1",
+    parentToolCallId: "pn-ok",
+    isError: false,
+    durationMs: 4,
+    result: { content: [{ type: "text", text: "hi" }] },
+  });
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "pn-ok",
+    partialResult: {
+      details: {
+        calls: [{ id: "pn-ok/1", name: "late__echo", args: '{"msg":"hi"}', status: "ok", durationMs: 1680 }],
+      },
+    },
+  });
+  assert.equal(live.calls.length, 1);
+  assert.equal(live.counts.ok, 1);
+  assert.equal(live.calls[0]!.durationMs, 1680);
+});
+
+test("caught pending-namespace /? failures survive live updates, message_end, and session rebuild without duplicates", () => {
+  const store = new CodemodeStore();
+  store.event(start("pn-fail"));
+  const detailsCalls = [
+    { id: "pn-fail/?", name: "down__first", args: '{"n":1}', status: "error", durationMs: 120, error: 'Tool "down__first" is not available: down failed to connect: boom' },
+    { id: "pn-fail/?", name: "down__second", args: '{"n":2}', status: "error", durationMs: 15, error: 'Tool "down__second" is not available: down failed to connect: boom' },
+  ];
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "pn-fail",
+    partialResult: { details: { calls: [detailsCalls[0]] } },
+  });
+  assert.equal(store.get("pn-fail")!.counts.error, 1);
+
+  store.event({
+    type: "tool_execution_end",
+    toolName: "codemode",
+    toolCallId: "pn-fail",
+    isError: false,
+    durationMs: 145,
+    result: {
+      content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\ncaught both" }],
+      details: { calls: detailsCalls },
+    },
+  });
+  // message_end replays the settled toolResult at priority 3; slot claims must stay idempotent.
+  store.message({
+    role: "toolResult",
+    toolName: "codemode",
+    toolCallId: "pn-fail",
+    isError: false,
+    durationMs: 145,
+    content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\ncaught both" }],
+    details: { calls: detailsCalls },
+  });
+  const live = store.get("pn-fail")!;
+  assert.equal(live.status, "completed");
+  assert.equal(live.calls.length, 2);
+  assert.equal(live.counts.error, 2);
+  assert.equal(live.failures.size, 2);
+  assert.deepEqual(live.calls.map((c) => c.name), ["down__first", "down__second"]);
+  assert.match(live.calls[0]!.error ?? "", /down failed to connect/);
+
+  const restored = new CodemodeStore();
+  restored.rebuild([
+    { role: "assistant", content: [{ type: "toolCall", id: "pn-fail", name: "codemode", arguments: { code: "try { await tools.down.first(); } catch {}" } }] },
+    {
+      role: "toolResult",
+      toolName: "codemode",
+      toolCallId: "pn-fail",
+      isError: false,
+      durationMs: 145,
+      content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\ncaught both" }],
+      details: { calls: detailsCalls },
+    },
+  ]);
+  const rebuilt = restored.get("pn-fail")!;
+  assert.equal(rebuilt.status, "completed");
+  assert.equal(rebuilt.calls.length, 2);
+  assert.equal(rebuilt.counts.error, 2);
+  assert.equal(rebuilt.failures.size, 2);
+  assert.deepEqual(rebuilt.calls.map((c) => c.name), ["down__first", "down__second"]);
+});
+
+test("concurrent identical-arg pending calls keep both failed /? and real /1 outcomes without misattribution", () => {
+  const store = new CodemodeStore();
+  store.event(start("pn-race"));
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "pn-race",
+    partialResult: {
+      details: {
+        calls: [
+          { id: "pn-race/?", name: "mcp__svc__ping", args: "{}", status: "running" },
+          { id: "pn-race/?", name: "mcp__svc__ping", args: "{}", status: "running" },
+        ],
+      },
+    },
+  });
+  assert.equal(store.get("pn-race")!.calls.length, 2);
+
+  // Real call starts and provisionally claims slot 0, then slot 0 actually fails while slot 1 resolves to pn-race/1.
+  store.event({
+    type: "tool_execution_start",
+    toolName: "mcp__svc__ping",
+    toolCallId: "pn-race/1",
+    parentToolCallId: "pn-race",
+    args: {},
+  });
+  store.event({
+    type: "tool_execution_end",
+    toolName: "mcp__svc__ping",
+    toolCallId: "pn-race/1",
+    parentToolCallId: "pn-race",
+    isError: false,
+    result: { content: [{ type: "text", text: "pong" }] },
+  });
+  store.event({
+    type: "tool_execution_end",
+    toolName: "codemode",
+    toolCallId: "pn-race",
+    isError: false,
+    result: {
+      content: [{ type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\ndone" }],
+      details: {
+        calls: [
+          { id: "pn-race/?", name: "mcp__svc__ping", args: "{}", status: "error", durationMs: 50, error: "slot 0 failed" },
+          { id: "pn-race/1", name: "mcp__svc__ping", args: "{}", status: "ok", durationMs: 120 },
+        ],
+      },
+    },
+  });
+  const row = store.get("pn-race")!;
+  assert.equal(row.calls.length, 2);
+  assert.equal(row.counts.ok, 1);
+  assert.equal(row.counts.error, 1);
+  assert.equal(row.failures.size, 1);
+});
+
+test("mixed restoration preserves details.calls start order when a /? failure precedes a real nested call", () => {
+  const store = new CodemodeStore();
+  store.rebuild([
+    { role: "assistant", content: [{ type: "toolCall", id: "mix", name: "codemode", arguments: { code: "try { await tools.docs.search({}); } catch {} await tools.read({ path: 'a.ts' });" } }] },
+    {
+      role: "toolResult",
+      toolCallId: "mix",
+      toolName: "codemode",
+      isError: false,
+      content: [{ type: "text", text: "Script completed\nWall time 0.2 seconds\nOutput:\nok" }],
+      nestedCalls: {
+        complete: true,
+        calls: [
+          { id: "mix/1", name: "read", status: "ok", arguments: { path: "a.ts" } },
+          { id: "mix/1/1", name: "inner", status: "ok", arguments: {} },
+        ],
+      },
+      details: {
+        calls: [
+          { id: "mix/?", name: "docs__search", args: '{"q":"pi"}', status: "error", durationMs: 80, error: "docs failed" },
+          { id: "mix/1", name: "read", args: '{"path":"a.ts"}', status: "ok", durationMs: 12 },
+        ],
+      },
+    },
+  ]);
+  const row = store.get("mix")!;
+  assert.deepEqual(row.calls.map((c) => c.name), ["docs__search", "read", "inner"]);
+  assert.deepEqual((row.children.get("mix") ?? []).map((c) => c.name), ["docs__search", "read"]);
+  assert.equal(row.calls[1]!.args.path, "a.ts");
+  assert.equal(row.calls[2]!.parentId, "mix/1");
+  assert.equal(row.calls[2]!.depth, 1);
 });

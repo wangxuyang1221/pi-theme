@@ -3,7 +3,7 @@ import type { Api, Model, ProviderHeaders } from "@earendil-works/pi-ai";
 import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { ServiceTier } from "../../../shared/ui/service-tier.js";
 
-export const CODEX_CLIENT_VERSION = "0.172.0";
+export const CODEX_CLIENT_VERSION = "0.177.3";
 export const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 export const CODEX_MODELS_URL = `${CODEX_BASE_URL}/codex/models?client_version=${CODEX_CLIENT_VERSION}`;
 export const DIRECT_BASE_URL = "https://api.openai.com/v1";

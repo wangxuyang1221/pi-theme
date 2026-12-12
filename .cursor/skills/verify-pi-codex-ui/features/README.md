@@ -19,6 +19,6 @@
 - [Shared rendering](rendering.md) 比较更新中的组件与新建组件的画面，核对真实流式工具和恢复会话中的渲染。
 - [Thinking and terminal activity](thinking.md)：包含 `ui-thinking-stream`, `ui-thinking-collapse`, `ui-thinking-resume`, `ui-title`, `ui-title-stop`.
 - [Read, Bash, Edit and Write display](tools.md)：包含 `ui-tool-rendering`, `ui-read-group`, `ui-read-image-warning`, `ui-bash-preview`, `ui-expand`, `ui-write-added`, `ui-write-edited`, `ui-diff`, `ui-error`, `ui-interrupted`。
-- [MCP, discovery and export](remote-tools.md) 覆盖两套主题的直接 MCP、资源与工具发现、嵌套调用、`/inspect` 样式与 HTML 导出。
+- [MCP, discovery and export](remote-tools.md) 覆盖三套主题的直接 MCP、资源与工具发现、嵌套调用、待注册工具的等待与失败恢复、`/inspect` 样式与 HTML 导出。
 - [Codemode tree and inspector](codemode.md)：包含 `ui-codemode-order`, `ui-codemode-failure`, `ui-inspect-tabs`, `ui-inspect-scroll`, `ui-codemode-cache`, `ui-codemode-resume`.
 - [Execution settings and fail-closed configuration](execution.md)：包含 `ui-shell-prefix`, `ui-shell-path`, `ui-image-resize`, `ui-project-trust`, `ui-settings-error`, `ui-settings-reload`, `ui-headless`, `ui-pi-host`.

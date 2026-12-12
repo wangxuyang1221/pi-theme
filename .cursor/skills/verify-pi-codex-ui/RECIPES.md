@@ -25,7 +25,7 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui
 | `providerName`, `model` | CLI 的 provider/model，默认 faux/faux-1 |
 | `cliArgs` | 附加 CLI 参数数组，例如 `["--fullscreen", "--approve"]` |
 | `env` | feature 的进程环境配置；HOME、agentDir、TMP、XDG 与证据路径保持外层隔离配置 |
-| `settings` | 合并到隔离 `agent/settings.json` 的顶层字段。默认从[共用首启种子](../../../test-support/fixtures/host-first-run-settings.json)预置 `radiusIntroShown: true`，显式填写 `"radiusIntroShown": false` 可在全屏验证首启动画。 |
+| `settings` | 合并到隔离 `agent/settings.json` 的顶层字段。默认从[共用首启种子](../../../test-support/fixtures/host-first-run-settings.json)预置 `radiusIntroShown: true`，显式填写 `"radiusIntroShown": false` 可保留未播放状态。Pi 1.10.0 已关闭首启动画，字段缺失时的输入与退出行为由[宿主边界旅程](scripts/README.md#pi-host-boundary)验证。 |
 | `seed` | 启动前创建的文件数组，格式见下节 |
 | `responses` | 内置 faux provider 的顺序响应计划，格式见下节 |
 | `ready` | 启动就绪条件；默认等待 events.jsonl 的 ready 事件 |

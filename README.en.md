@@ -8,8 +8,8 @@ Three independently installable terminal UI plugins for [Pi Coding Agent](https:
 
 - Linux or macOS. Native Windows is not supported.
 - Node.js `>=22.19.0` and pnpm `11.9.0`.
-- Pi `1.9.1`. Development and peer dependencies pin this version. Other versions need separate validation. When installing from a local path, also confirm the launched host matches via `pi --version`.
-- A terminal with 24-bit color is recommended. Under GNU `screen`, Pi `1.9.1` defaults to 256 colors unless `PI_TRUE_COLOR=1` or `terminal.trueColor` is set.
+- Pi `1.10.0`. Development and peer dependencies pin this version. Other versions need separate validation. When installing from a local path, also confirm the launched host matches via `pi --version`.
+- A terminal with 24-bit color is recommended. Under GNU `screen`, Pi `1.10.0` defaults to 256 colors unless `PI_TRUE_COLOR=1` or `terminal.trueColor` is set.
 - If you maintain custom OpenRouter chat-completions image entries in `models.json`, update `"api": "openrouter-images"` to `"openrouter-chat-images"` when upgrading to Pi `1.8.0` or later (`openrouter-images` now targets `POST /images`).
 
 ## Install

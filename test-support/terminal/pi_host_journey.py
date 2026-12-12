@@ -218,44 +218,30 @@ def verify_invalid_keybindings_warning(journey, prompt, context_marker):
 def verify_first_run_intro(journey, header, prompt):
     agent = journey.root / 'agent'
     settings_file = agent / 'settings.json'
-    caption, dismiss_hint = 'Radius extends your Pi', ' to return'
-    fullscreen = journey.mode == 'fullscreen'
     with preserve_file(settings_file), preserve_file(agent / 'keybindings.json'):
-        settings = json.loads(settings_file.read_text())
-        settings['radiusIntroShown'] = False
-        if fullscreen:
-            journey.save_keybindings({})
-            settings['showHardwareCursor'] = True
-        journey.save_settings(settings)
-        journey.start()
-        if fullscreen:
-            journey.wait(lambda: dismiss_hint in journey.view(),
-                         'First-run Radius intro offers its dismiss key', seconds=30)
-            before_dismissal = len(journey.raw)
-            journey.keys(b'\x1b', 'Dismiss the first-run Radius intro with Esc')
-            # The 2.4-second rewind redraws the composer before returning focus and showing its cursor.
-            journey.wait(lambda: journey.raw.find(b'\x1b[?25h', before_dismissal) != -1
-                         and dismiss_hint not in journey.view() and header in journey.view()
-                         and empty_composer_visible(journey, prompt),
-                         'The themed header, prompt and cursor return after the Radius rewind', seconds=10)
-            journey.keys(b'x', 'Type after the first-run Radius intro')
-            journey.wait(lambda: draft_visible(journey, 'x', prompt), 'The themed composer accepts input after the intro')
+        base = json.loads(settings_file.read_text())
+        base.pop('radiusIntroShown', None)
+        journey.save_keybindings({})
+        if journey.mode == 'fullscreen':
+            base['showHardwareCursor'] = True
+        for label, override in [('false', {'radiusIntroShown': False}), ('absent', {})]:
+            journey.save_settings({**base, **override})
+            journey.start(suppress_first_run=False)
+            journey.check(header in journey.view() and empty_composer_visible(journey, prompt),
+                          f'First run ({label}) opens directly on the themed header and empty composer')
+            if journey.mode == 'fullscreen':
+                journey.check(journey.raw.rfind(b'\x1b[?25h') > journey.raw.rfind(b'\x1b[?25l'),
+                              f'First run ({label}) leaves the hardware cursor visible')
+            journey.keys(b'x', 'Type the first character without dismissing an overlay')
+            journey.wait(lambda: draft_visible(journey, 'x', prompt), f'First run ({label}) accepts the first key')
             journey.keys(b'\x15', 'Clear the first-run composer draft')
-            journey.wait(lambda: empty_composer_visible(journey, prompt), 'The themed composer clears the first-run draft')
+            journey.wait(lambda: empty_composer_visible(journey, prompt), f'First run ({label}) clears the draft')
             journey.stop()
-            journey.check(json.loads(settings_file.read_text()).get('radiusIntroShown') is True,
-                          'Fullscreen Pi persists Radius intro completion')
-            journey.start()
-
-        journey.settle(3)
-        journey.check(caption not in journey.view() and dismiss_hint not in journey.view()
-                      and header in journey.view() and empty_composer_visible(journey, prompt),
-                      'Startup shows the themed UI without the Radius intro')
-        journey.snap('startup without Radius intro')
-        journey.stop()
-        if not fullscreen:
-            journey.check(json.loads(settings_file.read_text()).get('radiusIntroShown') is False,
-                          'Regular Pi leaves the Radius intro unshown')
+            journey.check(b'Radius extends your Pi' not in journey.raw and b' to return' not in journey.raw,
+                          f'First run ({label}) never paints the Radius overlay')
+            saved = json.loads(settings_file.read_text())
+            journey.check(saved.get('radiusIntroShown') is False if override else 'radiusIntroShown' not in saved,
+                          f'Quit preserves radiusIntroShown ({label})')
 
 
 def verify_pi_host(journey, header, *, prompt=None, context_marker='Context', interrupt_hint='to interrupt'):

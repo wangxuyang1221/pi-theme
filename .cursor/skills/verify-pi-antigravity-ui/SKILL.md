@@ -22,7 +22,7 @@ pnpm run build:antigravity-ui
 conda run -n codex-py312 python test-support/terminal/package_health.py extensions/antigravity-ui
 ```
 
-检查 Pi 1.9.1 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
+检查 Pi 1.10.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
 
 ## Drive
 
@@ -33,7 +33,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-ant
 
 驱动使用 `pnpm pack` 生成发布 tarball，再将解包目录交给原生 `pi install`。每种模式各自使用空白 Pi 配置，并通过主题发现和终端画面确认加载了目标包。模型回复由离线夹具提供，文件、Bash 和会话由真实 Pi 执行。
 
-继续串行运行[远程工具验收](../verify-pi-codex-ui/features/remote-tools.md#drive)中的三个 `antigravity-ui` 入口，以及 [Working 验收](features/working.md)。[行为索引](features/README.md)列出各入口对应的可观察结果。
+继续串行运行[远程工具验收](../verify-pi-codex-ui/features/remote-tools.md#drive)中的 `antigravity-ui` 普通、全屏、无色和连接超时入口，以及 [Working 验收](features/working.md)。[行为索引](features/README.md)列出各入口对应的可观察结果。
 
 [共享渲染旅程](../verify-pi-codex-ui/features/rendering.md)覆盖已挂载组件与新建组件的等价性，通过真实 Bash 输出验证折叠、缩放及会话恢复。
 
