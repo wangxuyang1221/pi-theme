@@ -9,7 +9,7 @@ import {
 import type { Component } from "@earendil-works/pi-tui";
 
 import { renderBashGroup } from "./bash-group-layout.js";
-import { codexToolMarker, colorModeOf, diffBgAnsi, isNoColor } from "./codex-palette.js";
+import { codexToolMarker, diffBgAnsi } from "./codex-palette.js";
 import {
   cleanInlineText,
   cleanTerminalText,
@@ -20,22 +20,19 @@ import {
   type ExploreToolKind,
 } from "../../../shared/ui/explore-output.js";
 import {
-  countWrappedSingleLineFast,
-  fastVisibleWidth,
   fitToWidth,
+  fastVisibleWidth,
+  measureVisibleWidth,
+  wrapTextWithAnsiFast,
   normalizeOutputPad,
   normalizeWidth,
   padOutputLines,
   paintFittedBackground,
   paintForeground,
   resolveOutputPad,
-  wrapSingleLineFast,
-  wrapTextWithAnsiFast,
 } from "../../../shared/ui/layout.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
-import { resolveKeyText, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
-import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
-import { getThemeMemoToken, getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
+import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import { fileFailureStatus, type ToolFailureStatus } from "../../../shared/ui/tool-status.js";
 import {
   collapseVisualDiffRows,
@@ -65,308 +62,24 @@ const DIFF_INDENT = "    ";
 const ANSI_DEFAULT_FOREGROUND = "\x1b[39m";
 const ANSI_DIM = "\x1b[2m";
 const ANSI_INTENSITY_RESET = "\x1b[22m";
-const ANSI_BG_RESET = "\x1b[49m";
-const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
-const ELLIPSIS_PAD_OPTIONS = { ellipsis: "…", pad: true } as const;
-const ELLIPSIS_NOPAD_OPTIONS = { ellipsis: "…", pad: false } as const;
 
-const SPACES_CACHE_MAX = 256;
-const SPACES_TABLE: string[] = [""];
-
-function spaces(count: number): string {
-  if (count <= 0) return "";
-  if (count <= SPACES_CACHE_MAX) {
-    let s = SPACES_TABLE[count];
-    if (s === undefined) {
-      s = " ".repeat(count);
-      SPACES_TABLE[count] = s;
-    }
-    return s;
-  }
-  return " ".repeat(count);
+interface PreparedRow {
+  kind: DisplayDiffLine["kind"];
+  number: number | undefined;
+  text: string;
+  prefix: string;
+  code: string;
+  cells: number;
 }
 
-function fastPaintFittedBg(line: string, bg: string): string {
-  if (!line.includes("\x1b[0m") && !line.includes("\x1b[m")) {
-    return `${bg}${line}${ANSI_BG_RESET}`;
-  }
-  return paintFittedBackground(line, bg);
-}
+// The syntax array belongs to the session's byte-budgeted cache. Its eviction
+// releases these derived rows even when the original patch is still mounted.
+const preparedDiffs = new WeakMap<readonly string[], {
+  style: string;
+  rows: Array<PreparedRow | undefined>;
+}>();
 
-interface PreparedDiffSlot {
-  highlighted: readonly string[] | undefined;
-  count: number;
-  lineNumberWidth: number;
-  codeForeground: string;
-  addBg: string;
-  delBg: string;
-  addedSign: string;
-  removedSign: string;
-  // Flat parallel arrays avoid allocating a 9-field object per diff line.
-  codes: string[];
-  codeWs: Int32Array;
-  prefixes: string[];
-  rows: string[];
-  bgs: string[];
-  bgPrefixes: string[];
-}
-
-interface DiffLineMetrics {
-  length: number;
-  lineNumberWidth: number;
-  lineWidths: Int32Array | undefined;
-  maxFastWidth: number;
-  preparedSlots: PreparedDiffSlot[];
-}
-
-const diffMetricsCache = new WeakMap<readonly DisplayDiffLine[], DiffLineMetrics>();
-
-function getDiffMetrics(allLines: readonly DisplayDiffLine[]): DiffLineMetrics {
-  let metrics = diffMetricsCache.get(allLines);
-  if (metrics !== undefined && metrics.length === allLines.length) {
-    return metrics;
-  }
-  metrics = {
-    length: allLines.length,
-    lineNumberWidth: getDisplayLineNumberWidth(allLines),
-    lineWidths: undefined,
-    maxFastWidth: -2,
-    preparedSlots: [],
-  };
-  diffMetricsCache.set(allLines, metrics);
-  return metrics;
-}
-
-function buildPreparedDiffSlot(
-  lines: readonly DisplayDiffLine[],
-  count: number,
-  lineNumberWidth: number,
-  path: string,
-  highlightedLines: readonly string[] | undefined,
-  codeForeground: string,
-  addBg: string,
-  delBg: string,
-  addedSign: string,
-  removedSign: string,
-): PreparedDiffSlot {
-  const blankLineNumber = spaces(lineNumberWidth);
-  let language: string | undefined;
-  let languageResolved = false;
-  const codes = new Array<string>(count);
-  const codeWs = new Int32Array(count);
-  const prefixes = new Array<string>(count);
-  const rows = new Array<string>(count);
-  const bgs = new Array<string>(count);
-  const bgPrefixes = new Array<string>(count);
-
-  for (let index = 0; index < count; index++) {
-    const line = lines[index]!;
-    if (line.kind === "hunk") {
-      codeWs[index] = -2; // sentinel for hunk row
-      codes[index] = "";
-      prefixes[index] = "";
-      rows[index] = "";
-      bgs[index] = "";
-      bgPrefixes[index] = "";
-      continue;
-    }
-    const lineNumber = line.lineNumber === undefined
-      ? blankLineNumber
-      : String(line.lineNumber).padStart(lineNumberWidth);
-    const gutter = `${ANSI_DIM}${ANSI_DEFAULT_FOREGROUND}${lineNumber}${ANSI_INTENSITY_RESET}`;
-    const sign = line.kind === "added"
-      ? addedSign
-      : line.kind === "removed"
-        ? removedSign
-        : " ";
-    let highlighted = highlightedLines?.[index] ?? line.highlightedText;
-    if (highlighted === undefined) {
-      if (!languageResolved) {
-        language = getLanguageFromPath(path);
-        languageResolved = true;
-      }
-      highlighted = language ? highlightDiffLine(line.text, language) : line.text;
-    }
-    const code = paintForeground(highlighted, codeForeground);
-    const codeW = fastVisibleWidth(code);
-    const prefix = `${DIFF_INDENT}${gutter} ${sign}`;
-    const row = `${prefix}${code}`;
-    const bg = line.kind === "added" ? addBg : line.kind === "removed" ? delBg : "";
-    let bgPrefix = "";
-    if (bg) {
-      bgPrefix = !row.includes("\x1b[0m") && !row.includes("\x1b[m")
-        ? `${bg}${row}`
-        : paintFittedBackground(row, bg).slice(0, -ANSI_BG_RESET.length);
-    }
-    codes[index] = code;
-    codeWs[index] = codeW;
-    prefixes[index] = prefix;
-    rows[index] = row;
-    bgs[index] = bg;
-    bgPrefixes[index] = bgPrefix;
-  }
-
-  return {
-    highlighted: highlightedLines,
-    count,
-    lineNumberWidth,
-    codeForeground,
-    addBg,
-    delBg,
-    addedSign,
-    removedSign,
-    codes,
-    codeWs,
-    prefixes,
-    rows,
-    bgs,
-    bgPrefixes,
-  };
-}
-
-function renderPreparedDiffSlot(
-  slot: PreparedDiffSlot,
-  count: number,
-  lineNumberWidth: number,
-  fastSigns: boolean,
-  safeWidth: number,
-): string[] {
-  const blankLineNumber = spaces(lineNumberWidth);
-  const hunkRow = fitToWidth(`${DIFF_INDENT}${blankLineNumber} ${ANSI_DIM}⋮${ANSI_INTENSITY_RESET}`, safeWidth);
-  const gutterTotal = DIFF_INDENT.length + lineNumberWidth + 2; // "    " + lineNum + " " + sign
-  const canDirectFit = fastSigns && safeWidth > gutterTotal;
-  const codeRoom = Math.max(1, safeWidth - gutterTotal);
-  const continuationPrefix = `${DIFF_INDENT}${spaces(lineNumberWidth + 2)}`;
-
-  const { codes, codeWs, prefixes, rows, bgs, bgPrefixes } = slot;
-  const out: string[] = [];
-  for (let index = 0; index < count; index++) {
-    const codeW = codeWs[index]!;
-    if (codeW === -2) {
-      out.push(hunkRow);
-      continue;
-    }
-    const bg = bgs[index]!;
-    if (codeW >= 0 && codeW <= codeRoom) {
-      if (canDirectFit) {
-        if (!bg) {
-          out.push(rows[index]!);
-        } else {
-          out.push(codeW < codeRoom ? `${bgPrefixes[index]!}${spaces(codeRoom - codeW)}${ANSI_BG_RESET}` : `${bgPrefixes[index]!}${ANSI_BG_RESET}`);
-        }
-      } else {
-        const fitted = fitToWidth(rows[index]!, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-        out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      }
-      continue;
-    }
-
-    const wrapped = wrapSingleLineFast(codes[index]!, codeRoom);
-    const chunksLen = wrapped.length;
-    if (chunksLen === 0) {
-      const pref = prefixes[index]!;
-      const fitted = canDirectFit
-        ? (bg ? `${pref}${spaces(codeRoom)}` : pref)
-        : fitToWidth(pref, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-      out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      continue;
-    }
-
-    const firstPrefix = prefixes[index]!;
-    for (let partIndex = 0; partIndex < chunksLen; partIndex++) {
-      const chunk = wrapped[partIndex]!;
-      const prefix = partIndex === 0 ? firstPrefix : continuationPrefix;
-      const chunkW = canDirectFit ? fastVisibleWidth(chunk) : -1;
-      if (chunkW >= 0 && chunkW <= codeRoom) {
-        const row = `${prefix}${chunk}`;
-        if (!bg) {
-          out.push(row);
-        } else {
-          const padded = chunkW < codeRoom ? `${row}${spaces(codeRoom - chunkW)}` : row;
-          out.push(fastPaintFittedBg(padded, bg));
-        }
-      } else {
-        const fitted = fitToWidth(`${prefix}${chunk}`, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-        out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      }
-    }
-  }
-  return out;
-}
-
-function renderPreparedDiff(
-  allLines: readonly DisplayDiffLine[],
-  count: number,
-  theme: Theme,
-  safeWidth: number,
-  path: string,
-  highlightedLines: readonly string[] | undefined,
-  metrics: DiffLineMetrics,
-): string[] {
-  const lineNumberWidth = metrics.lineNumberWidth;
-  const noColor = isNoColor();
-  const codeForeground = theme.getFgAnsi("toolDiffContext");
-  const addBg = diffBgAnsi(theme, "added", noColor);
-  const delBg = diffBgAnsi(theme, "removed", noColor);
-  const addedSign = theme.fg("toolDiffAdded", "+");
-  const removedSign = theme.fg("toolDiffRemoved", "-");
-  const fastSigns = fastVisibleWidth(addedSign) === 1 && fastVisibleWidth(removedSign) === 1;
-
-  const slots = metrics.preparedSlots;
-  let matched: PreparedDiffSlot | undefined;
-  for (let i = 0; i < slots.length; i++) {
-    const slot = slots[i]!;
-    if (
-      slot.highlighted === highlightedLines
-      && slot.count >= count
-      && slot.lineNumberWidth === lineNumberWidth
-      && slot.codeForeground === codeForeground
-      && slot.addBg === addBg
-      && slot.delBg === delBg
-      && slot.addedSign === addedSign
-      && slot.removedSign === removedSign
-    ) {
-      matched = slot;
-      if (i > 0) {
-        slots[i] = slots[0]!;
-        slots[0] = slot;
-      }
-      break;
-    }
-  }
-
-  if (matched === undefined) {
-    matched = buildPreparedDiffSlot(
-      allLines,
-      count,
-      lineNumberWidth,
-      path,
-      highlightedLines,
-      codeForeground,
-      addBg,
-      delBg,
-      addedSign,
-      removedSign,
-    );
-    if (slots.length >= 2) {
-      slots[1] = slots[0]!;
-      slots[0] = matched;
-    } else {
-      slots.unshift(matched);
-    }
-  }
-
-  return renderPreparedDiffSlot(matched, count, lineNumberWidth, fastSigns, safeWidth);
-}
-
-/**
- * Codex CLI v0.172.0 unified diff renderer (diff_render.rs:442-675, 884-983):
- * - 4-space outer indent + right-aligned line number + single space + sign (`+`/`-`/` `) + code (no space after sign)
- * - New files (`Added`) render with `+` and add background fill (no `│` special case)
- * - Deleted syntax is NOT dimmed (full syntax legibility over `#4a221d`)
- * - Long diff lines hard-wrap with full-width background fill and aligned continuation gutter
- * - Hunk separator `⋮` aligns directly under the sign column
- */
+/** A single gutter and color model for both unwrapped and continued diff lines. */
 export function renderDisplayDiff(
   lines: readonly DisplayDiffLine[],
   theme: Theme,
@@ -377,96 +90,51 @@ export function renderDisplayDiff(
 ): string[] {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return [];
+  const numberWidth = lineNumberWidthOverride ?? getDisplayLineNumberWidth(lines);
+  const gutter = DIFF_INDENT.length + numberWidth + 2;
+  const room = Math.max(1, safeWidth - gutter);
+  const continuation = " ".repeat(gutter);
+  const foreground = theme.getFgAnsi("toolDiffContext");
+  const added = { background: diffBgAnsi(theme, "added"), sign: theme.fg("toolDiffAdded", "+") };
+  const removed = { background: diffBgAnsi(theme, "removed"), sign: theme.fg("toolDiffRemoved", "-") };
+  const context = { background: "", sign: " " };
+  const style = [numberWidth, foreground, added.sign, removed.sign].join("\0");
+  const previous = highlightedLines && preparedDiffs.get(highlightedLines);
+  const rows = previous?.style === style ? previous.rows : [];
+  if (highlightedLines && rows !== previous?.rows) preparedDiffs.set(highlightedLines, { style, rows });
 
-  const lineNumberWidth = lineNumberWidthOverride ?? getDisplayLineNumberWidth(lines);
-  const noColor = isNoColor();
-  const codeForeground = theme.getFgAnsi("toolDiffContext");
-  const addBg = diffBgAnsi(theme, "added", noColor);
-  const delBg = diffBgAnsi(theme, "removed", noColor);
-  const addedSign = theme.fg("toolDiffAdded", "+");
-  const removedSign = theme.fg("toolDiffRemoved", "-");
-  const fastSigns = fastVisibleWidth(addedSign) === 1 && fastVisibleWidth(removedSign) === 1;
-  const blankLineNumber = spaces(lineNumberWidth);
-  const hunkRow = fitToWidth(`${DIFF_INDENT}${blankLineNumber} ${ANSI_DIM}⋮${ANSI_INTENSITY_RESET}`, safeWidth);
-  const gutterTotal = DIFF_INDENT.length + lineNumberWidth + 2; // "    " + lineNum + " " + sign
-  const canDirectFit = fastSigns && safeWidth > gutterTotal;
-  const codeRoom = Math.max(1, safeWidth - gutterTotal);
-  const continuationPrefix = `${DIFF_INDENT}${spaces(lineNumberWidth + 2)}`;
-
-  let language: string | undefined;
-  let languageResolved = false;
+  const language = getLanguageFromPath(path);
   const out: string[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     if (line.kind === "hunk") {
-      out.push(hunkRow);
+      out.push(fitToWidth(`${DIFF_INDENT}${" ".repeat(numberWidth)} ${ANSI_DIM}⋮${ANSI_INTENSITY_RESET}`, safeWidth));
       continue;
     }
 
-    const lineNumber = line.lineNumber === undefined
-      ? blankLineNumber
-      : String(line.lineNumber).padStart(lineNumberWidth);
-    const gutter = `${ANSI_DIM}${ANSI_DEFAULT_FOREGROUND}${lineNumber}${ANSI_INTENSITY_RESET}`;
-    const sign = line.kind === "added"
-      ? addedSign
-      : line.kind === "removed"
-        ? removedSign
-        : " ";
-    let highlighted = highlightedLines?.[index] ?? line.highlightedText;
-    if (highlighted === undefined) {
-      if (!languageResolved) {
-        language = getLanguageFromPath(path);
-        languageResolved = true;
-      }
-      highlighted = language ? highlightDiffLine(line.text, language) : line.text;
+    const { sign, background } = line.kind === "added" ? added : line.kind === "removed" ? removed : context;
+    const text = highlightedLines?.[index] ?? line.highlightedText ?? (language ? highlightDiffLine(line.text, language) : line.text);
+    let row = rows[index];
+    if (!row || row.kind !== line.kind || row.number !== line.lineNumber || row.text !== text) {
+      const number = String(line.lineNumber ?? "").padStart(numberWidth);
+      const prefix = `${DIFF_INDENT}${ANSI_DIM}${ANSI_DEFAULT_FOREGROUND}${number}${ANSI_INTENSITY_RESET} ${sign}`;
+      const code = paintForeground(text, foreground);
+      const cells = fastVisibleWidth(prefix) === gutter ? fastVisibleWidth(code) : -1;
+      row = { kind: line.kind, number: line.lineNumber, text, prefix, code, cells };
+      if (highlightedLines) rows[index] = row;
     }
-    const code = paintForeground(highlighted, codeForeground);
-    const bg = line.kind === "added" ? addBg : line.kind === "removed" ? delBg : "";
 
-    const codeW = fastVisibleWidth(code);
-    if (codeW >= 0 && codeW <= codeRoom) {
-      const row = `${DIFF_INDENT}${gutter} ${sign}${code}`;
-      if (canDirectFit) {
-        if (!bg) {
-          out.push(row);
-        } else {
-          const padded = codeW < codeRoom ? `${row}${spaces(codeRoom - codeW)}` : row;
-          out.push(fastPaintFittedBg(padded, bg));
-        }
-      } else {
-        const fitted = fitToWidth(row, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-        out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      }
+    if (row.cells >= 0 && gutter + row.cells <= safeWidth) {
+      const full = row.prefix + row.code;
+      out.push(background ? paintFittedBackground(full + " ".repeat(safeWidth - gutter - row.cells), background) : full);
       continue;
     }
-
-    const wrapped = wrapSingleLineFast(code, codeRoom);
-    const chunksLen = wrapped.length;
-    if (chunksLen === 0) {
-      const row = `${DIFF_INDENT}${gutter} ${sign}`;
-      const fitted = canDirectFit
-        ? (bg ? `${row}${spaces(codeRoom)}` : row)
-        : fitToWidth(row, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-      out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      continue;
-    }
-
-    for (let partIndex = 0; partIndex < chunksLen; partIndex++) {
-      const chunk = wrapped[partIndex]!;
-      const prefix = partIndex === 0 ? `${DIFF_INDENT}${gutter} ${sign}` : continuationPrefix;
-      const chunkW = canDirectFit ? fastVisibleWidth(chunk) : -1;
-      if (chunkW >= 0 && chunkW <= codeRoom) {
-        const row = `${prefix}${chunk}`;
-        if (!bg) {
-          out.push(row);
-        } else {
-          const padded = chunkW < codeRoom ? `${row}${spaces(codeRoom - chunkW)}` : row;
-          out.push(fastPaintFittedBg(padded, bg));
-        }
-      } else {
-        const fitted = fitToWidth(`${prefix}${chunk}`, safeWidth, bg ? ELLIPSIS_PAD_OPTIONS : ELLIPSIS_NOPAD_OPTIONS);
-        out.push(bg ? fastPaintFittedBg(fitted, bg) : fitted);
-      }
+    const parts = wrapTextWithAnsiFast(row.code, room);
+    for (let i = 0; i < parts.length; i++) {
+      const fitted = fitToWidth((i ? continuation : row.prefix) + parts[i]!, safeWidth, {
+        ellipsis: "…", pad: Boolean(background),
+      });
+      out.push(background ? paintFittedBackground(fitted, background) : fitted);
     }
   }
   return out;
@@ -474,7 +142,7 @@ export function renderDisplayDiff(
 
 function formatPendingMutationTitle(action: string, path: string, theme: Theme, width: number, executionStarted: boolean): string {
   const marker = codexToolMarker(theme, executionStarted ? "running" : "pending", "mutation");
-  return fitToWidth(`${marker} ${theme.bold(theme.fg("toolTitle", action))} ${theme.fg("text", path || "(unknown path)")}`, width, ELLIPSIS_OPTIONS);
+  return fitToWidth(`${marker} ${theme.bold(theme.fg("toolTitle", action))} ${theme.fg("text", path || "(unknown path)")}`, width, { ellipsis: "…" });
 }
 
 function formatMutationFailureTitle(action: string, path: string, theme: Theme, status: ToolFailureStatus = "failed"): string {
@@ -487,15 +155,20 @@ function formatMutationFailureTitle(action: string, path: string, theme: Theme, 
 }
 
 function formatEditTitle(action: string, path: string, theme: Theme, suffix = ""): string {
-  const head = `${codexToolMarker(theme, "completed", "mutation")} ${theme.bold(theme.fg("toolTitle", action))} ${theme.fg("text", path || "(unknown path)")}`;
-  return suffix ? `${head} ${suffix}` : head;
+  const parts = [
+    codexToolMarker(theme, "completed", "mutation"),
+    theme.bold(theme.fg("toolTitle", action)),
+    theme.fg("text", path || "(unknown path)"),
+  ];
+  if (suffix) parts.push(suffix);
+  return parts.join(" ");
 }
 
 export function renderDiffTruncationFooter(hiddenRows: VisualRowCount, theme: Theme, width: number, expandKeys: string): string {
   return fitToWidth(
     theme.fg("dim", `${DIFF_INDENT}… +${hiddenRows} ${hiddenRows === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`),
     width,
-    ELLIPSIS_OPTIONS,
+    { ellipsis: "…" },
   );
 }
 
@@ -504,39 +177,38 @@ function formatDiffStats(stats: { added: number; removed: number }, theme: Theme
   return `${theme.fg("text", "(")}${theme.fg("success", `+${stats.added}`)} ${theme.fg("error", `-${stats.removed}`)}${theme.fg("text", ")")}`;
 }
 
-function countWrappedDiffRows(
-  lines: readonly DisplayDiffLine[],
-  startIndex: number,
-  codeRoom: number,
-  metrics: DiffLineMetrics,
-): VisualRowCount {
-  const len = lines.length;
-  if (startIndex >= len) return 0 as VisualRowCount;
-  if (metrics.lineWidths === undefined) {
-    const widths = new Int32Array(len);
-    let maxFast = 0;
-    for (let i = 0; i < len; i++) {
-      const line = lines[i]!;
-      if (line.kind === "hunk" || !line.text) {
-        widths[i] = 0;
-      } else {
-        const w = fastVisibleWidth(line.text);
-        widths[i] = w;
-        if (w < 0) maxFast = -1;
-        else if (maxFast >= 0 && w > maxFast) maxFast = w;
-      }
-    }
-    metrics.lineWidths = widths;
-    metrics.maxFastWidth = maxFast;
+const ASCII_SPACE = 0x20;
+const ASCII_TILDE = 0x7e;
+
+/**
+ * Classify `text` in one pass: 0 = contains a char outside printable ASCII (0x20..0x7E),
+ * 1 = printable ASCII containing at least one space, 2 = printable ASCII without spaces.
+ */
+function classifyPrintableAscii(text: string): 0 | 1 | 2 {
+  let hasSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < ASCII_SPACE || code > ASCII_TILDE) return 0;
+    if (code === ASCII_SPACE) hasSpace = true;
   }
-  if (metrics.maxFastWidth >= 0 && metrics.maxFastWidth <= codeRoom) {
-    return (len - startIndex) as VisualRowCount;
-  }
-  const widths = metrics.lineWidths;
+  return hasSpace ? 1 : 2;
+}
+
+/** Visual rows `wrapTextWithAnsiFast(text, codeRoom)` would produce, without allocating segments when provably equal. */
+function countWrappedTextRows(text: string, codeRoom: number): number {
+  const kind = classifyPrintableAscii(text);
+  if (kind !== 0 && text.length <= codeRoom) return 1;
+  // A single unbroken printable-ASCII token is hard-broken every `codeRoom` columns (one column per char).
+  if (kind === 2) return Math.ceil(text.length / codeRoom);
+  const wrapped = wrapTextWithAnsiFast(text, codeRoom);
+  return wrapped.length > 0 ? wrapped.length : 1;
+}
+
+function countWrappedDiffRows(lines: readonly DisplayDiffLine[], startIndex: number, codeRoom: number): VisualRowCount {
   let total = 0;
-  for (let i = startIndex; i < len; i++) {
-    const w = widths[i]!;
-    total += w >= 0 && w <= codeRoom ? 1 : countWrappedSingleLineFast(lines[i]!.text, codeRoom);
+  for (let i = startIndex; i < lines.length; i++) {
+    const line = lines[i]!;
+    total += line.kind === "hunk" || !line.text ? 1 : countWrappedTextRows(line.text, codeRoom);
   }
   return total as VisualRowCount;
 }
@@ -551,13 +223,13 @@ export const codexTools: ToolLayout = {
   editHeading(state, path, theme, width, started) {
     return state.settledTitle === undefined
       ? formatPendingMutationTitle("Editing", path, theme, width, started)
-      : fitToWidth(state.settledTitle, width, ELLIPSIS_OPTIONS);
+      : fitToWidth(state.settledTitle, width, { ellipsis: "…" });
   },
   writeHeading(state, path, theme, width, started) {
     if (!state.status || state.status === "pending") return formatPendingMutationTitle("Writing", path, theme, width, started);
-    if (state.status === "error") return fitToWidth(formatMutationFailureTitle("Write failed", path, theme, state.failureStatus), width, ELLIPSIS_OPTIONS);
+    if (state.status === "error") return fitToWidth(formatMutationFailureTitle("Write failed", path, theme, state.failureStatus), width, { ellipsis: "…" });
     const suffix = state.metrics ? theme.fg("dim", `(${formatLineCount(state.metrics.lineCount)})`) : "";
-    return fitToWidth(state.settledTitle ?? formatEditTitle("Wrote", path, theme, suffix), width, ELLIPSIS_OPTIONS);
+    return fitToWidth(state.settledTitle ?? formatEditTitle("Wrote", path, theme, suffix), width, { ellipsis: "…" });
   },
   failureTitle: formatMutationFailureTitle,
   successTitle(action, path, theme, stats) {
@@ -567,23 +239,23 @@ export const codexTools: ToolLayout = {
     const body = text.trim() || "(error details unavailable)";
     const prefix = theme.fg("dim", "  └ ");
     const detailColor = color === "error" ? "dim" : color;
-    return fitToWidth(`${prefix}${theme.fg(detailColor, body)}`, width, ELLIPSIS_OPTIONS);
+    return fitToWidth(`${prefix}${theme.fg(detailColor, body)}`, width, { ellipsis: "…" });
   },
-  applied: (theme, width) => fitToWidth(`${theme.fg("dim", "  └ ")}${theme.fg("dim", "Applied")}`, width, ELLIPSIS_OPTIONS),
+  applied: (theme, width) => fitToWidth(`${theme.fg("dim", "  └ ")}${theme.fg("dim", "Applied")}`, width, { ellipsis: "…" }),
   collapsedLines: () => COLLAPSED_DIFF_LINES,
   diff({ visible, allLines, collapsedLimit, theme, width, path, highlighted, expanded, expandKeys }) {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
-    const metrics = getDiffMetrics(allLines);
-    const rendered = renderPreparedDiff(allLines, visible.length, theme, safeWidth, path, highlighted, metrics);
+    const lineNumberWidth = getDisplayLineNumberWidth(allLines);
+    const rendered = renderDisplayDiff(visible, theme, safeWidth, path, highlighted, lineNumberWidth);
     if (!expanded) {
-      const codeRoom = Math.max(1, safeWidth - (DIFF_INDENT.length + metrics.lineNumberWidth + 2));
+      const codeRoom = Math.max(1, safeWidth - (DIFF_INDENT.length + lineNumberWidth + 2));
       const { lines, hiddenRows } = collapseVisualDiffRows(
         rendered,
         allLines,
         visible.length,
         collapsedLimit,
-        (startIndex) => countWrappedDiffRows(allLines, startIndex, codeRoom, metrics),
+        (startIndex) => countWrappedDiffRows(allLines, startIndex, codeRoom),
       );
       if (hiddenRows > 0) {
         lines.push(renderDiffTruncationFooter(hiddenRows, theme, safeWidth, expandKeys));
@@ -607,34 +279,18 @@ function updateFittedLines(
   lastComponent: Component | undefined,
   outputPad: number,
   render: (innerWidth: number) => string[],
-  key?: string,
 ): ResponsiveLinesComponent {
   const component = lastComponent instanceof ResponsiveLinesComponent ? lastComponent : new ResponsiveLinesComponent();
-  const wrapped = (width: number) => {
+  component.setRenderer((width) => {
     const pad = resolveOutputPad(width, outputPad);
     const lines = render(width - pad * 2);
     return pad === 0 ? lines : padOutputLines(lines, width, pad);
-  };
-  if (key !== undefined) {
-    component.setRendererIfChanged(key, wrapped, { linesAlreadyFit: true });
-  } else {
-    component.setRenderer(wrapped, { linesAlreadyFit: true });
-  }
+  }, { linesAlreadyFit: true });
   return component;
 }
 
 function asRecord(args: unknown): Record<string, unknown> {
   return args && typeof args === "object" ? (args as Record<string, unknown>) : {};
-}
-
-interface ExploreResultState {
-  parsedExplore?: {
-    kind: ExploreToolKind;
-    raw: string;
-    details: unknown;
-    args: unknown;
-    parsed: ReturnType<typeof parseExploreOutput>;
-  };
 }
 
 function createExploreToolRenderer(
@@ -646,96 +302,72 @@ function createExploreToolRenderer(
     renderCall(args: unknown, theme: Theme, context) {
       const record = asRecord(args);
       const outputPad = normalizeOutputPad(context.outputPad);
-      const status = resolveExploreCallStatus({
-        isPartial: context.isPartial,
-        isError: Boolean(context.isError),
-        executionStarted: Boolean(context.executionStarted),
-      });
-      const settled = status !== "running" && status !== "pending";
-      const cleanedPath = typeof record.path === "string" && record.path.trim() ? cleanInlineText(record.path) : "";
-      const cleanedPattern = kind !== "ls" && typeof record.pattern === "string" ? cleanInlineText(record.pattern) : "";
-      const themeKey = getToolThemeFingerprint(theme);
-      const callKey = `explore-call\0${kind}\0${status}\0${outputPad}\0${themeKey}\0${cleanedPattern}\0${cleanedPath}`;
       return updateFittedLines(context.lastComponent, outputPad, (inner) => {
+        const status = resolveExploreCallStatus({
+          isPartial: context.isPartial,
+          isError: Boolean(context.isError),
+          executionStarted: Boolean(context.executionStarted),
+        });
+        const settled = status !== "running" && status !== "pending";
         const marker = codexToolMarker(theme, status, "explore");
         const heading = fitToWidth(
           `${marker} ${theme.bold(theme.fg("toolTitle", settled ? "Explored" : "Exploring"))}`,
           inner,
-          ELLIPSIS_OPTIONS,
+          { ellipsis: "…" },
         );
-        const detail = formatExploreDetailPrecleaned(kind, cleanedPattern, cleanedPath, theme, inner);
+        const detail = formatExploreDetail(kind, record, theme, inner);
         return [heading, detail];
-      }, callKey);
+      });
     },
     renderResult(result, { expanded, isPartial }, theme: Theme, context) {
       const outputPad = normalizeOutputPad(context.outputPad);
-      if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => [], "explore-partial");
-      const expandKeys = resolveKeyText(context as Partial<HostKeybindingHints>, getKeybindings(), "app.tools.expand");
-      // Width-independent parsing runs once per result update, not on every resize or theme switch.
+      const expandKeys = hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeybindings()).keyText("app.tools.expand");
+      if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => []);
+      // Width-independent parsing runs once per result update, not on every resize.
       const raw = extractResultText(result.content);
       if (context.isError) {
         const status = fileFailureStatus(result.content);
         const color = status === "interrupted" ? "warning" : "error";
-        const firstNl = raw.indexOf("\n");
-        const first = cleanInlineText(firstNl < 0 ? raw : raw.slice(0, firstNl)) || `${kind} failed`;
-        const errLines = raw ? (raw.includes("\r") ? raw.replace(/\r\n/gu, "\n") : raw).split("\n") : [`${kind} failed`];
+        const first = cleanInlineText(raw.split("\n", 1)[0] ?? "") || `${kind} failed`;
+        const errLines = raw ? raw.replace(/\r\n/gu, "\n").split("\n") : [`${kind} failed`];
         return updateFittedLines(context.lastComponent, outputPad, (inner) => {
           const indent = inner >= 8 ? "    " : "";
           if (!expanded) {
-            return [fitToWidth(`${indent}${theme.fg(color, first)}`, inner, ELLIPSIS_OPTIONS)];
+            return [fitToWidth(`${indent}${theme.fg(color, first)}`, inner, { ellipsis: "…" })];
           }
           const contentWidth = Math.max(1, inner - indent.length);
-          return wrapExpandedLines(errLines, contentWidth, (segment) =>
-            fitToWidth(`${indent}${theme.fg(color, segment)}`, inner, ELLIPSIS_OPTIONS),
+          const out = wrapExpandedLines(errLines, contentWidth, (segment) =>
+            fitToWidth(`${indent}${theme.fg(color, segment)}`, inner, { ellipsis: "…" }),
           );
+          return out;
         });
       }
-      const state = (context.state && typeof context.state === "object"
-        ? context.state
-        : undefined) as ExploreResultState | undefined;
-      let parsed: ReturnType<typeof parseExploreOutput>;
-      const cachedParsed = state?.parsedExplore;
-      if (
-        cachedParsed !== undefined
-        && cachedParsed.kind === kind
-        && cachedParsed.raw === raw
-        && cachedParsed.details === result.details
-        && cachedParsed.args === context.args
-      ) {
-        parsed = cachedParsed.parsed;
-      } else {
-        parsed = parseExploreOutput(kind, raw, result.details, asRecord(context.args));
-        if (state) {
-          state.parsedExplore = { kind, raw, details: result.details, args: context.args, parsed };
-        }
-      }
+      const parsed = parseExploreOutput(kind, raw, result.details, asRecord(context.args));
       const summary = parsed.itemCount > 0 ? formatExploreSummary(kind, parsed, expandKeys) : undefined;
       return updateFittedLines(context.lastComponent, outputPad, (inner) => {
         const indent = inner >= 8 ? "    " : "";
         const contentWidth = Math.max(1, inner - indent.length);
         if (parsed.emptySentinel) {
-          return [fitToWidth(`${indent}${theme.fg("dim", parsed.emptySentinel)}`, inner, ELLIPSIS_OPTIONS)];
+          return [fitToWidth(`${indent}${theme.fg("dim", parsed.emptySentinel)}`, inner, { ellipsis: "…" })];
         }
         if (!expanded) {
           const out: string[] = [];
           if (summary) {
-            out.push(fitToWidth(`${indent}${theme.fg("dim", summary)}`, inner, ELLIPSIS_OPTIONS));
+            out.push(fitToWidth(`${indent}${theme.fg("dim", summary)}`, inner, { ellipsis: "…" }));
           }
-          for (let i = 0; i < parsed.notices.length; i++) {
-            const wrapped = wrapTextWithAnsiFast(parsed.notices[i]!, contentWidth);
-            for (let j = 0; j < wrapped.length; j++) {
-              out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped[j]!)}`, inner, ELLIPSIS_OPTIONS));
+          for (const notice of parsed.notices) {
+            for (const wrapped of wrapTextWithAnsiFast(notice, contentWidth)) {
+              out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }
           return out;
         }
         const out = wrapExpandedLines(parsed.bodyLines, contentWidth, (segment) =>
-          fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, ELLIPSIS_OPTIONS),
+          fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
         );
-        for (let i = 0; i < parsed.notices.length; i++) {
-          const wrapped = wrapTextWithAnsiFast(parsed.notices[i]!, contentWidth);
-          for (let j = 0; j < wrapped.length; j++) {
-            out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped[j]!)}`, inner, ELLIPSIS_OPTIONS));
+        for (const notice of parsed.notices) {
+          for (const wrapped of wrapTextWithAnsiFast(notice, contentWidth)) {
+            out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
           }
         }
         return out;
@@ -759,36 +391,18 @@ function formatExploreSummary(
   return `${parsed.itemCount} ${noun}${hint}`;
 }
 
-function formatExploreDetailPrecleaned(
-  kind: ExploreToolKind,
-  pattern: string,
-  path: string,
-  theme: Theme,
-  width: number,
-): string {
+function formatExploreDetail(kind: ExploreToolKind, args: Record<string, unknown>, theme: Theme, width: number): string {
   const prefix = width >= 6 ? theme.fg("dim", "  └ ") : "";
   if (kind === "ls") {
-    return fitToWidth(`${prefix}${theme.fg("accent", "List")} ${theme.fg("text", path || ".")}`, width, ELLIPSIS_OPTIONS);
+    const path = typeof args.path === "string" && args.path.trim() ? cleanInlineText(args.path) : ".";
+    return fitToWidth(`${prefix}${theme.fg("accent", "List")} ${theme.fg("text", path)}`, width, { ellipsis: "…" });
   }
+  const pattern = typeof args.pattern === "string" ? cleanInlineText(args.pattern) : "";
+  const path = typeof args.path === "string" && args.path.trim() ? cleanInlineText(args.path) : "";
   const target = pattern && path
     ? `${theme.fg("text", pattern)}${theme.fg("dim", " in ")}${theme.fg("text", path)}`
     : theme.fg("text", pattern || path || ".");
-  return fitToWidth(`${prefix}${theme.fg("accent", "Search")} ${target}`, width, ELLIPSIS_OPTIONS);
-}
-
-interface PowerShellCallState {
-  psHighlight?: {
-    cmd: string;
-    syntaxFp: string;
-    styledCmd: string;
-  };
-}
-
-function powerShellSyntaxFingerprint(theme: Theme): string {
-  if (getThemeMemoToken(theme) !== undefined) {
-    return `${colorModeOf(theme)}\0${getEditSyntaxFingerprint(theme)}`;
-  }
-  return `${colorModeOf(theme)}\0${typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : ""}\0${getEditSyntaxFingerprint(theme)}`;
+  return fitToWidth(`${prefix}${theme.fg("accent", "Search")} ${target}`, width, { ellipsis: "…" });
 }
 
 function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager | undefined): ToolRenderers {
@@ -805,104 +419,57 @@ function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager |
         executionStarted: Boolean(context.executionStarted),
       });
       const settled = status !== "running" && status !== "pending";
+      const marker = codexToolMarker(theme, status, "bash");
       const verb = !settled ? "Running" : context.isError ? "Failed" : "Ran";
       const cmd = typeof record.command === "string" ? cleanInlineText(record.command) : "…";
-      const syntaxFp = powerShellSyntaxFingerprint(theme);
-      const state = (context.state && typeof context.state === "object"
-        ? context.state
-        : undefined) as PowerShellCallState | undefined;
-
-      let styledCmd: string;
-      const cachedHighlight = state?.psHighlight;
-      if (cachedHighlight && cachedHighlight.cmd === cmd && cachedHighlight.syntaxFp === syntaxFp) {
-        styledCmd = cachedHighlight.styledCmd;
-      } else {
-        styledCmd = theme.fg("text", cmd);
-        try {
-          const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
-          const first = highlightCode(cmd, "powershell")[0] ?? cmd;
-          styledCmd = textFg ? paintForeground(first, textFg) : first;
-        } catch {
-          // Keep plain command text on unsupported grammar.
-        }
-        if (state) {
-          state.psHighlight = { cmd, syntaxFp, styledCmd };
-        }
+      let styledCmd = theme.fg("text", cmd);
+      try {
+        const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
+        const first = highlightCode(cmd, "powershell")[0] ?? cmd;
+        styledCmd = textFg ? paintForeground(first, textFg) : first;
+      } catch {
+        // Keep plain command text on unsupported grammar.
       }
-
-      const themeKey = getToolThemeFingerprint(theme);
-      const callKey = `ps-call\0${status}\0${verb}\0${outputPad}\0${themeKey}\0${syntaxFp}\0${cmd}`;
+      const heading = `${marker} ${theme.bold(theme.fg("toolTitle", verb))} ${styledCmd}`;
       return updateFittedLines(context.lastComponent, outputPad, (inner) => {
-        const marker = codexToolMarker(theme, status, "bash");
-        const heading = `${marker} ${theme.bold(theme.fg("toolTitle", verb))} ${styledCmd}`;
-        return [fitToWidth(heading, inner, ELLIPSIS_OPTIONS)];
-      }, callKey);
+        return [fitToWidth(heading, inner, { ellipsis: "…" })];
+      });
     },
     renderResult(result, { expanded, isPartial }, theme: Theme, context) {
       const outputPad = normalizeOutputPad(context.outputPad);
+      const expandKeys = hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeybindings()).keyText("app.tools.expand");
       // Width-independent text extraction and line selection run once per result update.
       const raw = extractResultText(result.content);
       if (raw.length === 0) {
-        if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => [], "ps-partial-empty");
+        if (isPartial) return updateFittedLines(context.lastComponent, outputPad, () => []);
         return updateFittedLines(context.lastComponent, outputPad, (inner) => {
-          return [fitToWidth(`${theme.fg("dim", "  └ (no output)")}`, inner, ELLIPSIS_OPTIONS)];
+          return [fitToWidth(`${theme.fg("dim", "  └ (no output)")}`, inner, { ellipsis: "…" })];
         });
       }
-      const normalizedLines = (raw.includes("\r") ? raw.replace(/\r\n/gu, "\n") : raw).split("\n");
+      const normalizedLines = raw.replace(/\r\n/gu, "\n").split("\n");
       if (expanded) {
         return updateFittedLines(context.lastComponent, outputPad, (inner) => {
           const elbow = inner >= 6 ? "  └ " : "";
           const contIndent = inner >= 6 ? "    " : "";
           const contentWidth = Math.max(1, inner - contIndent.length);
-          const paintedElbow = elbow ? theme.fg("dim", elbow) : "";
-          const paintedCont = contIndent ? theme.fg("dim", contIndent) : "";
-          return wrapExpandedLines(normalizedLines, contentWidth, (segment, isFirst) =>
-            fitToWidth(`${isFirst ? paintedElbow : paintedCont}${theme.fg("dim", segment)}`, inner, ELLIPSIS_OPTIONS),
+          const out = wrapExpandedLines(normalizedLines, contentWidth, (segment, isFirst) =>
+            fitToWidth(`${theme.fg("dim", isFirst ? elbow : contIndent)}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
           );
+          return out;
         });
       }
-      const expandKeys = resolveKeyText(context as Partial<HostKeybindingHints>, getKeybindings(), "app.tools.expand");
-      // Select last 3 non-blank lines (or last 3 raw lines if all blank) without allocating a filtered copy.
-      let nonBlankCount = 0;
-      let nb0 = "";
-      let nb1 = "";
-      let nb2 = "";
-      for (let i = 0; i < normalizedLines.length; i++) {
-        const line = normalizedLines[i]!;
-        if (line.trim().length > 0) {
-          nonBlankCount++;
-          nb0 = nb1;
-          nb1 = nb2;
-          nb2 = line;
-        }
-      }
-      let compactCount: number;
-      let tailRaw: string[];
-      if (nonBlankCount > 0) {
-        compactCount = nonBlankCount;
-        tailRaw = nonBlankCount === 1 ? [nb2] : nonBlankCount === 2 ? [nb1, nb2] : [nb0, nb1, nb2];
-      } else {
-        compactCount = normalizedLines.length;
-        tailRaw = normalizedLines.slice(-3);
-      }
-      const shown = new Array<string>(tailRaw.length);
-      for (let i = 0; i < tailRaw.length; i++) {
-        shown[i] = theme.fg("dim", cleanTerminalText(tailRaw[i]!));
-      }
-      const hidden = compactCount - shown.length;
+      const nonBlank = normalizedLines.filter(line => line.trim().length > 0);
+      const compactLines = nonBlank.length > 0 ? nonBlank : normalizedLines;
+      const shown = compactLines.slice(-3).map(line => theme.fg("dim", cleanTerminalText(line)));
+      const hidden = compactLines.length - shown.length;
       const hiddenNotice = hidden > 0
         ? theme.fg("dim", `… +${hidden} earlier ${hidden === 1 ? "line" : "lines"}${expandKeys ? ` (${expandKeys} to expand)` : ""}`)
         : undefined;
       return updateFittedLines(context.lastComponent, outputPad, (inner) => {
         const elbow = inner >= 6 ? "  └ " : "";
         const contIndent = inner >= 6 ? "    " : "";
-        const paintedElbow = elbow ? theme.fg("dim", elbow) : "";
-        const paintedCont = contIndent ? theme.fg("dim", contIndent) : "";
-        const out = new Array<string>(shown.length + (hiddenNotice ? 1 : 0));
-        for (let i = 0; i < shown.length; i++) {
-          out[i] = fitToWidth(`${i === 0 ? paintedElbow : paintedCont}${shown[i]!}`, inner, ELLIPSIS_OPTIONS);
-        }
-        if (hiddenNotice) out[shown.length] = fitToWidth(`${contIndent}${hiddenNotice}`, inner, ELLIPSIS_OPTIONS);
+        const out = shown.map((line, i) => fitToWidth(`${theme.fg("dim", i === 0 ? elbow : contIndent)}${line}`, inner, { ellipsis: "…" }));
+        if (hiddenNotice) out.push(fitToWidth(`${contIndent}${hiddenNotice}`, inner, { ellipsis: "…" }));
         return out;
       });
     },

@@ -1,8 +1,6 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { canMemoizeTheme, getEditSyntaxFingerprint, getThemeMemoToken } from "./syntax-palette.js";
+import { getEditSyntaxFingerprint, highlightGrammarEpoch, paletteKey } from "./syntax-palette.js";
 import { isNoColor } from "./tool-preview-lines.js";
-
-export { canMemoizeTheme, getThemeMemoToken };
 
 const TOOL_FG_TOKENS: readonly ThemeColor[] = [
   "text",
@@ -26,44 +24,9 @@ const TOOL_BG_TOKENS: readonly ThemeBg[] = [
   "selectedBg",
 ];
 
-const MAX_INTERNED_SIGNATURES = 4096;
-
-const themeIdByToken = new WeakMap<object, string>();
-const themeIdByPayload = new Map<string, string>();
-let nextThemeId = 0;
-
 export interface ThemeFingerprintOptions {
   syntax?: boolean;
   extra?: string;
-}
-
-function internThemePayload(payload: string): string {
-  let id = themeIdByPayload.get(payload);
-  if (id === undefined) {
-    if (themeIdByPayload.size >= MAX_INTERNED_SIGNATURES) {
-      themeIdByPayload.clear();
-    }
-    id = `t${nextThemeId++}`;
-    themeIdByPayload.set(payload, id);
-  }
-  return id;
-}
-
-function computeStaticThemePayload(theme: Theme): string {
-  const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
-  let fg = "";
-  for (let i = 0; i < TOOL_FG_TOKENS.length; i++) {
-    fg += theme.fg(TOOL_FG_TOKENS[i]!, "x");
-  }
-  const diffFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("toolDiffContext") : "";
-  let bg = "";
-  if (typeof theme.getBgAnsi === "function") {
-    bg = theme.getBgAnsi(TOOL_BG_TOKENS[0]!);
-    for (let i = 1; i < TOOL_BG_TOKENS.length; i++) {
-      bg += `\0${theme.getBgAnsi(TOOL_BG_TOKENS[i]!)}`;
-    }
-  }
-  return `${mode}\0${theme.name ?? ""}\0${fg}\0${diffFg}\0${bg}`;
 }
 
 /**
@@ -73,26 +36,33 @@ function computeStaticThemePayload(theme: Theme): string {
  */
 export function getToolThemeFingerprint(
   theme: Theme,
-  options?: ThemeFingerprintOptions,
+  options: ThemeFingerprintOptions = {},
 ): string {
-  const token = getThemeMemoToken(theme);
-  let baseId = token !== undefined ? themeIdByToken.get(token) : undefined;
-  if (baseId === undefined) {
-    baseId = internThemePayload(computeStaticThemePayload(theme));
-    if (token !== undefined) themeIdByToken.set(token, baseId);
+  const palette = paletteKey(theme);
+  if (palette) {
+    const syntax = options.syntax ? highlightGrammarEpoch(theme) : "";
+    return [palette, theme.name, theme.appearance, isNoColor(), syntax, options.extra].join("\0");
   }
-
+  const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
   const noColor = isNoColor() ? "1" : "0";
-  const appearance = theme.appearance ?? "";
+  const fg = TOOL_FG_TOKENS.map((token) => theme.fg(token, "x")).join("");
   const bold = theme.bold("x");
-  const boldTag = bold === "\x1b[1mx\x1b[22m" ? "b1" : bold === "x" ? "b0" : `:${bold}`;
-  const syntax = options?.syntax ? getEditSyntaxFingerprint(theme) : "";
-  const extra = options?.extra ?? "";
-
-  if (extra.length === 0) {
-    return syntax.length === 0
-      ? `${baseId}|${noColor}|${appearance}|${boldTag}`
-      : `${baseId}|${noColor}|${appearance}|${boldTag}|${syntax}`;
-  }
-  return `${baseId}|${noColor}|${appearance}|${boldTag}|${syntax}\0${extra}`;
+  const diffFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("toolDiffContext") : "";
+  const bg = typeof theme.getBgAnsi === "function"
+    ? TOOL_BG_TOKENS.map((token) => theme.getBgAnsi(token)).join("\0")
+    : "";
+  const syntax = options.syntax ? getEditSyntaxFingerprint(theme) : "";
+  const extra = options.extra ?? "";
+  return [
+    mode,
+    noColor,
+    theme.name ?? "",
+    theme.appearance ?? "",
+    fg,
+    bold,
+    diffFg,
+    bg,
+    syntax,
+    extra,
+  ].join("\0");
 }

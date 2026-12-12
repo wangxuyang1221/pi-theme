@@ -1,22 +1,14 @@
-import {
-  asVisualRowCount,
-  countWrappedSingleLineFast,
-  fitToWidth,
-  normalizeWidth,
-  wrapSingleLineFast,
-  type VisualRowCount,
-} from "./layout.js";
+import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { asVisualRowCount, fitToWidth, normalizeWidth, type VisualRowCount } from "./layout.js";
 import { cleanTerminalText } from "./explore-output.js";
 
 const OVERLAY_BG_RESET_RE = /\x1b\[(?:0?|49)m/gu;
 const BACKGROUND_RESET = "\x1b[49m";
-const PAD_OPTIONS = { pad: true } as const;
 
 export const DEFAULT_COLLAPSED_SCAN_CHARS = 8192;
 
 export function isNoColor(): boolean {
-  const value = process.env.NO_COLOR;
-  return value !== undefined && value.length > 0;
+  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
 }
 
 export interface VisualPreviewResult {
@@ -42,40 +34,20 @@ export function previewVisualLines(
   }
   const scanLimited = text.length > maxScanChars;
   const bounded = scanLimited ? text.slice(0, maxScanChars) : text;
-  // `cleanTerminalText` already removes `\r` (U+000D), leaving `\n` line separators.
-  const normalized = cleanTerminalText(bounded);
+  const normalized = cleanTerminalText(bounded).replace(/\r\n/gu, "\n");
+  const logical = normalized.split("\n");
 
-  const shown: string[] = [];
-  let hidden = 0;
-  let start = 0;
-  const len = normalized.length;
-
-  while (start <= len) {
-    let end = normalized.indexOf("\n", start);
-    if (end === -1) end = len;
-    const line = normalized.slice(start, end);
-    start = end + 1;
-
-    if (shown.length < maxVisualLines) {
-      const wrapped = wrapSingleLineFast(line, safeWidth);
-      if (wrapped.length === 0) {
-        shown.push("");
-      } else {
-        for (let j = 0; j < wrapped.length; j++) {
-          if (shown.length < maxVisualLines) {
-            shown.push(wrapped[j]!);
-          } else {
-            hidden++;
-          }
-        }
-      }
-    } else if (line.length === 0) {
-      hidden++;
+  const visual: string[] = [];
+  for (const line of logical) {
+    const wrapped = wrapTextWithAnsi(line, safeWidth);
+    if (wrapped.length === 0) {
+      visual.push("");
     } else {
-      hidden += countWrappedSingleLineFast(line, safeWidth);
+      for (const segment of wrapped) visual.push(segment);
     }
   }
-
+  const shown = visual.slice(0, maxVisualLines);
+  const hidden = Math.max(0, visual.length - shown.length);
   return {
     lines: shown,
     hiddenRows: asVisualRowCount(hidden),
@@ -95,11 +67,8 @@ export function paintOverlayBackground(
 ): string {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
-  const fitted = fitToWidth(line, safeWidth, PAD_OPTIONS);
+  const fitted = fitToWidth(line, safeWidth, { pad: true });
   if (!bgAnsi || isNoColor()) return fitted;
-  if (!fitted.includes("\x1b[0m") && !fitted.includes("\x1b[m") && !fitted.includes("\x1b[49m")) {
-    return `${bgAnsi}${fitted}${BACKGROUND_RESET}`;
-  }
   const restored = fitted.replace(OVERLAY_BG_RESET_RE, (reset) => `${reset}${bgAnsi}`);
   return `${bgAnsi}${restored}${BACKGROUND_RESET}`;
 }

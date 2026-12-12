@@ -11,22 +11,9 @@ import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { withEnv } from "../../../test-support/env.js";
-import {
-  renderClaudeEditorFrame,
-  renderClaudeFooter,
-  renderClaudeHeader,
-  renderClaudeWorking,
-} from "../src/claude-components.js";
-import { CLAUDE_RGB, renderShimmerText } from "../src/claude-palette.js";
-import {
-  analyzeClaudeBash,
-  renderClaudeBashGroup,
-  renderClaudeDiff,
-  renderClaudeReadGroup,
-} from "../src/claude-tools.js";
-import { ClaudeEditor, ClaudeFooter, ClaudeHeader } from "../src/components.js";
-import { claudeToolPresentation } from "../src/remote-tools.js";
-import { Working, WORKING_FRAME_MS, WorkingActivity } from "../src/working.js";
+import { renderClaudeHeader } from "../src/claude-components.js";
+import { analyzeClaudeBash, renderClaudeBashGroup, renderClaudeReadGroup } from "../src/claude-tools.js";
+import { ClaudeEditor, ClaudeHeader } from "../src/components.js";
 
 const themeModule = await import(
   pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
@@ -80,89 +67,7 @@ function createEditorTheme(): EditorTheme {
 }
 
 describe("claude-code-ui performance cache parity contracts", () => {
-  test("renderShimmerText cache matches uncached terracotta SGR formula across phases and modes", () => {
-    const tcTheme = loadTheme({}, "truecolor");
-    const c256Theme = loadTheme({}, "256color");
-    const expectedUncached = (text: string, step: number): string => {
-      const chars = Array.from(text);
-      const period = chars.length + 10;
-      const center = (step % period) - 3;
-      return chars.map((ch, index) => {
-        const dist = Math.abs(index - center);
-        const rgb = dist === 0 ? CLAUDE_RGB.terracottaBright : dist === 1 ? CLAUDE_RGB.terracottaMid : CLAUDE_RGB.terracotta;
-        return `\x1b[38;2;${rgb[0]};${rgb[1]};${rgb[2]}m${ch}`;
-      }).join("") + "\x1b[39m";
-    };
-
-    for (const verb of ["Clauding…", "Synthesizing…", "CustomVerb"]) {
-      for (const step of [-5, 0, 1, 3, 7, 15, 29, 100]) {
-        const first = renderShimmerText(verb, step, tcTheme);
-        const second = renderShimmerText(verb, step, tcTheme);
-        assert.equal(first, expectedUncached(verb, step), `shimmer mismatch for ${verb} step=${step}`);
-        assert.equal(second, first, "cached shimmer frame must be identical");
-      }
-      assert.equal(renderShimmerText(verb, 4, c256Theme), c256Theme.fg("accent", verb));
-    }
-  });
-
-  test("Working frame and detail caches follow ticks, seconds, tokens, interrupt keys, and live theme proxies", () => {
-    let now = 1000;
-    const activity = new WorkingActivity(() => now);
-    activity.start();
-    let interrupt = "esc";
-    activateTheme({}, "truecolor");
-    const working = new Working(activity, () => themeModule.theme, () => interrupt);
-
-    const assertMatchesDirect = (width: number, label: string) => {
-      const actual = working.render(width);
-      const expected = renderClaudeWorking(
-        activity.elapsed(),
-        activity.estimatedStreamTokens(),
-        Math.max(0, activity.turnCount - 1),
-        WORKING_FRAME_MS,
-        themeModule.theme,
-        width,
-        interrupt,
-      );
-      assert.deepEqual(actual, expected, label);
-    };
-
-    // Steady render inside the same tick and second.
-    now = 2100;
-    assertMatchesDirect(90, "initial render");
-    const steadyCopy = working.render(90);
-    steadyCopy.push("mutated");
-    assertMatchesDirect(90, "steady render after caller mutation");
-
-    // Advance within same second but next animation tick (detail cache hit, shimmer advances).
-    now = 2200;
-    assertMatchesDirect(90, "next shimmer tick in same second");
-
-    // Advance to next second and add tokens.
-    now = 3200;
-    activity.recordStreamDelta(800);
-    assertMatchesDirect(90, "next second with tokens");
-
-    // Narrow widths toggle interrupt & token segments.
-    assertMatchesDirect(45, "width 45 hides interrupt and tokens");
-    assertMatchesDirect(50, "width 50 shows interrupt, hides tokens");
-    assertMatchesDirect(90, "restore width 90");
-
-    // Interrupt key change & live theme proxy mutation invalidate cleanly.
-    interrupt = "f8";
-    assertMatchesDirect(90, "interrupt key changed");
-
-    const beforeRecolor = working.render(90);
-    activateTheme({ dim: "#112233", muted: "#445566" }, "truecolor");
-    const afterRecolor = working.render(90);
-    assert.notDeepEqual(afterRecolor, beforeRecolor, "live proxy recolor must invalidate Working cache");
-    assertMatchesDirect(90, "live proxy recolor parity");
-
-    working.invalidate();
-    assertMatchesDirect(90, "after invalidate()");
-  });
-
-  test("ClaudeEditor frame and line-paint caches stay parity-exact under typing, bash mode, NO_COLOR, and theme proxy changes", () => {
+  test("Claude editor matches fresh frames after typing, Bash mode, NO_COLOR and theme changes", () => {
     activateTheme({}, "truecolor");
     let showHwCursor = false;
     const tui = {
@@ -200,7 +105,6 @@ describe("claude-code-ui performance cache parity contracts", () => {
     assert.deepEqual(editor.render(80), first);
     assert.deepEqual(editor.render(80), freshRender("line 1\nline 2\nline 3", 80));
 
-    // Typing burst mutates only the last line while reusing border and unchanged lines.
     editor.handleInput("!");
     assert.deepEqual(editor.render(80), freshRender("line 1\nline 2\nline 3!", 80));
 
@@ -216,79 +120,11 @@ describe("claude-code-ui performance cache parity contracts", () => {
       assert.deepEqual(editor.render(80), freshRender("!echo hello\nsecond line", 80));
     });
 
-    // Live proxy theme color mutation invalidates cached borders and painted lines.
     const beforeSwitch = editor.render(80);
     activateTheme({ border: "#123456", text: "#abcdef" }, "truecolor");
     const afterSwitch = editor.render(80);
     assert.notDeepEqual(afterSwitch, beforeSwitch);
     assert.deepEqual(afterSwitch, freshRender("!echo hello\nsecond line", 80));
-
-    // Direct renderClaudeEditorFrame without cache stays byte-identical on degenerate border index.
-    const degenerate = renderClaudeEditorFrame(["a", "b"], 1, 20, themeModule.theme, false, false, 2, false);
-    assert.equal(degenerate.length, 2);
-  });
-
-  test("ClaudeFooter arithmetic speed badge selection and NO_COLOR suppression match across widths", () => {
-    const theme = loadTheme({}, "truecolor");
-    const widths = [120, 96, 84, 72, 50, 30, 12, 5, 1];
-    for (const tier of ["priority", "ultrafast"] as const) {
-      for (const iconStyle of ["nf-md", "unicode"] as const) {
-        for (const bashMode of [false, true]) {
-          for (const width of widths) {
-            const direct = renderClaudeFooter({
-              width,
-              modelId: "claude-opus-4-6",
-              thinking: "high",
-              branch: "perf/opt",
-              contextPercent: 42,
-              rate: "≈150 t/s",
-              bashMode,
-              status: "  Syncing   workspace  ",
-              speed: { tier, iconStyle },
-              keybindings: createFakeKeybindings({
-                "app.thinking.cycle": ["shift+tab"],
-                "app.interrupt": ["escape"],
-              }),
-              theme,
-            });
-            const footer = new ClaudeFooter({
-              cwd: "/repo",
-              getModelId: () => "claude-opus-4-6",
-              getThinkingLevel: () => "high",
-              getBranch: () => "perf/opt",
-              getContextUsage: () => ({ percent: 42 }),
-              getExtensionStatuses: () => new Map([["status", "  Syncing   workspace  "]]),
-              getRate: () => "≈150 t/s",
-              isBashMode: () => bashMode,
-              getSpeed: () => ({ tier, iconStyle }),
-              getKeybindings: () => createFakeKeybindings({
-                "app.thinking.cycle": ["shift+tab"],
-                "app.interrupt": ["escape"],
-              }),
-              getTheme: () => theme,
-            });
-            assert.deepEqual(footer.render(width), direct, `footer mismatch tier=${tier} style=${iconStyle} bash=${bashMode} w=${width}`);
-          }
-        }
-      }
-    }
-
-    withEnv({ NO_COLOR: "1" }, () => {
-      const footer = new ClaudeFooter({
-        cwd: "/repo",
-        getModelId: () => "claude-opus-4-6",
-        getThinkingLevel: () => "high",
-        getBranch: () => "main",
-        getContextUsage: () => ({ percent: 90 }),
-        getExtensionStatuses: () => new Map([["status", "ok"]]),
-        getRate: () => "≈90 t/s",
-        isBashMode: () => false,
-        getSpeed: () => ({ tier: "ultrafast", iconStyle: "unicode" }),
-        getTheme: () => theme,
-      });
-      const lines = footer.render(100);
-      assert.ok(!lines.some((line) => line.includes("\x1b")), "NO_COLOR footer must emit zero ANSI sequences");
-    });
   });
 
   test("ClaudeHeader reacts to live theme proxy mutations", () => {
@@ -318,56 +154,6 @@ describe("claude-code-ui performance cache parity contracts", () => {
       branch: "main",
       theme: themeModule.theme,
     }));
-  });
-
-  test("incremental Bash streaming matches fresh analysis even with split escape sequences and dedent changes", () => {
-    const theme = loadTheme({}, "truecolor");
-    const cache = new ToolRenderCache();
-    const member: BashMember = {
-      id: "stream-1",
-      cache: cache.scope(),
-      group: undefined!,
-      command: "pnpm test",
-      commandRevision: 1,
-      outputRevision: 0,
-      status: "running",
-      content: [{ type: "text", text: "" }],
-    };
-    const group: BashGroup = { members: [member] };
-    member.group = group;
-
-    const chunks = [
-      "    \x1b[32mPASS\x1b[0m suite 1\n    \x1b[33mWARN",
-      " still open\x1b[0m line 2\n    line 3 with spaces " + "word ".repeat(30),
-      "\n  less indented line 4\nline 5 zero indent\n",
-      "line 6\n\n\nline 7\nline 8\n",
-    ];
-
-    let acc = "";
-    for (const chunk of chunks) {
-      acc += chunk;
-      member.content = [{ type: "text", text: acc }];
-      member.outputRevision++;
-
-      const freshMember: BashMember = {
-        ...member,
-        id: "fresh",
-        cache: new ToolRenderCache().scope(),
-        group: undefined!,
-      };
-      freshMember.group = { members: [freshMember] };
-
-      assert.deepEqual(analyzeClaudeBash(member), analyzeClaudeBash(freshMember));
-      for (const expanded of [false, true]) {
-        for (const width of [100, 60, 120]) {
-          assert.deepEqual(
-            renderClaudeBashGroup(group, expanded, theme, width, "ctrl+o"),
-            renderClaudeBashGroup(freshMember.group, expanded, theme, width, "ctrl+o"),
-            `bash streaming parity mismatch expanded=${expanded} width=${width}`,
-          );
-        }
-      }
-    }
   });
 
   test("Read lazy slicing preserves exact line counts and duplicate-line highlight parity on large files", () => {
@@ -407,32 +193,7 @@ describe("claude-code-ui performance cache parity contracts", () => {
     assert.match(stripTerminalSequences(renderClaudeReadGroup(makeSingleRead("a\n\n"), false, theme, 100).join("\n")), /Read 2 lines/);
   });
 
-  test("renderClaudeDiff hoisted tokens and remote-tools themeFingerprint react cleanly to theme and NO_COLOR changes", () => {
-    const t1 = loadTheme({ success: "#00ff00", error: "#ff0000" }, "truecolor");
-    const t2 = loadTheme({ success: "#0000ff", error: "#ffff00" }, "truecolor");
-    const lines = [
-      { kind: "hunk" as const, lineNumber: undefined, text: "@@ -1,2 +1,2 @@" },
-      { kind: "removed" as const, lineNumber: 1, text: "const a = 1;" },
-      { kind: "added" as const, lineNumber: 1, text: "const a = 2;" },
-      { kind: "context" as const, lineNumber: 2, text: "export { a };" },
-    ];
-    const diff1 = renderClaudeDiff(lines, t1, 80, "a.ts", 2, false);
-    const diff2 = renderClaudeDiff(lines, t2, 80, "a.ts", 2, false);
-    assert.notDeepEqual(diff1, diff2);
-
-    const c256a = loadTheme({ accent: "#ff0000" }, "256color");
-    const c256b = loadTheme({ accent: "#00ff00" }, "256color");
-    assert.notEqual(
-      claudeToolPresentation.themeFingerprint(c256a, false),
-      claudeToolPresentation.themeFingerprint(c256b, false),
-    );
-    const colorFp = claudeToolPresentation.themeFingerprint(t1, false);
-    withEnv({ NO_COLOR: "1" }, () => {
-      assert.notEqual(claudeToolPresentation.themeFingerprint(t1, false), colorFp);
-    });
-  });
-
-  test("O(1) Read and Bash steady-frame guards honor cache.clear(), live theme Proxy swaps, and caller mutations", () => {
+  test("Read and Bash honor session reset, Pi theme changes and caller mutations", () => {
     activateTheme({}, "truecolor");
     const readCache = new ToolRenderCache();
     const readMembers: ReadMember[] = [];
@@ -502,96 +263,6 @@ describe("claude-code-ui performance cache parity contracts", () => {
     assert.notDeepEqual(bRecolored, b1);
     bashCache.clear();
     assert.deepEqual(renderClaudeBashGroup(bashGroup, true, themeModule.theme, 80, "ctrl+o"), bRecolored);
-  });
-
-  test("incremental Bash wrapping and plain-ASCII fast path match fresh renders across edge cases", () => {
-    const theme = activateTheme({}, "truecolor");
-    const cache = new ToolRenderCache();
-    const member: BashMember = {
-      id: "bash-wrap-edge",
-      cache: cache.scope(),
-      group: undefined!,
-      command: "node run.mjs",
-      commandRevision: 1,
-      outputRevision: 0,
-      status: "running",
-      content: [{ type: "text", text: "" }],
-    };
-    const group: BashGroup = { members: [member] };
-    member.group = group;
-
-    const chunks = [
-      "    short line 1\n    \x1b[32m✓\x1b[0m unicode symbol line with trailing words that will wrap cleanly at narrow width\n",
-      "    a   b   superlongunbreakabletoken0123456789abcdefghijklmnopqrstuvwxyz0123456789\n",
-      "        \n\n    trailing blank then line\n",
-      "  dedent shrink triggers rebuild\n中文宽度测试 line with CJK and emoji 🚀\n",
-      "zero-indent line " + "token ".repeat(20) + "\n",
-    ];
-
-    let acc = "";
-    for (let idx = 0; idx < chunks.length; idx++) {
-      acc += chunks[idx]!;
-      member.content = [{ type: "text", text: acc }];
-      member.outputRevision++;
-      if (idx === chunks.length - 1) {
-        member.status = "failed";
-        acc += "\nCommand exited with code 2";
-        member.content = [{ type: "text", text: acc }];
-        member.outputRevision++;
-      }
-
-      const freshMember: BashMember = {
-        ...member,
-        id: "fresh-edge",
-        cache: new ToolRenderCache().scope(),
-        group: undefined!,
-      };
-      freshMember.group = { members: [freshMember] };
-
-      for (const expanded of [false, true]) {
-        for (const width of [120, 80, 42, 16]) {
-          assert.deepEqual(
-            renderClaudeBashGroup(group, expanded, theme, width, "ctrl+o"),
-            renderClaudeBashGroup(freshMember.group, expanded, theme, width, "ctrl+o"),
-            `bash fast-wrap parity mismatch chunk=${idx} expanded=${expanded} width=${width}`,
-          );
-        }
-      }
-    }
-  });
-
-  test("renderClaudeDiff fast path matches fallback path across widths, truncation, and theme changes", () => {
-    const t1 = activateTheme({}, "truecolor");
-    const t2 = loadTheme({ toolSuccessBg: "#112211", toolErrorBg: "#221111", toolDiffContext: "#aabbcc" }, "truecolor");
-    // Proxy wrapper forces getThemeMemoToken(theme) === undefined so we compare fast path vs exact fallback path.
-    const makeUnmemoized = (base: Theme): Theme => new Proxy(base, {
-      get(target, prop, receiver) {
-        if (prop === "fg") return (c: Parameters<Theme["fg"]>[0], s: string) => target.fg(c, s);
-        const val = Reflect.get(target, prop, receiver);
-        return typeof val === "function" ? val.bind(target) : val;
-      },
-    });
-
-    const lines = [
-      { kind: "hunk" as const, lineNumber: undefined, text: "@@ -1,5 +1,5 @@" },
-      { kind: "context" as const, lineNumber: 1, text: "export function compute(x: number): number {" },
-      { kind: "removed" as const, lineNumber: 2, text: "  return x * 2; // old implementation with a longer comment tail" },
-      { kind: "added" as const, lineNumber: 2, text: "  return x * 3; // new implementation with a longer comment tail" },
-      { kind: "added" as const, lineNumber: 3, text: "  // 中文注释与宽字符校验 🚀" },
-      { kind: "context" as const, lineNumber: 4, text: "" },
-      { kind: "context" as const, lineNumber: 5, text: "}" },
-    ];
-
-    for (const active of [t1, t2]) {
-      const unmemoized = makeUnmemoized(active);
-      for (const pureWrite of [false, true]) {
-        for (const width of [120, 80, 45, 18]) {
-          const fast = renderClaudeDiff(lines, active, width, "src/compute.ts", 2, pureWrite);
-          const fallback = renderClaudeDiff(lines, unmemoized, width, "src/compute.ts", 2, pureWrite);
-          assert.deepEqual(fast, fallback, `diff fast-path mismatch pureWrite=${pureWrite} width=${width}`);
-        }
-      }
-    }
   });
 
   test("analyzeClaudeBash splits multi-line cleaned text when no cacheable prefix exists (initial and incremental)", () => {

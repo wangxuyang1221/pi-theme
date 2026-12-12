@@ -51,6 +51,33 @@ pnpm run test:claude-code-ui
 pnpm run test:antigravity-ui
 ```
 
+## Theme rendering benchmarks
+
+比较版本时，分别构建各版本自己的 `dist`，在每份检出中使用同一组 `scripts/bench-*.mjs`、锁文件、Node 版本、终端设置和机器。先对基线执行 `--snapshot`，再在各候选版本执行 `--verify-snapshot`。基线与候选交错运行，保留每个主题的分布和各轮均值。以下命令在仓库根目录运行，输出目录由调用者保留。
+
+```bash
+pnpm run build
+export TERM=xterm-256color LANG=en_US.UTF-8
+out=$(mktemp -d)
+pnpm exec node --expose-gc scripts/bench-themes.mjs --snapshot-only --snapshot "$out/base.json"
+# In each candidate checkout, reuse the baseline path.
+pnpm exec node --expose-gc scripts/bench-themes.mjs --snapshot-only --verify-snapshot "$out/base.json"
+pnpm exec node --expose-gc scripts/bench-themes.mjs --no-breakdown --runs 5 --warmup 2 --json "$out/components.json"
+pnpm exec node --expose-gc scripts/bench-theme-host.mjs frames > "$out/frames.jsonl"
+pnpm exec node scripts/bench-theme-rpc.mjs > "$out/rpc.json"
+for probe in mounted write resize; do
+  pnpm exec node --expose-gc scripts/bench-theme-host.mjs "$probe" codex-ui
+done
+for probe in bash host-wrap; do
+  pnpm exec node --expose-gc scripts/bench-theme-host.mjs "$probe" claude-code-ui
+done
+```
+
+- **Components**　宿主已加载。`cold_startup` 重新导入插件并绘制初始界面。首绘使用刚装入的历史记录，分别统计 120、100 和 80 列。稳态遍历组件、连续输入和换肤分开计时。混合流式回放每轮包含 60 次 Bash、30 次 Write/Edit、20 次 Codemode 和 30 次回复更新，Edit 只在结算时展示 Diff。移除 `--no-breakdown` 可定位组件开销，额外计时会影响短帧。CPU 采样可在独立一轮添加 Node 的 `--cpu-prof` 和 `--cpu-prof-dir`。
+- **Host frames**　120 × 40 的 Pi 普通屏或全屏执行更新、布局、屏幕差分和输出，终端只统计写入的字符数。每种组合预热一轮，采样三轮，每轮 100 个稳态帧或 56 个 Bash 流式帧。滚动、输入可见性和终端恢复另按[渲染验收](../.cursor/skills/verify-pi-codex-ui/features/rendering.md)核对。
+- **RPC**　每个样本启动独立 Pi 进程，计时到首个成功的 `get_state` 响应。该路径没有绘制 TUI。上述计时均不含真实终端显示延迟或在线模型响应时间。
+- **Heap**　每个探针启动独立进程，在事件循环让出执行权并强制 GC 三次后采集 V8 `heapUsed`。对比 64 张各 3,800 行的 Write 卡片仍挂载、已卸载和释放会话后的读数。`resize` 单测连续缩窄时的逐帧耗时。`bash` 逐步增长单行至约 4 万字符，`host-wrap` 直接调用 Pi 折行作对照。堆读数与缓存计费、进程常驻内存是不同指标。
+
 ## Terminal acceptance
 
 Linux 和 macOS 的终端旅程使用 Python 3.12 及 pyte。

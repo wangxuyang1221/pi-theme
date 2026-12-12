@@ -1,4 +1,5 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { CodemodeCall, ScriptStatus } from "../../../shared/ui/codemode-model.js";
 import { duration, statusColor } from "../../../shared/ui/codemode-view.js";
 import {
@@ -25,14 +26,9 @@ import {
   type ToolPreview,
 } from "../../../shared/ui/mcp-tool-preview.js";
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
-import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { isNoColor, paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 import { codexToolMarker, colorModeOf, composerSurfaceBgAnsi } from "./codex-palette.js";
-
-const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
-const ELLIPSIS_DOTS_OPTIONS = { ellipsis: "..." } as const;
-const ELLIPSIS_PAD_OPTIONS = { ellipsis: "…", pad: true } as const;
 
 const SCRIPT_LABELS: Record<ScriptStatus, string> = {
   pending: "Preparing",
@@ -130,14 +126,14 @@ export const codexToolPresentation: ToolPresentationSkin = {
         detailBody = `${paint.fg("accent", "List")} ${paint.fg("text", `${noun} (${server})`)}`;
       }
       if (standaloneCall) {
-        return [fitToWidth(`${marker} ${detailBody}`, safeWidth, ELLIPSIS_OPTIONS)];
+        return [fitToWidth(`${marker} ${detailBody}`, safeWidth, { ellipsis: "…" })];
       }
       const heading = fitToWidth(
         `${marker} ${paint.bold(paint.fg("toolTitle", settled ? "Explored" : "Exploring"))}${durSuffix}`,
         safeWidth,
-        ELLIPSIS_OPTIONS,
+        { ellipsis: "…" },
       );
-      return [heading, fitToWidth(`${prefix}${detailBody}`, safeWidth, ELLIPSIS_OPTIONS)];
+      return [heading, fitToWidth(`${prefix}${detailBody}`, safeWidth, { ellipsis: "…" })];
     }
 
     const status = toToolStatus(model.status);
@@ -149,7 +145,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
       return [fitToWidth(
         `${marker} ${paint.bold(paint.fg("toolTitle", model.label))}${argsPart}`,
         safeWidth,
-        ELLIPSIS_OPTIONS,
+        { ellipsis: "…" },
       )];
     }
     const marker = codexMarker(paint, status, "bash");
@@ -157,7 +153,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
     return [fitToWidth(
       `${marker} ${paint.bold(paint.fg("toolTitle", verb))} ${paint.fg("text", model.label)}${argsPart}${durSuffix}`,
       safeWidth,
-      ELLIPSIS_OPTIONS,
+      { ellipsis: "…" },
     )];
   },
 
@@ -172,7 +168,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
       return fitToWidth(
         `${codexMarker(paint, "pending", "bash")} ${paint.bold(paint.fg("toolTitle", "Codemode"))}`,
         width,
-        ELLIPSIS_OPTIONS,
+        { ellipsis: "…" },
       );
     }
     const marker = codexMarker(paint, scriptParentStatus(model), "bash");
@@ -181,13 +177,13 @@ export const codexToolPresentation: ToolPresentationSkin = {
     return fitToWidth(
       `${marker} ${paint.bold(paint.fg("toolTitle", `Codemode · ${SCRIPT_LABELS[model.status]}`))}${durSuffix}`,
       width,
-      ELLIPSIS_OPTIONS,
+      { ellipsis: "…" },
     );
   },
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const lead = width >= 16 ? "  ├ " : "";
-    return fitToWidth(paint.fg("dim", `${lead}${formatSummaryCounts(model)}`), width, ELLIPSIS_OPTIONS);
+    return fitToWidth(paint.fg("dim", `${lead}${formatSummaryCounts(model)}`), width, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -213,9 +209,9 @@ export const codexToolPresentation: ToolPresentationSkin = {
       : ` · ${paint.fg(statusColor(previewStatus), formatRemoteStatusWord(previewStatus))}`;
     const dur = duration(call.durationMs);
     const cost = formatModelCost(call.cost);
-    const meta = dur && cost ? `${dur} · ${cost}` : (dur || cost);
+    const meta = [dur, cost].filter(Boolean).join(" · ");
     const metaPart = meta ? paint.fg("dim", ` · ${meta}`) : "";
-    return fitToWidth(`${branch}${glyph} ${paint.fg("text", label)}${statusTail}${metaPart}`, width, ELLIPSIS_OPTIONS);
+    return fitToWidth(`${branch}${glyph} ${paint.fg("text", label)}${statusTail}${metaPart}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeChildPrefix(depth: number, isLast: boolean, paint: ToolPaint): { first: string; cont: string } {
@@ -229,13 +225,13 @@ export const codexToolPresentation: ToolPresentationSkin = {
 
   formatCodemodeNotice(kind, text, paint, width): string {
     const lead = width >= 16 ? "  " : "";
-    return fitToWidth(`${lead}${paint.fg(kind, text)}`, width, ELLIPSIS_OPTIONS);
+    return fitToWidth(`${lead}${paint.fg(kind, text)}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeOutputHeader(paint: ToolPaint, width: number): { header: string; lineIndent: string } {
     const indent = width >= 16 ? "    " : "";
     return {
-      header: fitToWidth(paint.fg("dim", `${indent}Output to model`), width, ELLIPSIS_OPTIONS),
+      header: fitToWidth(paint.fg("dim", `${indent}Output to model`), width, { ellipsis: "…" }),
       lineIndent: indent,
     };
   },
@@ -272,7 +268,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
         const leftRaw = call
           ? `${isSel ? paint.fg("accent", "›") : " "} ${formatCallName(call)} · ${call.status}`
           : "";
-        const leftFit = fitToWidth(leftRaw, leftW, ELLIPSIS_PAD_OPTIONS);
+        const leftFit = fitToWidth(leftRaw, leftW, { ellipsis: "…", pad: true });
         content.push(`${leftFit}${paint.fg("borderMuted", " │ ")}${bodySlice[i] ?? ""}`);
       }
     } else if (hasNarrowHeader) {
@@ -285,7 +281,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
     }
 
     content.push(paint.fg("dim", footer[0]), paint.fg("dim", footer[1]));
-    const bgAnsi = paint.noColor ? "" : composerSurfaceBgAnsi(paint.theme, false);
+    const bgAnsi = paint.noColor ? "" : composerSurfaceBgAnsi(paint.theme);
 
     if (borderless) {
       return content.slice(0, safeHeight).map((line) => paintOverlayBackground(line, safeWidth, bgAnsi));
@@ -293,22 +289,17 @@ export const codexToolPresentation: ToolPresentationSkin = {
 
     const top = paint.fg("borderMuted", `┌${"─".repeat(Math.max(0, safeWidth - 2))}┐`);
     const bottom = paint.fg("borderMuted", `└${"─".repeat(Math.max(0, safeWidth - 2))}┘`);
-    const borderBar = paint.fg("borderMuted", "│");
-    const visibleContentCount = Math.min(content.length, safeHeight);
-    const out = new Array<string>(visibleContentCount + 2);
-    out[0] = fitToWidth(top, safeWidth, ELLIPSIS_DOTS_OPTIONS);
-    for (let i = 0; i < visibleContentCount; i++) {
-      const fittedInner = fitToWidth(content[i]!, inner, ELLIPSIS_PAD_OPTIONS);
-      const framed = `${borderBar} ${fittedInner} ${borderBar}`;
-      out[i + 1] = fitToWidth(paintOverlayBackground(framed, safeWidth, bgAnsi), safeWidth, ELLIPSIS_DOTS_OPTIONS);
-    }
-    out[visibleContentCount + 1] = fitToWidth(bottom, safeWidth, ELLIPSIS_DOTS_OPTIONS);
-    return out;
+    const middle = content.slice(0, safeHeight).map((line) => {
+      const fittedInner = fitToWidth(line, inner, { ellipsis: "…", pad: true });
+      const framed = `${paint.fg("borderMuted", "│")} ${fittedInner} ${paint.fg("borderMuted", "│")}`;
+      return paintOverlayBackground(framed, safeWidth, bgAnsi);
+    });
+    return [top, ...middle, bottom].map((l) => truncateToWidth(l, safeWidth));
   },
 
   themeFingerprint(theme: Theme, includesSyntax: boolean): string {
     const mode = colorModeOf(theme);
-    const surface = isNoColor() ? "" : composerSurfaceBgAnsi(theme, false);
+    const surface = isNoColor() ? "" : composerSurfaceBgAnsi(theme);
     const syntax = includesSyntax ? getEditSyntaxFingerprint(theme) : "";
     return `${mode}\0${surface}\0${syntax}`;
   },
@@ -337,7 +328,7 @@ function renderCodexExploreNested(
   const heading = fitToWidth(
     `${marker} ${paint.bold(paint.fg("toolTitle", settled ? "Explored" : "Exploring"))}`,
     safeWidth,
-    ELLIPSIS_OPTIONS,
+    { ellipsis: "…" },
   );
   const prefix = safeWidth >= 6 ? paint.fg("dim", "  └ ") : "";
   const indent = safeWidth >= 8 ? "    " : "";
@@ -353,22 +344,21 @@ function renderCodexExploreNested(
       : paint.fg("text", pattern || path || ".");
     detail = `${prefix}${paint.fg("accent", "Search")} ${target}`;
   }
-  const out = [heading, fitToWidth(detail, safeWidth, ELLIPSIS_OPTIONS)];
+  const out = [heading, fitToWidth(detail, safeWidth, { ellipsis: "…" })];
   if (status === "failed" || status === "interrupted") {
     const first = cleanInlineText(rawText.split("\n", 1)[0] ?? "") || `${kind} failed`;
-    out.push(fitToWidth(`${indent}${paint.fg(status === "failed" ? "error" : "warning", first)}`, safeWidth, ELLIPSIS_OPTIONS));
+    out.push(fitToWidth(`${indent}${paint.fg(status === "failed" ? "error" : "warning", first)}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
   const parsed = parseExploreOutput(kind, rawText, details, call.args);
   if (parsed.emptySentinel) {
-    out.push(fitToWidth(`${indent}${paint.fg("dim", parsed.emptySentinel)}`, safeWidth, ELLIPSIS_OPTIONS));
+    out.push(fitToWidth(`${indent}${paint.fg("dim", parsed.emptySentinel)}`, safeWidth, { ellipsis: "…" }));
   } else {
-    const limit = Math.min(5, parsed.bodyLines.length);
-    for (let i = 0; i < limit; i++) {
-      out.push(fitToWidth(`${indent}${paint.fg("dim", cleanTerminalText(parsed.bodyLines[i]!))}`, safeWidth, ELLIPSIS_OPTIONS));
+    for (const line of parsed.bodyLines.slice(0, 5)) {
+      out.push(fitToWidth(`${indent}${paint.fg("dim", cleanTerminalText(line))}`, safeWidth, { ellipsis: "…" }));
     }
     if (parsed.bodyLines.length > 5) {
-      out.push(fitToWidth(`${indent}${paint.fg("dim", `… +${parsed.bodyLines.length - 5} more lines`)}`, safeWidth, ELLIPSIS_OPTIONS));
+      out.push(fitToWidth(`${indent}${paint.fg("dim", `… +${parsed.bodyLines.length - 5} more lines`)}`, safeWidth, { ellipsis: "…" }));
     }
   }
   return out;
@@ -403,20 +393,18 @@ function renderCodexPowerShellNested(
       // Keep plain command text on unsupported grammar.
     }
   }
-  const out = [fitToWidth(`${marker} ${paint.bold(paint.fg("toolTitle", verb))} ${styledCmd}`, safeWidth, ELLIPSIS_OPTIONS)];
+  const out = [fitToWidth(`${marker} ${paint.bold(paint.fg("toolTitle", verb))} ${styledCmd}`, safeWidth, { ellipsis: "…" })];
   const elbow = safeWidth >= 6 ? "  └ " : "";
   const cont = safeWidth >= 6 ? "    " : "";
-  const lines = (rawText.includes("\r") ? rawText.replace(/\r\n/gu, "\n") : rawText)
-    .split("\n")
-    .filter((l) => l.trim().length > 0);
+  const lines = rawText.replace(/\r\n/gu, "\n").split("\n").filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
-    if (status !== "running") out.push(fitToWidth(`${paint.fg("dim", `${elbow}(no output)`)}`, safeWidth, ELLIPSIS_OPTIONS));
+    if (status !== "running") out.push(fitToWidth(`${paint.fg("dim", `${elbow}(no output)`)}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
   const shown = lines.slice(-3);
-  for (let idx = 0; idx < shown.length; idx++) {
-    out.push(fitToWidth(`${paint.fg("dim", idx === 0 ? elbow : cont)}${paint.fg("dim", cleanTerminalText(shown[idx]!))}`, safeWidth, ELLIPSIS_OPTIONS));
-  }
+  shown.forEach((line, idx) => {
+    out.push(fitToWidth(`${paint.fg("dim", idx === 0 ? elbow : cont)}${paint.fg("dim", cleanTerminalText(line))}`, safeWidth, { ellipsis: "…" }));
+  });
   return out;
 }
 
@@ -428,7 +416,7 @@ export function createCodexNestedExtraRenderers(): ReadonlyMap<string, NestedExt
         const rawText = captured ? extractResultText(captured.result.content) : (call.error ?? "");
         return renderCodexExploreNested(kind, call, rawText, captured?.result.details, theme, width);
       },
-      themeFingerprint: (theme) => getToolThemeFingerprint(theme),
+      themeFingerprint: (theme) => `${colorModeOf(theme)}\0${theme.fg("accent", "x")}\0${theme.fg("toolTitle", "x")}`,
     });
   }
   map.set("powershell", {

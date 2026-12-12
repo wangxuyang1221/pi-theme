@@ -21,20 +21,17 @@ const ROW_COLORS: readonly ColorMap[] = [
   { 2: "sky", 3: "mintSky", 4: "mint", 11: "blueViolet", 12: "electricBlue", 13: "googleBlue" },
 ];
 
-const TRUECOLOR_LINES: readonly string[] = [
-  "      \x1b[38;2;219;177;49m▄\x1b[39m\x1b[38;2;230;162;47m▀\x1b[39m\x1b[38;2;242;146;46m▀\x1b[39m\x1b[38;2;240;88;59m▄\x1b[39m    ",
-  "     \x1b[38;2;158;195;69m▀\x1b[39m\x1b[38;2;196;184;58m▀\x1b[39m\x1b[38;2;219;177;49m▀\x1b[39m\x1b[38;2;242;146;46m▀\x1b[39m\x1b[38;2;241;117;58m▀\x1b[39m\x1b[38;2;240;88;59m▀\x1b[39m   ",
-  "    \x1b[38;2;124;194;81m▀\x1b[39m\x1b[38;2;158;195;69m▀\x1b[39m\x1b[38;2;196;184;58m▀\x1b[39m\x1b[38;2;219;177;49m▀\x1b[39m\x1b[38;2;242;146;46m▀\x1b[39m\x1b[38;2;240;88;59m▀\x1b[39m\x1b[38;2;196;91;114m▀\x1b[39m\x1b[38;2;153;93;168m▀\x1b[39m  ",
-  "   \x1b[38;2;109;198;148m▄\x1b[39m\x1b[38;2;124;194;81m▀\x1b[39m\x1b[38;2;158;195;69m▀\x1b[39m    \x1b[38;2;153;93;168m▀\x1b[39m\x1b[38;2;131;115;176m▀\x1b[39m\x1b[38;2;93;124;214m▄\x1b[39m ",
-  "  \x1b[38;2;103;185;244m▄\x1b[39m\x1b[38;2;106;192;196m▀\x1b[39m\x1b[38;2;109;198;148m▀\x1b[39m      \x1b[38;2;93;124;214m▀\x1b[39m\x1b[38;2;56;134;251m▀\x1b[39m\x1b[38;2;66;133;244m▄\x1b[39m",
-];
-
-let cached256: readonly string[] | undefined;
+const cachedByMode = new Map<string, readonly string[]>();
 
 export function renderEmblemLines(mode: ColorMode, noColor: boolean): readonly string[] {
-  if (noColor) return RAW_LINES;
-  if (mode === "truecolor") return TRUECOLOR_LINES;
-  if (cached256) return cached256;
+  const key = noColor ? "nocolor" : mode;
+  const hit = cachedByMode.get(key);
+  if (hit) return hit;
+
+  if (noColor) {
+    cachedByMode.set(key, RAW_LINES);
+    return RAW_LINES;
+  }
 
   const painted = RAW_LINES.map((line, rowIndex) => {
     const colorRow = ROW_COLORS[rowIndex]!;
@@ -61,6 +58,6 @@ export function renderEmblemLines(mode: ColorMode, noColor: boolean): readonly s
     return out;
   });
 
-  cached256 = painted;
+  cachedByMode.set(key, painted);
   return painted;
 }

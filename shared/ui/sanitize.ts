@@ -1,3 +1,4 @@
+import { detachPrefix } from "./text-prefix.js";
 import { cleanInlineText, cleanTerminalText } from "./explore-output.js";
 
 export { cleanInlineText, cleanTerminalText };
@@ -30,65 +31,9 @@ const AUTH_HEADER_RE = /(\bauthorization\s*[:=]\s*)(?:bearer|basic|token)\s+[^\s
 const BEARER_RE = /(\bbearer\s+)[A-Za-z0-9._~+/=-]{8,}/giu;
 const DATA_URI_RE = /\bdata:([a-z0-9.+-]+\/[a-z0-9.+-]+);base64,[A-Za-z0-9+/=]{16,}/giu;
 const REDACTED_URL_SENTINEL = "__PI_REDACTED_SENTINEL__";
+const KEY_START_RE = /[A-Za-z_]/u;
+const KEY_CHAR_RE = /[A-Za-z0-9_.-]/u;
 const SCALAR_STOP_RE = /[\s&,;}\]'"<>)]/u;
-
-const CHAR_KEY_START = 1;
-const CHAR_KEY_CHAR = 2;
-const CHAR_SCALAR_STOP = 4;
-const CHAR_SINGLE_QUOTE_AFTER = 8;
-
-const ASCII_CLASS = new Uint8Array(128);
-for (let c = 0; c < 128; c++) {
-  let flags = 0;
-  if ((c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a) || c === 0x5f) {
-    flags |= CHAR_KEY_START | CHAR_KEY_CHAR;
-  } else if ((c >= 0x30 && c <= 0x39) || c === 0x2e || c === 0x2d) {
-    flags |= CHAR_KEY_CHAR;
-  }
-  if (
-    (c >= 0x09 && c <= 0x0d)
-    || c === 0x20
-    || c === 0x26 // &
-    || c === 0x2c // ,
-    || c === 0x3b // ;
-    || c === 0x7d // }
-    || c === 0x5d // ]
-    || c === 0x27 // '
-    || c === 0x22 // "
-    || c === 0x3c // <
-    || c === 0x3e // >
-    || c === 0x29 // )
-  ) {
-    flags |= CHAR_SCALAR_STOP;
-  }
-  if (
-    c <= 0x20
-    || c === 0x7f
-    || c === 0x2c // ,
-    || c === 0x3b // ;
-    || c === 0x29 // )
-    || c === 0x7d // }
-    || c === 0x5d // ]
-    || c === 0x3e // >
-  ) {
-    flags |= CHAR_SINGLE_QUOTE_AFTER;
-  }
-  ASCII_CLASS[c] = flags;
-}
-
-function isKeyStartCode(code: number): boolean {
-  return code < 128 && (ASCII_CLASS[code]! & CHAR_KEY_START) !== 0;
-}
-
-function isKeyCharCode(code: number): boolean {
-  return code < 128 && (ASCII_CLASS[code]! & CHAR_KEY_CHAR) !== 0;
-}
-
-function isScalarStopAt(text: string, index: number): boolean {
-  const code = text.charCodeAt(index);
-  if (code < 128) return (ASCII_CLASS[code]! & CHAR_SCALAR_STOP) !== 0;
-  return SCALAR_STOP_RE.test(text[index]!);
-}
 
 /** Strip userinfo and sensitive query values from URIs (including custom schemes) in display strings. */
 export function redactUrl(rawUrl: string): string {
@@ -140,161 +85,133 @@ export function redactUrl(rawUrl: string): string {
  * scalar, quoted, and composite (`[...]` / `{...}`) values under secret keys.
  */
 function redactInlineSecrets(text: string): string {
-  let out: string[] | undefined;
+  const out: string[] = [];
   let i = 0;
   let lastFlushed = 0;
   const len = text.length;
 
   while (i < len) {
-    const c = text.charCodeAt(i);
-    let quoteCode = 0;
+    const ch = text[i]!;
+    let quote = "";
     let keyStart = i;
-    if (c === 0x22 || c === 0x27) {
-      quoteCode = c;
+    if (ch === '"' || ch === "'") {
+      quote = ch;
       keyStart = i + 1;
-    } else if (!isKeyStartCode(c) || (i > 0 && isKeyCharCode(text.charCodeAt(i - 1)))) {
+    } else if (!KEY_START_RE.test(ch) || (i > 0 && KEY_CHAR_RE.test(text[i - 1]!))) {
       i++;
       continue;
     }
 
-    if (keyStart >= len || !isKeyStartCode(text.charCodeAt(keyStart))) {
+    if (keyStart >= len || !KEY_START_RE.test(text[keyStart]!)) {
       i++;
       continue;
     }
 
     let keyEnd = keyStart + 1;
     const maxKeyEnd = Math.min(len, keyStart + 64);
-    while (keyEnd < maxKeyEnd && isKeyCharCode(text.charCodeAt(keyEnd))) {
+    while (keyEnd < maxKeyEnd && KEY_CHAR_RE.test(text[keyEnd]!)) {
       keyEnd++;
     }
 
     let p = keyEnd;
-    if (quoteCode !== 0) {
-      if (p >= len || text.charCodeAt(p) !== quoteCode) {
+    if (quote) {
+      if (p >= len || text[p] !== quote) {
         i++;
         continue;
       }
       p++;
     }
 
-    const isJsonQuoted = quoteCode === 0x22;
-    while (p < len) {
-      const ws = text.charCodeAt(p);
-      if (ws === 0x20 || ws === 0x09 || (isJsonQuoted && (ws === 0x0a || ws === 0x0d))) {
-        p++;
-      } else {
-        break;
-      }
+    const isJsonQuoted = quote === '"';
+    while (
+      p < len
+      && (text[p] === " " || text[p] === "\t" || (isJsonQuoted && (text[p] === "\n" || text[p] === "\r")))
+    ) {
+      p++;
     }
-    if (p >= len) {
-      i = quoteCode !== 0 ? i + 1 : keyEnd;
-      continue;
-    }
-    const sep = text.charCodeAt(p);
-    if (sep !== 0x3a && sep !== 0x3d) {
-      i = quoteCode !== 0 ? i + 1 : keyEnd;
+    if (p >= len || (text[p] !== ":" && text[p] !== "=")) {
+      i = quote ? i + 1 : keyEnd;
       continue;
     }
 
     const key = text.slice(keyStart, keyEnd);
     if (!isSecretKey(key)) {
       // Advance only past the key so any secret inside the value (e.g. `Error: token=...`) is still scanned.
-      i = quoteCode !== 0 ? keyEnd + 1 : keyEnd;
+      i = quote ? keyEnd + 1 : keyEnd;
       continue;
     }
 
     p++; // consume ':' or '='
-    while (p < len) {
-      const ws = text.charCodeAt(p);
-      if (ws === 0x20 || ws === 0x09) p++;
-      else break;
-    }
+    while (p < len && (text[p] === " " || text[p] === "\t")) p++;
     // Allow JSON whitespace (including newlines) between a key and its value.
-    if (p < len) {
-      const chAfter = text.charCodeAt(p);
-      if (chAfter === 0x0a || chAfter === 0x0d) {
-        let peek = p;
-        while (peek < len) {
-          const ws = text.charCodeAt(peek);
-          if (ws === 0x20 || ws === 0x09 || ws === 0x0a || ws === 0x0d) peek++;
-          else break;
-        }
-        const nextCode = peek < len ? text.charCodeAt(peek) : 0;
-        if (
-          isJsonQuoted
-          || nextCode === 0x5b
-          || nextCode === 0x7b
-          || nextCode === 0x22
-          || nextCode === 0x27
-        ) {
-          p = peek;
-        } else {
-          i = p;
-          continue;
-        }
+    if (p < len && (text[p] === "\n" || text[p] === "\r")) {
+      let peek = p;
+      while (peek < len && (text[peek] === " " || text[peek] === "\t" || text[peek] === "\n" || text[peek] === "\r")) {
+        peek++;
+      }
+      const nextCh = peek < len ? text[peek] : "";
+      if (isJsonQuoted || nextCh === "[" || nextCh === "{" || nextCh === '"' || nextCh === "'") {
+        p = peek;
+      } else {
+        i = p;
+        continue;
       }
     }
     const valStart = p;
-    if (valStart >= len) {
+    if (valStart >= len || text[valStart] === "\n" || text[valStart] === "\r") {
       i = valStart;
       continue;
     }
-    const firstVal = text.charCodeAt(valStart);
-    if (firstVal === 0x0a || firstVal === 0x0d) {
-      i = valStart;
-      continue;
-    }
-    if (firstVal === 0x5b && text.startsWith("[redacted]", valStart)) {
-      i = valStart + 10;
+    if (text.startsWith("[redacted]", valStart)) {
+      i = valStart + "[redacted]".length;
       continue;
     }
 
+    const firstVal = text[valStart]!;
     let valEnd = valStart;
     let replacement: string;
 
-    if (firstVal === 0x22 || firstVal === 0x27) {
+    if (firstVal === '"' || firstVal === "'") {
       let q = valStart + 1;
-      while (q < len) {
-        const ch = text.charCodeAt(q);
-        if (ch === 0x0a || ch === 0x0d) break;
-        if (ch === 0x5c && q + 1 < len) {
+      while (q < len && text[q] !== "\n" && text[q] !== "\r") {
+        if (text[q] === "\\" && q + 1 < len) {
           q += 2;
           continue;
         }
-        if (ch === firstVal) {
+        if (text[q] === firstVal) {
           q++;
           break;
         }
         q++;
       }
       valEnd = q;
-      replacement = firstVal === 0x22 ? '"[redacted]"' : "'[redacted]'";
-    } else if (firstVal === 0x5b || firstVal === 0x7b) {
+      replacement = `${firstVal}[redacted]${firstVal}`;
+    } else if (firstVal === "[" || firstVal === "{") {
       let q = valStart;
       let depth = 0;
-      let inStr = 0;
+      let inStr = "";
       while (q < len) {
-        const ch = text.charCodeAt(q);
-        if (inStr !== 0) {
-          if (ch === 0x5c && q + 1 < len) {
+        const c = text[q]!;
+        if (inStr) {
+          if (c === "\\" && q + 1 < len) {
             q += 2;
             continue;
           }
-          if (ch === inStr) inStr = 0;
+          if (c === inStr) inStr = "";
           q++;
           continue;
         }
-        if (ch === 0x22 || ch === 0x27) {
-          inStr = ch;
+        if (c === '"' || c === "'") {
+          inStr = c;
           q++;
           continue;
         }
-        if (ch === 0x5b || ch === 0x7b) {
+        if (c === "[" || c === "{") {
           depth++;
           q++;
           continue;
         }
-        if (ch === 0x5d || ch === 0x7d) {
+        if (c === "]" || c === "}") {
           depth--;
           q++;
           if (depth === 0) break;
@@ -303,10 +220,10 @@ function redactInlineSecrets(text: string): string {
         q++;
       }
       valEnd = q;
-      replacement = quoteCode === 0x22 ? '"[redacted]"' : "[redacted]";
+      replacement = quote === '"' ? '"[redacted]"' : "[redacted]";
     } else {
       let q = valStart;
-      while (q < len && !isScalarStopAt(text, q)) q++;
+      while (q < len && !SCALAR_STOP_RE.test(text[q]!)) q++;
       if (q === valStart) {
         i = valStart;
         continue;
@@ -315,13 +232,12 @@ function redactInlineSecrets(text: string): string {
       replacement = "[redacted]";
     }
 
-    if (!out) out = [];
     out.push(text.slice(lastFlushed, valStart), replacement);
     lastFlushed = valEnd;
     i = valEnd;
   }
 
-  if (!out) return text;
+  if (lastFlushed === 0) return text;
   out.push(text.slice(lastFlushed));
   return out.join("");
 }
@@ -336,7 +252,7 @@ function redactUrisInText(text: string): string {
   let match = URI_SCHEME_RE.exec(text);
   if (!match) return text;
 
-  let out: string[] | undefined;
+  const out: string[] = [];
   let lastFlushed = 0;
   const len = text.length;
 
@@ -346,41 +262,26 @@ function redactUrisInText(text: string): string {
       match = URI_SCHEME_RE.exec(text);
       continue;
     }
-    const enclosingSingleQuote = start > 0 && text.charCodeAt(start - 1) === 0x27;
+    const enclosingSingleQuote = start > 0 && text[start - 1] === "'";
     let end = start + match[0].length;
     let parenDepth = 0;
     let bracketDepth = 0;
     while (end < len) {
-      const code = text.charCodeAt(end);
-      if (
-        code <= 0x20
-        || code === 0x22
-        || code === 0x3c
-        || code === 0x3e
-        || code === 0x7f
-        || (code >= 0x80 && URI_STOP_WS_RE.test(text[end]!))
-      ) {
+      const ch = text[end]!;
+      if (ch <= " " || URI_STOP_WS_RE.test(ch) || ch === '"' || ch === "<" || ch === ">") {
         break;
       }
-      if (enclosingSingleQuote && code === 0x27) {
-        if (end + 1 >= len) break;
-        const afterCode = text.charCodeAt(end + 1);
-        if (
-          afterCode < 128
-            ? (ASCII_CLASS[afterCode]! & CHAR_SINGLE_QUOTE_AFTER) !== 0
-            : SINGLE_QUOTE_AFTER_RE.test(text[end + 1]!)
-        ) {
-          break;
-        }
+      if (enclosingSingleQuote && ch === "'" && (end + 1 >= len || SINGLE_QUOTE_AFTER_RE.test(text[end + 1]!))) {
+        break;
       }
-      if (code === 0x28) {
+      if (ch === "(") {
         parenDepth++;
-      } else if (code === 0x29) {
+      } else if (ch === ")") {
         if (parenDepth === 0) break;
         parenDepth--;
-      } else if (code === 0x5b) {
+      } else if (ch === "[") {
         bracketDepth++;
-      } else if (code === 0x5d) {
+      } else if (ch === "]") {
         if (bracketDepth === 0) break;
         bracketDepth--;
       }
@@ -389,7 +290,6 @@ function redactUrisInText(text: string): string {
     const raw = text.slice(start, end);
     const redacted = redactUrl(raw);
     if (redacted !== raw) {
-      if (!out) out = [];
       out.push(text.slice(lastFlushed, start), redacted);
       lastFlushed = end;
     }
@@ -397,97 +297,35 @@ function redactUrisInText(text: string): string {
     match = URI_SCHEME_RE.exec(text);
   }
 
-  if (!out) return text;
+  if (lastFlushed === 0) return text;
   out.push(text.slice(lastFlushed));
   return out.join("");
-}
-
-function hasBearerWordHint(text: string): boolean {
-  const limit = text.length - 6;
-  for (let i = 0; i <= limit; i++) {
-    const c = text.charCodeAt(i);
-    if (c === 0x62 || c === 0x42) { // b/B
-      const c1 = text.charCodeAt(i + 1);
-      if (c1 === 0x65 || c1 === 0x45) { // e/E
-        const c2 = text.charCodeAt(i + 2);
-        const c3 = text.charCodeAt(i + 3);
-        const c4 = text.charCodeAt(i + 4);
-        const c5 = text.charCodeAt(i + 5);
-        if (
-          (c2 === 0x61 || c2 === 0x41)
-          && (c3 === 0x72 || c3 === 0x52)
-          && (c4 === 0x65 || c4 === 0x45)
-          && (c5 === 0x72 || c5 === 0x52)
-        ) {
-          return true;
-        }
-      }
-    }
-  }
-  return false;
-}
-
-/** Single-pass check for clean printable ASCII strings that need neither cleaning nor redaction. */
-function isCleanNonSecretAscii(text: string): boolean {
-  const len = text.length;
-  for (let i = 0; i < len; i++) {
-    const c = text.charCodeAt(i);
-    if (c === 0x3a || c === 0x3d) return false; // ':' or '='
-    if ((c >= 0x20 && c <= 0x7e) || c === 0x0a) continue;
-    return false;
-  }
-  return len < 15 || !hasBearerWordHint(text);
 }
 
 /** Redact common credential patterns in display-only text without altering persisted data. */
 export function redactDisplayText(text: string): string {
   if (!text) return "";
-  let pre = text;
-  const hasColon = pre.includes(":");
-  if (hasColon && pre.includes(";") && pre.includes(",")) {
-    pre = pre.replace(DATA_URI_RE, "data:$1;base64,[omitted]");
-  }
-  if (hasColon && pre.includes("://")) {
-    pre = redactUrisInText(pre);
-  }
-  const hasColonOrEq = hasColon || pre.includes("=");
-  if (hasColonOrEq) {
-    pre = pre.replace(AUTH_HEADER_RE, "$1[redacted]");
-  }
-  if (pre.length >= 15 && hasBearerWordHint(pre)) {
-    pre = pre.replace(BEARER_RE, "$1[redacted]");
-  }
-  if (!hasColonOrEq) {
-    return pre;
-  }
+  const pre = redactUrisInText(text.replace(DATA_URI_RE, "data:$1;base64,[omitted]"))
+    .replace(AUTH_HEADER_RE, "$1[redacted]")
+    .replace(BEARER_RE, "$1[redacted]");
   return redactInlineSecrets(pre);
 }
 
 const UNICODE_LINE_BREAK_RE = /\r\n|[\u000b\u000c\r\u0085\u2028\u2029]/gu;
 
 function normalizeLineSeparators(text: string): string {
-  const len = text.length;
-  let needsNormalize = false;
-  for (let i = 0; i < len; i++) {
-    const c = text.charCodeAt(i);
-    if (c === 0x0d || c === 0x0b || c === 0x0c || c === 0x85 || c === 0x2028 || c === 0x2029) {
-      needsNormalize = true;
-      break;
-    }
-  }
-  return needsNormalize ? text.replace(UNICODE_LINE_BREAK_RE, "\n") : text;
+  return text.replace(UNICODE_LINE_BREAK_RE, "\n");
 }
 
 /** Sanitize and redact external text before terminal width measurement or wrapping. */
 export function sanitizeDisplayText(text: string, maxChars = 65536): string {
-  const sliced = text.length > maxChars ? text.slice(0, maxChars) : text;
-  if (isCleanNonSecretAscii(sliced)) return sliced;
+  const sliced = detachPrefix(text, maxChars);
   return redactDisplayText(cleanTerminalText(normalizeLineSeparators(sliced)));
 }
 
 /** Sanitize and redact a single-line display string. */
 export function sanitizeInlineText(text: string, maxChars = 1024): string {
-  const sliced = text.length > maxChars ? text.slice(0, maxChars) : text;
+  const sliced = detachPrefix(text, maxChars);
   return redactDisplayText(cleanInlineText(normalizeLineSeparators(sliced)));
 }
 
@@ -499,8 +337,6 @@ export interface RedactedSnapshotResult {
 export interface RedactValueOptions {
   readonly maxDepth?: number;
   readonly maxNodes?: number;
-  /** Skip `getOwnPropertyDescriptor` when traversing freshly `JSON.parse()`'d plain data. */
-  readonly trustPlainData?: boolean;
 }
 
 /**
@@ -510,11 +346,10 @@ export interface RedactValueOptions {
 export function redactValueBounded(
   value: unknown,
   maxChars = 4096,
-  options?: RedactValueOptions,
+  options: RedactValueOptions = {},
 ): RedactedSnapshotResult {
-  const maxDepth = options?.maxDepth ?? 12;
-  const maxNodes = options?.maxNodes ?? 2048;
-  const trustPlainData = options?.trustPlainData ?? false;
+  const maxDepth = options.maxDepth ?? 12;
+  const maxNodes = options.maxNodes ?? 2048;
   let remaining = maxChars;
   let nodes = 0;
   let complete = true;
@@ -526,10 +361,9 @@ export function redactValueBounded(
       return "[truncated]";
     }
     if (typeof input === "string") {
-      const clipped = input.length > remaining ? input.slice(0, remaining) : input;
+      const clipped = detachPrefix(input, remaining);
       if (clipped.length < input.length) complete = false;
       remaining -= clipped.length;
-      if (isCleanNonSecretAscii(clipped)) return clipped;
       return redactDisplayText(cleanTerminalText(normalizeLineSeparators(clipped)));
     }
     remaining -= 8;
@@ -558,18 +392,6 @@ export function redactValueBounded(
       return "[object]";
     }
     const out: Record<string, unknown> = Object.create(null);
-    if (trustPlainData) {
-      const record = input as Record<string, unknown>;
-      for (const key in record) {
-        if (remaining <= key.length || nodes > maxNodes) {
-          complete = false;
-          break;
-        }
-        remaining -= key.length;
-        out[key] = isSecretKey(key) ? "[redacted]" : visit(record[key], depth + 1);
-      }
-      return out;
-    }
     for (const key of Object.keys(input)) {
       if (remaining <= key.length || nodes > maxNodes) {
         complete = false;

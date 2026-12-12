@@ -1,7 +1,7 @@
 import { TestKeybindingsManager } from "../../../test-support/keybindings.js";
 import assert from "node:assert/strict";
 import { test, vi } from "vitest";
-import { getSelectListTheme, initTheme, type Theme } from "@earendil-works/pi-coding-agent";
+import { getSelectListTheme, initTheme, Theme } from "@earendil-works/pi-coding-agent";
 import {
   CURSOR_MARKER,
   CombinedAutocompleteProvider,
@@ -49,6 +49,7 @@ test("composer keeps its body and menu separate during native command completion
   assert.equal(editor.onSubmit, submit);
 });
 
+import { getThemeByName } from "../../../node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import { CodexEditor, CodexFooter, CodexHeader } from "../src/components.js";
 
 function createTheme(colorMode: "truecolor" | "256color" = "256color"): Theme {
@@ -400,15 +401,8 @@ test("composer uses the supplied host bindings and restores the module manager a
   assert.equal(getKeybindings(), previous);
 });
 
-test("header caches rendered output per width and theme until invalidated", () => {
-  let fgCalls = 0;
-  let currentTheme = {
-    ...theme,
-    fg(name: string, text: string) {
-      fgCalls++;
-      return theme.fg(name as never, text);
-    },
-  } as Theme;
+test("header skips repaint on stable native palettes and follows changes inside custom themes", () => {
+  let currentTheme = getThemeByName("dark")!;
   const header = new CodexHeader({
     version: "1.9.1",
     cwd: "/Users/pi/Code/app",
@@ -417,24 +411,33 @@ test("header caches rendered output per width and theme until invalidated", () =
     getThinkingLevel: () => "high",
     getTheme: () => currentTheme,
   });
-  const first = header.render(80);
-  const afterFirst = fgCalls;
-  assert.equal(header.render(80), first);
-  assert.equal(fgCalls, afterFirst);
+  const fg = vi.spyOn(Theme.prototype, "fg");
+  try {
+    const first = header.render(80);
+    const afterFirst = fg.mock.calls.length;
+    assert.ok(afterFirst > 0);
+    assert.equal(header.render(80), first);
+    assert.equal(fg.mock.calls.length, afterFirst);
+    currentTheme = getThemeByName("light")!;
+    const second = header.render(80);
+    assert.notEqual(second, first);
+    assert.ok(fg.mock.calls.length > afterFirst);
+    const afterSecond = fg.mock.calls.length;
+    header.invalidate();
+    header.render(80);
+    assert.ok(fg.mock.calls.length > afterSecond);
+  } finally {
+    fg.mockRestore();
+  }
+
+  let accent = 32;
   currentTheme = {
     ...theme,
-    fg(name: string, text: string) {
-      fgCalls++;
-      return theme.fg(name as never, text);
-    },
+    fg: (name, text) => name === "accent" ? `\x1b[${accent}m${text}\x1b[39m` : theme.fg(name, text),
   } as Theme;
-  const second = header.render(80);
-  assert.notEqual(second, first);
-  assert.ok(fgCalls > afterFirst);
-  const afterSecond = fgCalls;
-  header.invalidate();
-  header.render(80);
-  assert.ok(fgCalls > afterSecond);
+  const before = header.render(80);
+  accent = 34;
+  assert.notDeepEqual(header.render(80), before);
 });
 
 test("composer preserves scroll position during completion, avoids wide double-render, and treats newline drafts as non-empty", async () => {

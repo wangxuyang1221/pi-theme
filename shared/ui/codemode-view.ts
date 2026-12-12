@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { inline } from "./codemode-data.js";
 import type { CodemodeCall, CodemodeRow } from "./codemode-model.js";
-import { fitToWidth, measureVisibleWidth, wrapSingleLineFast } from "./layout.js";
+import { fitToWidth, measureVisibleWidth, wrapTextWithAnsiFast } from "./layout.js";
 import {
   createToolPaint,
   formatCompactRemoteArgs,
@@ -23,40 +23,7 @@ const MAX_EXPANDED_TREE_LINES = 120;
 const MIN_EXPANDED_CHILD_LINES = 8;
 const MAX_EXPANDED_CHILD_LINES = 40;
 
-const OUTPUT_HEADER_RE = /^Script (?:completed|failed)\nWall time [^\n]+\n(?:\n)?Output:\n/u;
 const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
-const redactedOutputCache = new WeakMap<CodemodeRow, { revision: number; skinnedTrimmed?: string; unskinnedPayload?: string }>();
-
-function getMemoizedSkinnedPayload(row: CodemodeRow): string {
-  let entry = redactedOutputCache.get(row);
-  if (!entry || entry.revision !== row.revision) {
-    entry = { revision: row.revision };
-    redactedOutputCache.set(row, entry);
-  }
-  if (entry.skinnedTrimmed !== undefined) return entry.skinnedTrimmed;
-  let payload = row.output.replace(OUTPUT_HEADER_RE, "");
-  if (row.outputPath) {
-    const tailA = `\n\n[Full output: ${row.outputPath} (read with offset/limit)]`;
-    const tailB = `\n\n[Full output: ${row.outputPath} (read it with offset/limit)]`;
-    if (payload.endsWith(tailA)) payload = payload.slice(0, -tailA.length);
-    else if (payload.endsWith(tailB)) payload = payload.slice(0, -tailB.length);
-  }
-  const trimmed = redactDisplayText(payload.trim());
-  entry.skinnedTrimmed = trimmed;
-  return trimmed;
-}
-
-function getMemoizedUnskinnedPayload(row: CodemodeRow): string {
-  let entry = redactedOutputCache.get(row);
-  if (!entry || entry.revision !== row.revision) {
-    entry = { revision: row.revision };
-    redactedOutputCache.set(row, entry);
-  }
-  if (entry.unskinnedPayload !== undefined) return entry.unskinnedPayload;
-  const payload = redactDisplayText(row.output.replace(OUTPUT_HEADER_RE, ""));
-  entry.unskinnedPayload = payload;
-  return payload;
-}
 
 export const callLabel = (call: CodemodeCall): string => {
   if (call.model) {
@@ -257,7 +224,14 @@ function renderSkinnedCodemodeTree(
   const outFrame = skin.formatCodemodeOutputHeader(paint, width);
   lines.push(outFrame.header);
 
-  const trimmedPayload = getMemoizedSkinnedPayload(row);
+  let payload = row.output.replace(/^Script (?:completed|failed)\nWall time [^\n]+\n(?:\n)?Output:\n/u, "");
+  if (row.outputPath) {
+    const tailA = `\n\n[Full output: ${row.outputPath} (read with offset/limit)]`;
+    const tailB = `\n\n[Full output: ${row.outputPath} (read it with offset/limit)]`;
+    if (payload.endsWith(tailA)) payload = payload.slice(0, -tailA.length);
+    else if (payload.endsWith(tailB)) payload = payload.slice(0, -tailB.length);
+  }
+  const trimmedPayload = redactDisplayText(payload.trim());
   const outWidth = Math.max(1, width - outFrame.lineIndent.length);
   if (!trimmedPayload) {
     lines.push(`${outFrame.lineIndent}${paint.fg("dim", row.status === "running" ? "Waiting for script output…" : "(No output)")}`);
@@ -358,7 +332,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
     lines.push(theme.fg(color, `  ! ${redactDisplayText(inline(diagnostic)) || scriptLabels[row.status]}`));
   }
   lines.push(theme.fg("dim", "  Output to model"));
-  const payload = getMemoizedUnskinnedPayload(row);
+  const payload = redactDisplayText(row.output.replace(/^Script (?:completed|failed)\nWall time [^\n]+\n(?:\n)?Output:\n/u, ""));
   // Preview extraction stops at the visible budget, rather than splitting every line.
   const limit = expanded ? 16 : 2;
   let offset = 0;
@@ -429,16 +403,5 @@ export function renderInspector(
 }
 
 export function wrapDetail(lines: readonly string[], width: number): string[] {
-  const safeWidth = Math.max(1, width);
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.length === 0) {
-      out.push("");
-    } else {
-      const wrapped = wrapSingleLineFast(line, safeWidth);
-      for (let j = 0; j < wrapped.length; j++) out.push(wrapped[j]!);
-    }
-  }
-  return out;
+  return lines.flatMap((line) => wrapTextWithAnsiFast(line, Math.max(1, width)));
 }

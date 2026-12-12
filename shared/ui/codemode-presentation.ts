@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import {
+  highlightCode,
   type BashToolDetails,
   type ReadToolDetails,
   type Theme,
@@ -30,12 +31,10 @@ import {
   type NestedExtraRenderer,
   type PreviewStatus,
   type ToolPresentationSkin,
-  type ToolPreview,
 } from "./mcp-tool-preview.js";
 import { renderRemotePreviewBody } from "./mcp-tool-renderers.js";
 import { redactDisplayText, redactValueBounded } from "./sanitize.js";
-import { getHighlightGrammarEpoch, highlightCodeBlockCached } from "./syntax-palette.js";
-import { getThemeMemoToken, getToolThemeFingerprint } from "./theme-fingerprint.js";
+import { getToolThemeFingerprint } from "./theme-fingerprint.js";
 import { isNoColor } from "./tool-preview-lines.js";
 
 type ToolRenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
@@ -44,19 +43,6 @@ const defaultHints = hostKeybindingHints({});
 const MAX_SCRIPT_HIGHLIGHT_LINES = 2000;
 const MAX_HIGHLIGHT_LINE_CHARS = 4096;
 const MAX_NATIVE_NESTED_TEXT = 8192;
-
-const themeKeyIntern = new Map<string, string>();
-let nextThemeKeyId = 1;
-const themeBaseCache = new WeakMap<object, Map<string, string>>();
-
-function internThemeKey(full: string): string {
-  let id = themeKeyIntern.get(full);
-  if (id === undefined) {
-    id = `t${nextThemeKeyId++}`;
-    themeKeyIntern.set(full, id);
-  }
-  return id;
-}
 
 /**
  * Value fingerprint of the hints that codemode rows and nested renderers can show. Nested
@@ -73,26 +59,6 @@ export const themeKey = (
   skin?: ToolPresentationSkin,
   extraFingerprint = "",
 ): string => {
-  const token = getThemeMemoToken(theme);
-  if (token) {
-    const noColor = isNoColor() ? "1" : "0";
-    const appearance = theme.appearance ?? "";
-    const boldSample = theme.bold("x");
-    const grammar = includesDiff ? getHighlightGrammarEpoch(theme) : "";
-    const slot = `${skin?.cacheId ?? ""}\0${includesDiff ? "1" : "0"}\0${noColor}\0${appearance}\0${boldSample}\0${grammar}`;
-    let bySlot = themeBaseCache.get(token);
-    let baseId = bySlot?.get(slot);
-    if (baseId === undefined) {
-      const skinFp = skin ? `${skin.cacheId}\0${skin.themeFingerprint(theme, includesDiff)}` : "";
-      baseId = internThemeKey(getToolThemeFingerprint(theme, { syntax: includesDiff, extra: skinFp }));
-      if (!bySlot) {
-        bySlot = new Map();
-        themeBaseCache.set(token, bySlot);
-      }
-      bySlot.set(slot, baseId);
-    }
-    return extraFingerprint ? `${baseId}\0${extraFingerprint}` : baseId;
-  }
   const skinFp = skin ? `${skin.cacheId}\0${skin.themeFingerprint(theme, includesDiff)}` : "";
   const extra = extraFingerprint ? `${skinFp}\0${extraFingerprint}` : skinFp;
   return getToolThemeFingerprint(theme, { syntax: includesDiff, extra });
@@ -110,13 +76,6 @@ function mapCallStatusToPreview(status: CodemodeCall["status"]): PreviewStatus {
 export class CodemodePresentation {
   private cache = new ToolRenderCache({ layoutBytes: 4 * 1024 * 1024, countBytes: 128 * 1024 });
   private scope = this.cache.scope();
-  private generation = 0;
-  private inspectorGeneration = 0;
-  private extraFpCache = new WeakMap<CodemodeRow, { revision: number; themeToken: object; noColor: boolean; appearance: string; fp: string }>();
-  private extraRendererFpCache = new WeakMap<NestedExtraRenderer, { themeToken: object; noColor: boolean; appearance: string; grammar: string; fp: string }>();
-  private childRenderCache = new WeakMap<CodemodeCall, { generation: number; callRev: number; capRev: number | undefined; width: number; cwd: string; themeFp: string; hintKey: string; lines: string[] }>();
-  private nestedRemotePreviews = new WeakMap<CodemodeCall, { callRev: number; capRev: number | undefined; preview: ToolPreview }>();
-  private nestedMutationStates = new WeakMap<CodemodeCall, Record<string, unknown>>();
 
   constructor(
     readonly store: CodemodeStore,
@@ -126,46 +85,27 @@ export class CodemodePresentation {
     private readonly nestedExtras?: ReadonlyMap<string, NestedExtraRenderer>,
   ) {}
 
-  get cacheGeneration(): number {
-    return this.generation;
+  private inspectorRevision = 0;
+
+  clearInspector(): void {
+    this.inspectorRevision++;
   }
 
   clear(): void {
-    this.generation++;
-    this.inspectorGeneration++;
     this.cache.clear();
     this.scope = this.cache.scope();
-    this.childRenderCache = new WeakMap();
-    this.nestedRemotePreviews = new WeakMap();
-    this.nestedMutationStates = new WeakMap();
-  }
-
-  /** Invalidate only /inspect detail entries without wiping unrelated session codemode trees. */
-  clearInspector(): void {
-    this.inspectorGeneration++;
   }
 
   stats() {
     return this.cache.stats();
   }
 
+  rowThemeKey(theme: Theme, row: CodemodeRow, expanded: boolean): string {
+    return themeKey(theme, expanded, this.skin, this.extraThemeFingerprint(theme, row, expanded));
+  }
+
   private extraThemeFingerprint(theme: Theme, row: CodemodeRow, expanded: boolean): string {
     if (!expanded || !this.nestedExtras || this.nestedExtras.size === 0) return "";
-    const themeToken = getThemeMemoToken(theme);
-    const noColor = isNoColor();
-    const appearance = themeToken ? (theme.appearance ?? "") : "";
-    if (themeToken) {
-      const cached = this.extraFpCache.get(row);
-      if (
-        cached
-        && cached.revision === row.revision
-        && cached.themeToken === themeToken
-        && cached.noColor === noColor
-        && cached.appearance === appearance
-      ) {
-        return cached.fp;
-      }
-    }
     const parts: string[] = [];
     const seen = new Set<string>();
     for (const call of row.calls) {
@@ -176,37 +116,7 @@ export class CodemodePresentation {
         parts.push(`${call.name}:${renderer.themeFingerprint(theme)}`);
       }
     }
-    const fp = parts.length > 0 ? internThemeKey(parts.join("\0")) : "";
-    if (themeToken) {
-      this.extraFpCache.set(row, { revision: row.revision, themeToken, noColor, appearance, fp });
-    }
-    return fp;
-  }
-
-  private getExtraRendererFp(
-    renderer: NestedExtraRenderer,
-    theme: Theme,
-    themeToken: object | undefined,
-    noColor: boolean,
-    appearance: string,
-    grammar: string,
-  ): string {
-    if (themeToken !== undefined) {
-      const cached = this.extraRendererFpCache.get(renderer);
-      if (
-        cached
-        && cached.themeToken === themeToken
-        && cached.noColor === noColor
-        && cached.appearance === appearance
-        && cached.grammar === grammar
-      ) {
-        return cached.fp;
-      }
-      const fp = renderer.themeFingerprint(theme);
-      this.extraRendererFpCache.set(renderer, { themeToken, noColor, appearance, grammar, fp });
-      return fp;
-    }
-    return renderer.themeFingerprint(theme);
+    return parts.join("\0");
   }
 
   tree(
@@ -219,49 +129,30 @@ export class CodemodePresentation {
     hints: HostKeybindingHints = defaultHints,
     section: CodemodeTreeSection = "full",
   ): string[] {
-    // Result cache eviction can make an earlier child's body unavailable without changing its status.
     const hintKey = hintsKey(hints);
-    const extraFp = this.extraThemeFingerprint(theme, row, expanded);
-    const treeThemeFp = themeKey(theme, expanded, this.skin, extraFp);
     const key = [
       "tree",
       section,
       this.scope.identity(row),
       row.generation,
       row.revision,
-      expanded || row.failures.size > 0 ? row.resultsRevision : 0,
       width,
       expanded,
       cwd,
       expandHint,
-      treeThemeFp,
+      this.rowThemeKey(theme, row, expanded),
       hintKey,
     ].join("\0");
-    return this.scope.lines(key, () => {
-      let cachedNoSyntaxKey: string | undefined;
-      let cachedWithSyntaxKey: string | undefined;
-      const memoToken = getThemeMemoToken(theme);
-      const noColor = isNoColor();
-      const appearance = memoToken ? (theme.appearance ?? "") : "";
-      const grammar = memoToken ? getHighlightGrammarEpoch(theme) : "";
-      return renderCodemodeTree(row, {
-        theme,
-        width,
-        expanded,
-        expandHint,
-        skin: this.skin,
-        section,
-        resolveCallStatus: (call) => resolveCodemodeCallPreviewStatus(call, this.store.results.get(call.id)?.result.details),
-        child: (call, available, colors) => {
-          const baseProvider = (includesSyntax: boolean) => {
-            if (colors !== theme) return themeKey(colors, includesSyntax, this.skin);
-            if (includesSyntax) return (cachedWithSyntaxKey ??= themeKey(theme, true, this.skin));
-            return (cachedNoSyntaxKey ??= themeKey(theme, false, this.skin));
-          };
-          return this.childWithThemeCache(call, available, colors, cwd, hints, hintKey, baseProvider, colors === theme ? memoToken : getThemeMemoToken(colors), noColor, appearance, grammar);
-        },
-      });
-    });
+    return this.scope.lines(key, () => renderCodemodeTree(row, {
+      theme,
+      width,
+      expanded,
+      expandHint,
+      skin: this.skin,
+      section,
+      resolveCallStatus: (call) => resolveCodemodeCallPreviewStatus(call, this.store.results.get(call.id)?.result.details),
+      child: (call, available, colors) => this.child(call, available, colors, cwd, hints, hintKey),
+    }));
   }
 
   child(
@@ -272,40 +163,7 @@ export class CodemodePresentation {
     hints: HostKeybindingHints = defaultHints,
     hintKey = hintsKey(hints),
   ): string[] {
-    const memoToken = getThemeMemoToken(theme);
-    const noColor = isNoColor();
-    const appearance = memoToken ? (theme.appearance ?? "") : "";
-    const grammar = memoToken ? getHighlightGrammarEpoch(theme) : "";
-    return this.childWithThemeCache(
-      call,
-      width,
-      theme,
-      cwd,
-      hints,
-      hintKey,
-      (includesSyntax) => themeKey(theme, includesSyntax, this.skin),
-      memoToken,
-      noColor,
-      appearance,
-      grammar,
-    );
-  }
-
-  private childWithThemeCache(
-    call: CodemodeCall,
-    width: number,
-    theme: Theme,
-    cwd: string,
-    hints: HostKeybindingHints,
-    hintKey: string,
-    resolveBaseThemeKey: (includesSyntax: boolean) => string,
-    memoToken: object | undefined,
-    noColor: boolean,
-    appearance: string,
-    grammar: string,
-  ): string[] {
     const captured = this.store.results.get(call.id);
-    const capRev = captured?.revision;
     const extraRenderer = this.nestedExtras?.get(call.name);
     const isRemote = isRemoteTool(call.name);
     const includesSyntax =
@@ -315,31 +173,19 @@ export class CodemodePresentation {
       || call.name === "read"
       || call.name === "powershell"
       || isRemote;
-    const baseThemeFp = resolveBaseThemeKey(includesSyntax);
-    const extraFp = extraRenderer
-      ? this.getExtraRendererFp(extraRenderer, theme, memoToken, noColor, appearance, grammar)
-      : "";
-    const fullThemeFp = extraFp ? `${baseThemeFp}\0${extraFp}` : baseThemeFp;
+    const extraFp = extraRenderer ? extraRenderer.themeFingerprint(theme) : "";
+    const key = [
+      "child",
+      this.scope.identity(call),
+      cwd,
+      call.revision,
+      captured?.revision ?? "missing",
+      width,
+      themeKey(theme, includesSyntax, this.skin, extraFp),
+      hintKey,
+    ].join("\0");
 
-    if (memoToken !== undefined) {
-      const fast = this.childRenderCache.get(call);
-      if (
-        fast
-        && fast.generation === this.generation
-        && fast.callRev === call.revision
-        && fast.capRev === capRev
-        && fast.width === width
-        && fast.cwd === cwd
-        && fast.themeFp === fullThemeFp
-        && fast.hintKey === hintKey
-      ) {
-        return fast.lines;
-      }
-    }
-
-    const key = `child\0${this.scope.identity(call)}\0${call.revision}\0${capRev ?? "missing"}\0${width}\0${fullThemeFp}\0${hintKey}`;
-
-    const lines = this.scope.lines(key, () => {
+    return this.scope.lines(key, () => {
       const paint = createToolPaint(theme);
       const costPart = call.cost ? ` · ${formatModelCost(call.cost)}` : "";
       const heading = paint.fg(
@@ -358,31 +204,23 @@ export class CodemodePresentation {
       // 2. Nested MCP & MCP resource calls (and historical tool_search) reuse the shared preview
       // even when raw child results were evicted or restored from metadata only.
       if (isRemote && this.skin) {
-        const capRev = captured?.revision;
-        let cachedPreview = this.nestedRemotePreviews.get(call);
-        let preview: ToolPreview;
-        if (cachedPreview && cachedPreview.callRev === call.revision && cachedPreview.capRev === capRev) {
-          preview = cachedPreview.preview;
-        } else {
-          const rawContent = captured
-            ? captured.result.content
-            : (call.error ? [{ type: "text" as const, text: call.error }] : []);
-          // Let shared classifyRemoteFailureStatus classify timeout/abort errors instead of forcing "failed".
-          const statusOverride = call.status === "error" ? undefined : mapCallStatusToPreview(call.status);
-          preview = prepareRemotePreview({
-            toolName: call.name,
-            args: call.args,
-            result: { content: rawContent, details: captured?.result.details },
-            isPartial: call.status === "running",
-            isError: call.status === "error" || call.status === "cancelled",
-            executionStarted: true,
-            durationMs: call.durationMs,
-            showImages: false,
-            statusOverride,
-            availability: captured ? (captured.complete ? "complete" : "limited") : "missing",
-          });
-          this.nestedRemotePreviews.set(call, { callRev: call.revision, capRev, preview });
-        }
+        const rawContent = captured
+          ? captured.result.content
+          : (call.error ? [{ type: "text" as const, text: call.error }] : []);
+        // Let shared classifyRemoteFailureStatus classify timeout/abort errors instead of forcing "failed".
+        const statusOverride = call.status === "error" ? undefined : mapCallStatusToPreview(call.status);
+        const preview = prepareRemotePreview({
+          toolName: call.name,
+          args: call.args,
+          result: { content: rawContent, details: captured?.result.details },
+          isPartial: call.status === "running",
+          isError: call.status === "error" || call.status === "cancelled",
+          executionStarted: true,
+          durationMs: call.durationMs,
+          showImages: false,
+          statusOverride,
+          availability: captured ? (captured.complete ? "complete" : "limited") : "missing",
+        });
         const head = this.skin.heading(preview, paint, width, "tree");
         const body = renderRemotePreviewBody({
           preview,
@@ -418,9 +256,8 @@ export class CodemodePresentation {
           lines.push(paint.fg("dim", call.status === "running" ? "Running…" : "Raw result unavailable; history or cache limit"));
         } else {
           const prefix = redactDisplayText(captured.result.content.map((block) => clean(block.text, 8192)).join("\n"));
-          const prefixLines = prefix.split("\n");
-          for (let i = 0; i < Math.min(16, prefixLines.length); i++) lines.push(prefixLines[i]!);
-          if (!captured.complete || prefixLines.length > 16) {
+          for (const line of prefix.split("\n").slice(0, 16)) lines.push(line);
+          if (!captured.complete || prefix.split("\n").length > 16) {
             lines.push(paint.fg("dim", "Preview limited; inspect captured output"));
           }
         }
@@ -477,16 +314,11 @@ export class CodemodePresentation {
       if (call.name === "edit" || call.name === "write") {
         const renderer = this.natives.get(call.name);
         if (renderer?.renderCall && renderer.renderResult) {
-          let nestedState = this.nestedMutationStates.get(call);
-          if (!nestedState) {
-            nestedState = {};
-            this.nestedMutationStates.set(call, nestedState);
-          }
           const context: ToolRenderContext = {
             ...hints,
             toolCallId: call.id,
             args: call.args,
-            state: nestedState,
+            state: {},
             lastComponent: undefined,
             cwd,
             executionStarted: true,
@@ -506,29 +338,12 @@ export class CodemodePresentation {
             theme,
             context,
           );
-          const out = [...a.render(width), ...b.render(width)];
-          // Release ephemeral components so nested state retains only bounded parsed diff metadata.
-          nestedState.callComponent = undefined;
-          nestedState.resultRenderComponent = undefined;
-          return out;
+          return [...a.render(width), ...b.render(width)];
         }
       }
 
       return wrapDetail(fallback(), width);
     });
-    if (memoToken !== undefined) {
-      this.childRenderCache.set(call, {
-        generation: this.generation,
-        callRev: call.revision,
-        capRev,
-        width,
-        cwd,
-        themeFp: fullThemeFp,
-        hintKey,
-        lines,
-      });
-    }
-    return lines;
   }
 
   detail(
@@ -545,7 +360,9 @@ export class CodemodePresentation {
       (state.tab === "Script" && Boolean(this.skin))
       || (state.tab === "Output" && Boolean(this.skin))
       || (state.tab === "Calls" && (
-        call?.name === "edit"
+        call?.name === "read"
+        || call?.name === "powershell"
+        || call?.name === "edit"
         || call?.name === "write"
         || call?.name === "bash"
         || (call ? isRemoteTool(call.name) : false)
@@ -553,7 +370,8 @@ export class CodemodePresentation {
     const hintKey = hintsKey(hints);
     const key = [
       "inspect",
-      this.inspectorGeneration,
+      this.inspectorRevision,
+      cwd,
       this.scope.identity(row),
       state.tab,
       state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision,
@@ -573,7 +391,7 @@ export class CodemodePresentation {
           let styled: readonly string[] = highlightable;
           if (safeForHighlight) {
             try {
-              styled = highlightCodeBlockCached(highlightable, "javascript", theme);
+              styled = highlightCode(highlightable.join("\n"), "javascript");
             } catch {
               styled = highlightable;
             }

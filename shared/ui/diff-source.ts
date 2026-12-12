@@ -1,22 +1,11 @@
 /** Remove terminal controls from one source line, before highlighting or padding. */
 export function sanitizeDiffSource(text: string): string {
-  const len = text.length;
-  let cursor = 0;
-  while (cursor < len) {
-    const code = text.charCodeAt(cursor);
-    if ((code >= 32 && code < 127) || code >= 160 || code === 9 || code === 10) {
-      cursor++;
-      continue;
-    }
-    break;
-  }
-  if (cursor === len) return text;
-
   const visible: string[] = [];
   let start = 0;
-  while (cursor < len) {
+  let cursor = 0;
+  while (cursor < text.length) {
     const code = text.charCodeAt(cursor);
-    if ((code >= 32 && code < 127) || code >= 160 || code === 9 || code === 10) {
+    if (code === 9 || code === 10 || code >= 32 && code < 127 || code >= 160) {
       cursor++;
       continue;
     }

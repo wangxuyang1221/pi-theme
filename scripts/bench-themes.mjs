@@ -4,19 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-// Isolate terminal color/motion env vars BEFORE importing host pi-tui / pi-coding-agent
-// so inherited FORCE_COLOR / NO_COLOR never leaks into module-init chalk/color detection.
-for (const key of [
-  "NO_COLOR",
-  "FORCE_COLOR",
-  "CLICOLOR",
-  "CLICOLOR_FORCE",
-  "REDUCED_MOTION",
-  "CODEX_REDUCED_MOTION",
-  "ANTIGRAVITY_REDUCED_MOTION",
-]) {
-  delete process.env[key];
-}
+import "./bench-theme-env.mjs";
 
 const {
   AssistantMessageComponent,
@@ -29,6 +17,7 @@ const {
   BENCH_CWD,
   BENCH_HOME,
   THEME_SPECS,
+  emitTextDelta,
   VirtualClock,
   buildFixtureBank,
   createThemeSession,
@@ -65,9 +54,9 @@ function parseArgs(argv) {
     } else if (arg === "--workloads" || arg === "--only") {
       opts.workloads = argv[++i].split(",").map((s) => s.trim()).filter(Boolean);
     } else if (arg === "--runs") {
-      opts.runs = Math.max(1, Number.parseInt(argv[++i], 10));
+      opts.runs = Number(argv[++i]);
     } else if (arg === "--warmup") {
-      opts.warmup = Math.max(0, Number.parseInt(argv[++i], 10));
+      opts.warmup = Number(argv[++i]);
     } else if (arg === "--snapshot") {
       opts.snapshotPath = resolve(argv[++i]);
     } else if (arg === "--verify-snapshot") {
@@ -89,13 +78,17 @@ function parseArgs(argv) {
         "  --verify-snapshot <path>   Verify 100% byte-exact match against snapshot JSON",
         "  --snapshot-only            Skip timing benchmarks and only run snapshot/verify",
         "  --json <path>              Write full benchmark results JSON",
-        "  --no-breakdown             Omit per-component breakdown table",
+        "  --no-breakdown             Disable per-component timers and table",
       ].join("\n"));
       process.exit(0);
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
+  if (!Number.isInteger(opts.runs) || opts.runs < 1 || !Number.isInteger(opts.warmup) || opts.warmup < 0) throw new Error("Expected integer counts");
+  if (!opts.workloads.length) throw new Error("Select at least one workload");
+  if (opts.skipBench && !opts.snapshotPath && !opts.verifySnapshotPath) throw new Error("Missing snapshot path");
+  if (opts.snapshotPath && opts.verifySnapshotPath) throw new Error("Capture and verification must run separately");
   return opts;
 }
 
@@ -113,7 +106,7 @@ function percentile(sorted, p) {
   return sorted[idx];
 }
 
-function summarizeSamples(samplesMs, runMeansMs, heapDeltasBytes) {
+function summarizeSamples(samplesMs, runMeansMs) {
   const sorted = [...samplesMs].sort((a, b) => a - b);
   const sum = sorted.reduce((acc, v) => acc + v, 0);
   const meanMs = sorted.length > 0 ? sum / sorted.length : 0;
@@ -122,7 +115,6 @@ function summarizeSamples(samplesMs, runMeansMs, heapDeltasBytes) {
   const p99Ms = percentile(sorted, 99);
   const minMs = sorted[0] ?? 0;
   const maxMs = sorted[sorted.length - 1] ?? 0;
-  const opsPerSec = meanMs > 0 ? 1000 / meanMs : 0;
 
   let cvPct = 0;
   if (runMeansMs.length > 1) {
@@ -130,10 +122,6 @@ function summarizeSamples(samplesMs, runMeansMs, heapDeltasBytes) {
     const variance = runMeansMs.reduce((a, b) => a + (b - rm) ** 2, 0) / runMeansMs.length;
     cvPct = rm > 0 ? (Math.sqrt(variance) / rm) * 100 : 0;
   }
-
-  const avgHeapDeltaKb = heapDeltasBytes.length > 0
-    ? (heapDeltasBytes.reduce((a, b) => a + b, 0) / heapDeltasBytes.length) / 1024
-    : 0;
 
   return {
     samples: sorted.length,
@@ -143,9 +131,7 @@ function summarizeSamples(samplesMs, runMeansMs, heapDeltasBytes) {
     p99Ms: +p99Ms.toFixed(4),
     minMs: +minMs.toFixed(4),
     maxMs: +maxMs.toFixed(4),
-    opsPerSec: +opsPerSec.toFixed(1),
     cvPct: +cvPct.toFixed(2),
-    heapDeltaKb: +avgHeapDeltaKb.toFixed(1),
     runMeansMs: runMeansMs.map((v) => +v.toFixed(4)),
   };
 }
@@ -168,55 +154,12 @@ function hashLines(lines) {
   return hash.digest("hex");
 }
 
-function withCleanEnv(overrides, fn) {
-  const keys = ["HOME", "NO_COLOR", "FORCE_COLOR", "REDUCED_MOTION", "CODEX_REDUCED_MOTION", "ANTIGRAVITY_REDUCED_MOTION"];
-  const saved = new Map();
-  for (const key of keys) {
-    saved.set(key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined);
-  }
+function withColorMode(noColor, run) {
+  if (noColor) process.env.NO_COLOR = "1";
   try {
-    process.env.HOME = BENCH_HOME;
-    delete process.env.NO_COLOR;
-    delete process.env.FORCE_COLOR;
-    delete process.env.REDUCED_MOTION;
-    delete process.env.CODEX_REDUCED_MOTION;
-    delete process.env.ANTIGRAVITY_REDUCED_MOTION;
-    for (const [k, v] of Object.entries(overrides)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    return fn();
+    run();
   } finally {
-    for (const [key, val] of saved.entries()) {
-      if (val === undefined) delete process.env[key];
-      else process.env[key] = val;
-    }
-  }
-}
-
-async function withCleanEnvAsync(overrides, fn) {
-  const keys = ["HOME", "NO_COLOR", "FORCE_COLOR", "REDUCED_MOTION", "CODEX_REDUCED_MOTION", "ANTIGRAVITY_REDUCED_MOTION"];
-  const saved = new Map();
-  for (const key of keys) {
-    saved.set(key, Object.prototype.hasOwnProperty.call(process.env, key) ? process.env[key] : undefined);
-  }
-  try {
-    process.env.HOME = BENCH_HOME;
     delete process.env.NO_COLOR;
-    delete process.env.FORCE_COLOR;
-    delete process.env.REDUCED_MOTION;
-    delete process.env.CODEX_REDUCED_MOTION;
-    delete process.env.ANTIGRAVITY_REDUCED_MOTION;
-    for (const [k, v] of Object.entries(overrides)) {
-      if (v === undefined) delete process.env[k];
-      else process.env[k] = v;
-    }
-    return await fn();
-  } finally {
-    for (const [key, val] of saved.entries()) {
-      if (val === undefined) delete process.env[key];
-      else process.env[key] = val;
-    }
   }
 }
 
@@ -225,13 +168,11 @@ let coldImportSeq = 0;
 async function benchmarkColdStartup(spec, themes, themeModule, clock, runs, warmup) {
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const baseUrl = pathToFileURL(spec.distPath).href;
 
   for (let r = -warmup; r < runs; r++) {
     clock.reset(0);
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
     const t0 = nowNs();
     const mod = await import(`${baseUrl}?cold=${++coldImportSeq}`);
     const session = createThemeSession(mod.default, spec, themes, themeModule);
@@ -239,7 +180,6 @@ async function benchmarkColdStartup(spec, themes, themeModule, clock, runs, warm
     const eLines = session.editor.render(120);
     const fLines = session.footer.render(120);
     const elapsedMs = nsToMs(nowNs() - t0);
-    const heapAfter = process.memoryUsage().heapUsed;
     // Prevent dead-code elimination
     if (hLines.length + eLines.length + fLines.length === 0) {
       throw new Error(`Empty initial chrome render for ${spec.id}`);
@@ -248,61 +188,55 @@ async function benchmarkColdStartup(spec, themes, themeModule, clock, runs, warm
     if (r >= 0) {
       samples.push(elapsedMs);
       runMeans.push(elapsedMs);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
     }
   }
   return {
     unit: "ms/startup",
-    opsLabel: "startups/s",
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
   };
 }
 
-async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, runs, warmup) {
+// Use one traversal for cold paint, steady frames and palette switches. Disable
+// per-component timers for comparisons so clock reads do not dominate small frames.
+function components(session, state) {
+  const chrome = ["header", "working", "editor", "footer"]
+    .map(category => ({ category, component: session[category] }))
+    .filter(item => item.component);
+  return chrome.concat(state.transcript);
+}
+
+function renderComponents(entries, width, categories) {
+  let lines = 0;
+  for (const { component, category } of entries) {
+    const start = categories ? nowNs() : 0n;
+    lines += component.render(width).length;
+    if (categories) categories.set(category, (categories.get(category) ?? 0n) + nowNs() - start);
+  }
+  if (!lines) throw new Error("Empty component pass");
+}
+
+async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, runs, warmup, breakdown) {
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const passTotals = { cold120: 0, resize100: 0, resize80: 0 };
   const categoryNs = new Map();
   let measuredCount = 0;
   const baseUrl = pathToFileURL(spec.distPath).href;
 
-  const addCat = (cat, deltaNs) => {
-    categoryNs.set(cat, (categoryNs.get(cat) ?? 0n) + deltaNs);
-  };
 
   for (let r = -warmup; r < runs; r++) {
     clock.reset(1000);
-    // Load a fresh module instance per iteration outside the timed window so module-level caches
-    // start genuinely cold with zero warmup pollution across runs.
+    // Reset extension-local state only. Node, Pi and their caches stay warm.
     const freshMod = await import(`${baseUrl}?coldrender=${++coldImportSeq}`);
     const session = createThemeSession(freshMod.default, spec, themes, themeModule);
     const state = populateRealisticSession(session, fixtures);
 
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
 
+    const entries = components(session, state);
     const measurePass = (width, recordBreakdown) => {
       const p0 = nowNs();
-      let totalLines = 0;
-      const chromeEntries = [
-        ["header", session.header],
-        ["working", session.working],
-        ["editor", session.editor],
-        ["footer", session.footer],
-      ];
-      for (const [name, comp] of chromeEntries) {
-        if (!comp) continue;
-        const c0 = recordBreakdown ? nowNs() : 0n;
-        totalLines += comp.render(width).length;
-        if (recordBreakdown) addCat(name, nowNs() - c0);
-      }
-      for (const item of state.transcript) {
-        const c0 = recordBreakdown ? nowNs() : 0n;
-        totalLines += item.component.render(width).length;
-        if (recordBreakdown) addCat(item.category, nowNs() - c0);
-      }
-      if (totalLines === 0) throw new Error("Empty transcript render");
+      renderComponents(entries, width, recordBreakdown && breakdown ? categoryNs : undefined);
       return nsToMs(nowNs() - p0);
     };
 
@@ -311,14 +245,12 @@ async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures,
     const resize100 = measurePass(100, record);
     const resize80 = measurePass(80, record);
     const totalMs = cold120 + resize100 + resize80;
-    const heapAfter = process.memoryUsage().heapUsed;
     session.dispose();
 
     if (record) {
       measuredCount++;
       samples.push(totalMs);
       runMeans.push(totalMs);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
       passTotals.cold120 += cold120;
       passTotals.resize100 += resize100;
       passTotals.resize80 += resize80;
@@ -332,8 +264,7 @@ async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures,
 
   return {
     unit: "ms/cycle (120+100+80)",
-    opsLabel: "cycles/s",
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
     passesMs: {
       cold120: +(passTotals.cold120 / Math.max(1, measuredCount)).toFixed(3),
       resize100: +(passTotals.resize100 / Math.max(1, measuredCount)).toFixed(3),
@@ -343,62 +274,35 @@ async function benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures,
   };
 }
 
-function benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup) {
+function benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup, breakdown) {
   const FRAMES = 200;
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const categoryNs = new Map();
   let totalFrames = 0;
 
-  const addCat = (cat, deltaNs) => {
-    categoryNs.set(cat, (categoryNs.get(cat) ?? 0n) + deltaNs);
-  };
 
   for (let r = -warmup; r < runs; r++) {
     clock.reset(1000);
     const session = createThemeSession(extensionFn, spec, themes, themeModule);
     const state = populateRealisticSession(session, fixtures);
 
-    // Warm up initial render at width 120 before steady-state measurement
-    state.renderChrome(120);
-    for (const item of state.transcript) item.component.render(120);
+    const entries = components(session, state);
+    renderComponents(entries, 120);
 
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
     const record = r >= 0;
     let runSumMs = 0;
 
     for (let f = 0; f < FRAMES; f++) {
       clock.advance(40);
       if (f % 5 === 0) {
-        session.emitEvent("message_update", {
-          message: state.liveMsg,
-          assistantMessageEvent: { type: "text_delta", delta: "steady frame token chunk" },
-        }, session.ctx);
+        emitTextDelta(session, state.liveMsg, "steady frame token chunk");
       }
 
       const f0 = nowNs();
-      let lines = 0;
-      const chromeEntries = [
-        ["header", session.header],
-        ["working", session.working],
-        ["editor", session.editor],
-        ["footer", session.footer],
-      ];
-      for (const [name, comp] of chromeEntries) {
-        if (!comp) continue;
-        const c0 = record ? nowNs() : 0n;
-        lines += comp.render(120).length;
-        if (record) addCat(name, nowNs() - c0);
-      }
-      for (const item of state.transcript) {
-        const c0 = record ? nowNs() : 0n;
-        lines += item.component.render(120).length;
-        if (record) addCat(item.category, nowNs() - c0);
-      }
+      renderComponents(entries, 120, record && breakdown ? categoryNs : undefined);
       const frameMs = nsToMs(nowNs() - f0);
-      if (lines === 0) throw new Error("Empty steady frame");
       if (record) {
         samples.push(frameMs);
         runSumMs += frameMs;
@@ -406,12 +310,10 @@ function benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixt
       }
     }
 
-    const heapAfter = process.memoryUsage().heapUsed;
     session.dispose();
 
     if (record) {
       runMeans.push(runSumMs / FRAMES);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
     }
   }
 
@@ -421,10 +323,9 @@ function benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixt
   }
 
   return {
-    unit: "ms/frame (88 comps)",
-    opsLabel: "frames/s",
+    unit: "ms/component pass",
     framesPerRun: FRAMES,
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
     breakdownMs,
   };
 }
@@ -432,7 +333,6 @@ function benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixt
 function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup) {
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const kindTotals = { bash: 0, edit_write: 0, codemode: 0, assistant: 0 };
   let measuredRuns = 0;
 
@@ -444,7 +344,6 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
     const record = r >= 0;
 
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
     let runSumMs = 0;
     let chunkCount = 0;
 
@@ -456,7 +355,7 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
       kindTotals[kind] += elapsedMs;
     };
 
-    // (a) 60 progressive bash ANSI streaming chunks (4 -> 240 lines, both collapsed & expanded)
+    // (a) Partition all 224 ANSI lines into 60 non-overlapping updates in both views.
     const bashDef = session.resolveToolDefinition("bash");
     const bashCollapsed = new ToolExecutionComponent(
       "bash", "stream-bash-c", { command: "pnpm run check" },
@@ -473,8 +372,9 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
     bashExpanded.markExecutionStarted();
 
     let bashAcc = "";
+    const size = fixtures.bashAnsiLines.length / 60;
     for (let c = 0; c < 60; c++) {
-      const slice = fixtures.bashAnsiLines.slice(c * 3, c * 3 + 4).join("\n");
+      const slice = fixtures.bashAnsiLines.slice(Math.floor(c * size), Math.floor((c + 1) * size)).join("\n");
       bashAcc = bashAcc ? `${bashAcc}\n${slice}` : slice;
       clock.advance(40);
       const t0 = nowNs();
@@ -576,30 +476,24 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
     const asstComp = new AssistantMessageComponent(
       undefined, false, mdTheme, session.hiddenThinkingLabel, 1, session.markdownTransformers,
     );
-    let thinkingAcc = "**Analyzing hot paths**\n\n";
-    let textAcc = "Summary of observed bottlenecks:\n\n```ts\nconst answer = 42;\n```\n\n";
+    const message = { ...state.liveMsg, content: [], timestamp: 1_700_000_010_000 };
+    session.emitEvent("message_start", { message }, session.ctx);
     for (let c = 0; c < 30; c++) {
-      thinkingAcc += `Step ${c}: verifying cache key stability across widths. `;
-      textAcc += `- Point ${c}: keeping \`visibleWidth(line) <= width\` with zero ANSI leaks.\n`;
-      const msg = {
-        role: "assistant",
-        content: [
-          { type: "thinking", thinking: thinkingAcc },
-          { type: "text", text: textAcc },
-        ],
-        api: session.ctx.model.api,
-        provider: session.ctx.model.provider,
-        model: session.ctx.model.id,
-        stopReason: "stop",
-        timestamp: 1_700_000_010_000 + c * 40,
-      };
       clock.advance(40);
+      const thinking = c < 10;
+      const delta = thinking ? `Step ${c}: verifying cache key stability across widths. ` :
+        `- Point ${c}: keeping \`visibleWidth(line) <= width\` with zero ANSI leaks.\n`;
       const t0 = nowNs();
-      session.emitEvent("message_update", {
-        message: state.liveMsg,
-        assistantMessageEvent: { type: "text_delta", delta: `Point ${c}: verified.\n` },
-      }, session.ctx);
-      asstComp.updateContent(msg, c < 29);
+      if (thinking) {
+        const block = message.content[0] ??= { type: "thinking", thinking: "" };
+        block.thinking += delta;
+        session.emitEvent("message_update", {
+          message, assistantMessageEvent: { type: "thinking_delta", delta, contentIndex: 0, partial: message },
+        }, session.ctx);
+      } else {
+        emitTextDelta(session, message, delta);
+      }
+      asstComp.updateContent(message, c < 29);
       const l1 = asstComp.render(120).length;
       const l2 = session.working.render(120).length;
       const l3 = session.footer.render(120).length;
@@ -607,20 +501,17 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
       recordChunk("assistant", nsToMs(nowNs() - t0));
     }
 
-    const heapAfter = process.memoryUsage().heapUsed;
     session.dispose();
     if (record) {
       measuredRuns++;
       runMeans.push(runSumMs / chunkCount);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
     }
   }
 
   return {
     unit: "ms/chunk (140 chunks)",
-    opsLabel: "chunks/s",
     chunksPerRun: 140,
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
     breakdownMs: {
       bash: +(kindTotals.bash / Math.max(1, measuredRuns)).toFixed(3),
       edit_write: +(kindTotals.edit_write / Math.max(1, measuredRuns)).toFixed(3),
@@ -630,10 +521,9 @@ function benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixture
   };
 }
 
-function benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup) {
+function benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup, breakdown) {
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const breakdownNs = { input: 0n, editor: 0n, footer: 0n, header: 0n, working: 0n };
   let totalKeys = 0;
 
@@ -648,7 +538,6 @@ function benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, 
     session.working.render(120);
 
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
     const record = r >= 0;
     let runSumMs = 0;
 
@@ -657,25 +546,25 @@ function benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, 
       if (k % 4 === 0) clock.advance(40);
       const t0 = nowNs();
 
-      const i0 = record ? nowNs() : 0n;
+      const i0 = record && breakdown ? nowNs() : 0n;
       session.editor.handleInput(ch);
-      if (record) breakdownNs.input += nowNs() - i0;
+      if (record && breakdown) breakdownNs.input += nowNs() - i0;
 
-      const e0 = record ? nowNs() : 0n;
+      const e0 = record && breakdown ? nowNs() : 0n;
       const eLines = session.editor.render(120);
-      if (record) breakdownNs.editor += nowNs() - e0;
+      if (record && breakdown) breakdownNs.editor += nowNs() - e0;
 
-      const f0 = record ? nowNs() : 0n;
+      const f0 = record && breakdown ? nowNs() : 0n;
       const fLines = session.footer.render(120);
-      if (record) breakdownNs.footer += nowNs() - f0;
+      if (record && breakdown) breakdownNs.footer += nowNs() - f0;
 
-      const h0 = record ? nowNs() : 0n;
+      const h0 = record && breakdown ? nowNs() : 0n;
       const hLines = session.header.render(120);
-      if (record) breakdownNs.header += nowNs() - h0;
+      if (record && breakdown) breakdownNs.header += nowNs() - h0;
 
-      const w0 = record ? nowNs() : 0n;
+      const w0 = record && breakdown ? nowNs() : 0n;
       const wLines = session.working.render(120);
-      if (record) breakdownNs.working += nowNs() - w0;
+      if (record && breakdown) breakdownNs.working += nowNs() - w0;
 
       const keyMs = nsToMs(nowNs() - t0);
       if (eLines.length + fLines.length + hLines.length + wLines.length === 0) {
@@ -688,46 +577,38 @@ function benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, 
       }
     }
 
-    const heapAfter = process.memoryUsage().heapUsed;
     session.dispose();
     if (record) {
       runMeans.push(runSumMs / fixtures.keystrokes200.length);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
     }
   }
 
   return {
     unit: "ms/keystroke (200 keys)",
-    opsLabel: "keys/s",
     keystrokesPerRun: fixtures.keystrokes200.length,
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
     breakdownMs: Object.fromEntries(
       Object.entries(breakdownNs).map(([k, v]) => [k, +(nsToMs(v) / Math.max(1, totalKeys)).toFixed(4)]),
     ),
   };
 }
 
-function benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup) {
+function benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, clock, runs, warmup, breakdown) {
   const SWITCHES = 6;
   const samples = [];
   const runMeans = [];
-  const heapDeltas = [];
   const categoryNs = new Map();
   let totalSwitches = 0;
 
-  const addCat = (cat, deltaNs) => {
-    categoryNs.set(cat, (categoryNs.get(cat) ?? 0n) + deltaNs);
-  };
 
   for (let r = -warmup; r < runs; r++) {
     clock.reset(4000);
     const session = createThemeSession(extensionFn, spec, themes, themeModule);
     const state = populateRealisticSession(session, fixtures);
-    state.renderChrome(120);
-    for (const item of state.transcript) item.component.render(120);
+    const entries = components(session, state);
+    renderComponents(entries, 120);
 
     maybeGc();
-    const heapBefore = process.memoryUsage().heapUsed;
     const record = r >= 0;
     let runSumMs = 0;
 
@@ -736,25 +617,8 @@ function benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, 
       const t0 = nowNs();
       session.switchTheme(nextTheme);
       state.invalidateAll();
-      let lines = 0;
-      for (const [name, comp] of [
-        ["header", session.header],
-        ["working", session.working],
-        ["editor", session.editor],
-        ["footer", session.footer],
-      ]) {
-        if (!comp) continue;
-        const c0 = record ? nowNs() : 0n;
-        lines += comp.render(120).length;
-        if (record) addCat(name, nowNs() - c0);
-      }
-      for (const item of state.transcript) {
-        const c0 = record ? nowNs() : 0n;
-        lines += item.component.render(120).length;
-        if (record) addCat(item.category, nowNs() - c0);
-      }
+      renderComponents(entries, 120, record && breakdown ? categoryNs : undefined);
       const swMs = nsToMs(nowNs() - t0);
-      if (lines === 0) throw new Error("Empty theme switch frame");
       if (record) {
         samples.push(swMs);
         runSumMs += swMs;
@@ -762,11 +626,9 @@ function benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, 
       }
     }
 
-    const heapAfter = process.memoryUsage().heapUsed;
     session.dispose();
     if (record) {
       runMeans.push(runSumMs / SWITCHES);
-      heapDeltas.push(Math.max(0, heapAfter - heapBefore));
     }
   }
 
@@ -776,10 +638,9 @@ function benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, 
   }
 
   return {
-    unit: "ms/switch (88 comps)",
-    opsLabel: "switches/s",
+    unit: "ms/palette switch",
     switchesPerRun: SWITCHES,
-    stats: summarizeSamples(samples, runMeans, heapDeltas),
+    stats: summarizeSamples(samples, runMeans),
     breakdownMs,
   };
 }
@@ -802,7 +663,7 @@ function captureSnapshotMatrix(loadedExtensions, themeModule, fixtures, clock) {
     const themeCaseHashes = [];
 
     for (const noColor of noColorModes) {
-      withCleanEnv(noColor ? { NO_COLOR: "1" } : {}, () => {
+      withColorMode(noColor, () => {
         for (const appearance of appearances) {
           clock.reset(0);
           const session = createThemeSession(extensionFn, spec, themes, themeModule);
@@ -978,97 +839,24 @@ function verifySnapshot(expected, actual) {
   return diffs;
 }
 
-function pad(str, width, right = false) {
-  const s = String(str);
-  if (s.length >= width) return s;
-  return right ? " ".repeat(width - s.length) + s : s + " ".repeat(width - s.length);
-}
-
-function printSummaryTables(report, showBreakdown) {
-  console.log(`\nPi UI Themes Performance Benchmark (Node ${report.nodeVersion}, Pi ${report.piVersion}, gc=${report.gcExposed ? "on" : "off"}, runs=${report.runs}, warmup=${report.warmup})`);
-  console.log("=".repeat(122));
-
-  const header = [
-    pad("Theme", 16),
-    pad("Workload", 24),
-    pad("Mean (ms)", 11, true),
-    pad("p50 (ms)", 10, true),
-    pad("p95 (ms)", 10, true),
-    pad("p99 (ms)", 10, true),
-    pad("Ops/sec", 11, true),
-    pad("CV%", 7, true),
-    pad("Heap dKB", 10, true),
-  ].join(" | ");
-  console.log(header);
-  console.log("-".repeat(header.length));
-
-  for (const [themeId, workloads] of Object.entries(report.themes)) {
-    for (const [wlName, data] of Object.entries(workloads)) {
-      const s = data.stats;
-      console.log([
-        pad(themeId, 16),
-        pad(wlName, 24),
-        pad(s.meanMs.toFixed(3), 11, true),
-        pad(s.p50Ms.toFixed(3), 10, true),
-        pad(s.p95Ms.toFixed(3), 10, true),
-        pad(s.p99Ms.toFixed(3), 10, true),
-        pad(s.opsPerSec.toFixed(1), 11, true),
-        pad(`${s.cvPct.toFixed(1)}%`, 7, true),
-        pad(s.heapDeltaKb.toFixed(0), 10, true),
-      ].join(" | "));
-    }
-    console.log("-".repeat(header.length));
-  }
-
-  console.log("\nAggregate Across All Selected Themes:");
-  const aggHeader = [
-    pad("Workload", 24),
-    pad("Sum Mean (ms)", 14, true),
-    pad("Avg Mean (ms)", 14, true),
-    pad("Avg p95 (ms)", 13, true),
-    pad("Avg p99 (ms)", 13, true),
-    pad("Avg Ops/sec", 12, true),
-    pad("Total Heap dKB", 15, true),
-  ].join(" | ");
-  console.log(aggHeader);
-  console.log("-".repeat(aggHeader.length));
-  for (const [wlName, agg] of Object.entries(report.aggregate)) {
-    console.log([
-      pad(wlName, 24),
-      pad(agg.sumMeanMs.toFixed(3), 14, true),
-      pad(agg.avgMeanMs.toFixed(3), 14, true),
-      pad(agg.avgP95Ms.toFixed(3), 13, true),
-      pad(agg.avgP99Ms.toFixed(3), 13, true),
-      pad(agg.avgOpsPerSec.toFixed(1), 12, true),
-      pad(agg.totalHeapDeltaKb.toFixed(0), 15, true),
-    ].join(" | "));
-  }
-
-  if (showBreakdown) {
-    console.log("\nTop Per-Component Timing Breakdown (ms):");
-    for (const [themeId, workloads] of Object.entries(report.themes)) {
-      for (const wlName of ["cold_render_and_resize", "steady_frame_render", "streaming_burst", "typing_burst", "theme_switch"]) {
-        const data = workloads[wlName];
-        if (!data?.breakdownMs) continue;
-        const top = Object.entries(data.breakdownMs)
-          .sort((a, b) => b[1] - a[1])
-          .slice(0, 6)
-          .map(([k, v]) => `${k}=${v}ms`)
-          .join(", ");
-        const extra = data.passesMs
-          ? ` [120=${data.passesMs.cold120}ms, 100=${data.passesMs.resize100}ms, 80=${data.passesMs.resize80}ms]`
-          : "";
-        console.log(`  ${pad(themeId, 15)} ${pad(wlName, 23)} -> ${top}${extra}`);
-      }
+function printSummary(report) {
+  console.log(`Node ${report.nodeVersion}, Pi ${report.piVersion}, runs=${report.runs}, warmup=${report.warmup}`);
+  const rows = [];
+  for (const [theme, workloads] of Object.entries(report.themes)) {
+    for (const [workload, { stats, unit, breakdownMs }] of Object.entries(workloads)) {
+      const { meanMs, p50Ms, p95Ms, cvPct } = stats;
+      rows.push({ theme, workload, unit, meanMs, p50Ms, p95Ms, cvPct });
+      if (report.componentTimers && breakdownMs) console.log(theme, workload, breakdownMs);
     }
   }
+  console.table(rows);
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selectedSpecs = THEME_SPECS.filter((s) => opts.themes.includes(s.id));
-  if (selectedSpecs.length === 0) {
-    throw new Error(`No valid themes selected from: ${opts.themes.join(", ")}`);
+  if (!selectedSpecs.length || selectedSpecs.length !== opts.themes.length) {
+    throw new Error(`Invalid or duplicate theme selection: ${opts.themes.join(", ")}`);
   }
 
   // Install virtual clock BEFORE importing built extension modules so module-level
@@ -1077,6 +865,7 @@ async function main() {
   clock.install();
 
   try {
+    process.env.HOME = BENCH_HOME;
     const themeModule = await initHostRuntime();
     const fixtures = buildFixtureBank();
 
@@ -1095,56 +884,35 @@ async function main() {
         timestamp: new Date(clock._origDateNow()).toISOString(),
         nodeVersion: process.version,
         piVersion: VERSION,
+        componentTimers: opts.breakdown,
         gcExposed: typeof globalThis.gc === "function",
         runs: opts.runs,
         warmup: opts.warmup,
         themes: {},
-        aggregate: {},
       };
 
-      await withCleanEnvAsync({}, async () => {
-        for (const { spec, extensionFn, themes } of loadedExtensions) {
-          const themeResults = {};
-          for (const wl of opts.workloads) {
-            if (wl === "cold_startup") {
-              themeResults[wl] = await benchmarkColdStartup(spec, themes, themeModule, clock, opts.runs, opts.warmup);
-            } else if (wl === "cold_render_and_resize") {
-              themeResults[wl] = await benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
-            } else if (wl === "steady_frame_render") {
-              themeResults[wl] = benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
-            } else if (wl === "streaming_burst") {
-              themeResults[wl] = benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
-            } else if (wl === "typing_burst") {
-              themeResults[wl] = benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
-            } else if (wl === "theme_switch") {
-              themeResults[wl] = benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
-            } else {
-              throw new Error(`Unknown workload: ${wl}`);
-            }
+      for (const { spec, extensionFn, themes } of loadedExtensions) {
+        const themeResults = {};
+        for (const wl of opts.workloads) {
+          if (wl === "cold_startup") {
+            themeResults[wl] = await benchmarkColdStartup(spec, themes, themeModule, clock, opts.runs, opts.warmup);
+          } else if (wl === "cold_render_and_resize") {
+            themeResults[wl] = await benchmarkColdRenderAndResize(spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup, opts.breakdown);
+          } else if (wl === "steady_frame_render") {
+            themeResults[wl] = benchmarkSteadyFrameRender(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup, opts.breakdown);
+          } else if (wl === "streaming_burst") {
+            themeResults[wl] = benchmarkStreamingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup);
+          } else if (wl === "typing_burst") {
+            themeResults[wl] = benchmarkTypingBurst(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup, opts.breakdown);
+          } else if (wl === "theme_switch") {
+            themeResults[wl] = benchmarkThemeSwitch(extensionFn, spec, themes, themeModule, fixtures, clock, opts.runs, opts.warmup, opts.breakdown);
+          } else {
+            throw new Error(`Unknown workload: ${wl}`);
           }
-          report.themes[spec.id] = themeResults;
         }
-      });
-
-      for (const wl of opts.workloads) {
-        const items = selectedSpecs.map((s) => report.themes[s.id][wl].stats);
-        const sumMeanMs = items.reduce((a, b) => a + b.meanMs, 0);
-        const avgMeanMs = sumMeanMs / items.length;
-        const avgP95Ms = items.reduce((a, b) => a + b.p95Ms, 0) / items.length;
-        const avgP99Ms = items.reduce((a, b) => a + b.p99Ms, 0) / items.length;
-        const avgOpsPerSec = avgMeanMs > 0 ? 1000 / avgMeanMs : 0;
-        const totalHeapDeltaKb = items.reduce((a, b) => a + b.heapDeltaKb, 0);
-        report.aggregate[wl] = {
-          sumMeanMs: +sumMeanMs.toFixed(4),
-          avgMeanMs: +avgMeanMs.toFixed(4),
-          avgP95Ms: +avgP95Ms.toFixed(4),
-          avgP99Ms: +avgP99Ms.toFixed(4),
-          avgOpsPerSec: +avgOpsPerSec.toFixed(1),
-          totalHeapDeltaKb: +totalHeapDeltaKb.toFixed(1),
-        };
+        report.themes[spec.id] = themeResults;
       }
-
-      printSummaryTables(report, opts.breakdown);
+      printSummary(report);
 
       if (opts.jsonPath) {
         writeFileSync(opts.jsonPath, JSON.stringify(report, null, 2));
@@ -1158,7 +926,7 @@ async function main() {
       console.log(`\nCaptured byte-exact render snapshot -> ${opts.snapshotPath}`);
       console.log(`  Cases: ${snap.totalCases}, Lines: ${snap.totalLines}, Global SHA-256: ${snap.globalSha256}`);
       for (const [id, digest] of Object.entries(snap.themeDigests)) {
-        console.log(`  ${pad(id, 16)} SHA-256: ${digest}`);
+        console.log(`  ${id.padEnd(16)} SHA-256: ${digest}`);
       }
     }
 

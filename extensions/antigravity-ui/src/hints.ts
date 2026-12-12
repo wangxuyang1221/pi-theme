@@ -1,4 +1,4 @@
-import { measureVisibleWidth } from "../../../shared/ui/layout.js";
+import { visibleWidth } from "@earendil-works/pi-tui";
 import type { AgPainter } from "./palette.js";
 
 export interface HintPair {
@@ -18,29 +18,14 @@ export function joinFittingHints(
   items: readonly HintPair[],
   maxWidth: number,
 ): string {
-  if (items.length === 0 || maxWidth <= 0) return "";
-  const rendered: string[] = [];
-  let totalW = 0;
-  let fitCount = 0;
-
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i]!;
-    if (item.key.length === 0) continue;
-    const text = renderKeyHint(paint, item.key, item.label);
-    const w = measureVisibleWidth(text);
-    const nextTotal = rendered.length === 0 ? w : totalW + 3 + w;
-    if (nextTotal > maxWidth) break;
-    rendered.push(text);
-    totalW = nextTotal;
-    fitCount = rendered.length;
-  }
-
-  if (fitCount === 0) return "";
-  if (fitCount === 1) return rendered[0]!;
+  const valid = items.filter((item) => item.key.length > 0);
+  if (valid.length === 0 || maxWidth <= 0) return "";
   const sep = paint.fg("dim", " · ");
-  let out = rendered[0]!;
-  for (let i = 1; i < fitCount; i++) {
-    out += `${sep}${rendered[i]!}`;
+  const rendered = valid.map((item) => renderKeyHint(paint, item.key, item.label));
+
+  for (let count = rendered.length; count >= 1; count--) {
+    const candidate = rendered.slice(0, count).join(sep);
+    if (visibleWidth(candidate) <= maxWidth) return candidate;
   }
-  return out;
+  return "";
 }

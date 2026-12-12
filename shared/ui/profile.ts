@@ -106,6 +106,11 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   };
 
   const renderCache = new ToolRenderCache();
+  const clearRenderCache = (): void => { renderCache.clear(); };
+  pi.on("session_start", clearRenderCache);
+  pi.on("session_tree", clearRenderCache);
+  pi.on("session_compact", clearRenderCache);
+  pi.on("session_shutdown", clearRenderCache);
 
   const getCurrentKeybindings = () => currentKeybindings;
   const nativeRenderers = registerTools(profile.tools, pi, options.toolFactories, {

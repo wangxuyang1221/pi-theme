@@ -45,65 +45,8 @@ const ICON_GLYPHS: Record<SpeedIconStyle, Record<ActiveServiceTier, string>> = {
   },
 };
 
-function createBadgeVariants(tier: ActiveServiceTier, style: SpeedIconStyle): SpeedBadgeVariants {
-  const icon = ICON_GLYPHS[style][tier];
-  if (tier === "ultrafast") {
-    return Object.freeze({
-      tier,
-      icon,
-      wide: `${icon} ultrafast`,
-      compact: `${icon} ultra`,
-      narrow: icon,
-      wideLabel: " ultrafast",
-      compactLabel: " ultra",
-    });
-  }
-  return Object.freeze({
-    tier,
-    icon,
-    wide: `${icon} fast`,
-    compact: `${icon} fast`,
-    narrow: icon,
-    wideLabel: " fast",
-    compactLabel: " fast",
-  });
-}
-
-const STATIC_BADGE_VARIANTS: Record<SpeedIconStyle, Record<ActiveServiceTier, SpeedBadgeVariants>> = {
-  "nf-md": {
-    priority: createBadgeVariants("priority", "nf-md"),
-    ultrafast: createBadgeVariants("ultrafast", "nf-md"),
-  },
-  unicode: {
-    priority: createBadgeVariants("priority", "unicode"),
-    ultrafast: createBadgeVariants("ultrafast", "unicode"),
-  },
-};
-
-interface CachedBadgeWidths {
-  readonly wide: number;
-  readonly compact: number;
-  readonly narrow: number;
-}
-
-const badgeWidthCache = new WeakMap<SpeedBadgeVariants, CachedBadgeWidths>();
-
-function getBadgeWidths(badge: SpeedBadgeVariants): CachedBadgeWidths {
-  let widths = badgeWidthCache.get(badge);
-  if (widths === undefined) {
-    widths = {
-      wide: visibleWidth(badge.wide),
-      compact: visibleWidth(badge.compact),
-      narrow: visibleWidth(badge.narrow),
-    };
-    badgeWidthCache.set(badge, widths);
-  }
-  return widths;
-}
-
 export function isNoColorEnv(): boolean {
-  const value = process.env.NO_COLOR;
-  return value !== undefined && value.length > 0;
+  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
 }
 
 export function normalizeIconStyle(value: unknown): SpeedIconStyle {
@@ -130,7 +73,27 @@ export function getSpeedBadgeVariants(
   style: SpeedIconStyle = DEFAULT_SPEED_ICON_STYLE,
 ): SpeedBadgeVariants | undefined {
   if (!tier) return undefined;
-  return STATIC_BADGE_VARIANTS[style][tier];
+  const icon = ICON_GLYPHS[style][tier];
+  if (tier === "ultrafast") {
+    return {
+      tier,
+      icon,
+      wide: `${icon} ultrafast`,
+      compact: `${icon} ultra`,
+      narrow: icon,
+      wideLabel: " ultrafast",
+      compactLabel: " ultra",
+    };
+  }
+  return {
+    tier,
+    icon,
+    wide: `${icon} fast`,
+    compact: `${icon} fast`,
+    narrow: icon,
+    wideLabel: " fast",
+    compactLabel: " fast",
+  };
 }
 
 /**
@@ -143,7 +106,7 @@ export function paintThemedSpeedBadge(
   theme: Theme,
   style: SpeedIconStyle = DEFAULT_SPEED_ICON_STYLE,
 ): string {
-  const badge = STATIC_BADGE_VARIANTS[style][tier];
+  const badge = getSpeedBadgeVariants(tier, style)!;
   const label = variant === "wide" ? badge.wideLabel : variant === "compact" ? badge.compactLabel : "";
   if (isNoColorEnv()) {
     return `${badge.icon}${label}`;
@@ -167,9 +130,9 @@ export function paintStockSpeedBadge(
   columns: number | undefined,
   style: SpeedIconStyle = DEFAULT_SPEED_ICON_STYLE,
 ): string | undefined {
-  const badge = STATIC_BADGE_VARIANTS[style][tier];
+  const badge = getSpeedBadgeVariants(tier, style)!;
   const width = typeof columns === "number" && Number.isFinite(columns) && columns > 0 ? columns : 80;
-  const minSafeWidth = getBadgeWidths(badge).narrow + 3;
+  const minSafeWidth = visibleWidth(badge.narrow) + 3;
   if (width < minSafeWidth) return undefined;
   const label = width >= 80 ? badge.wideLabel : width >= 48 ? badge.compactLabel : "";
   if (isNoColorEnv()) {
@@ -184,10 +147,9 @@ export function selectFittingSpeedVariant(
   maxWidth: number,
 ): "wide" | "compact" | "narrow" | undefined {
   if (maxWidth <= 0) return undefined;
-  const widths = getBadgeWidths(badge);
-  if (widths.wide <= maxWidth) return "wide";
-  if (widths.compact <= maxWidth) return "compact";
-  if (widths.narrow <= maxWidth) return "narrow";
+  if (visibleWidth(badge.wide) <= maxWidth) return "wide";
+  if (visibleWidth(badge.compact) <= maxWidth) return "compact";
+  if (visibleWidth(badge.narrow) <= maxWidth) return "narrow";
   return undefined;
 }
 

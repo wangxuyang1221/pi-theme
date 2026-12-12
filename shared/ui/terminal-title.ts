@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequencesFast } from "./layout.js";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
 const FRAME_MS = 80;
@@ -56,7 +56,7 @@ export class TerminalTitleSpinner {
 }
 
 function baseTitle(cwd: string, name: string | undefined): string {
-  const clean = (text: string) => stripTerminalSequencesFast(text).replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim();
+  const clean = (text: string) => stripTerminalSequences(text).replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").replace(/\s+/gu, " ").trim();
   const session = clean(name ?? "");
   const project = clean(basename(cwd)) || "session";
   return `π · ${session ? `${session} · ` : ""}${project}`;

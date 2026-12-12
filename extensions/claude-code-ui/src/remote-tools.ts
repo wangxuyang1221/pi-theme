@@ -1,4 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { truncateToWidth } from "@earendil-works/pi-tui";
 import type { CodemodeCall, ScriptStatus } from "../../../shared/ui/codemode-model.js";
 import { duration } from "../../../shared/ui/codemode-view.js";
 import {
@@ -27,17 +28,8 @@ import {
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
 import { isNoColor, paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
-import { CLAUDE_RGB, createThemeKeyMemo, fgRgb } from "./claude-palette.js";
+import { CLAUDE_RGB, fgRgb } from "./claude-palette.js";
 import { claudeCallHeading, claudeDot } from "./claude-tools.js";
-
-const ELLIPSIS_OPTS = { ellipsis: "…" } as const;
-const ELLIPSIS_PAD_OPTS = { ellipsis: "…", pad: true } as const;
-
-const remoteColorThemeKey = createThemeKeyMemo("crm", (theme) => {
-  const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
-  if (mode === "truecolor") return "truecolor";
-  return `${mode}\0${theme.fg("accent", "x")}\0${theme.fg("text", "x")}`;
-});
 
 const SCRIPT_LABELS: Record<ScriptStatus, string> = {
   pending: "Preparing",
@@ -78,7 +70,7 @@ function headingNoColorAware(
   suffix: string,
 ): string {
   if (paint.noColor) {
-    return fitToWidth(`● ${label}(${argText})${suffix}`, width, ELLIPSIS_OPTS);
+    return fitToWidth(`● ${label}(${argText})${suffix}`, width, { ellipsis: "…" });
   }
   return claudeCallHeading(paint.theme, status, label, argText, width, suffix);
 }
@@ -150,7 +142,7 @@ export const claudeToolPresentation: ToolPresentationSkin = {
       ? "Code Mode"
       : paint.bold(fgRgb(CLAUDE_RGB.brightWhite, "Code Mode", paint.theme, "text"));
     if (standaloneCall) {
-      return fitToWidth(`${dot(paint, "pending")} ${title}`, width, ELLIPSIS_OPTS);
+      return fitToWidth(`${dot(paint, "pending")} ${title}`, width, { ellipsis: "…" });
     }
     const marker = dot(paint, scriptParentStatus(model));
     const dur = duration(model.durationMs);
@@ -160,12 +152,12 @@ export const claudeToolPresentation: ToolPresentationSkin = {
         ? "warning"
         : "muted";
     const tail = `${paint.fg(statusColorToken, `· ${SCRIPT_LABELS[model.status]}`)}${dur ? paint.fg("dim", ` · ${dur}`) : ""}`;
-    return fitToWidth(`${marker} ${title} ${tail}`, width, ELLIPSIS_OPTS);
+    return fitToWidth(`${marker} ${title} ${tail}`, width, { ellipsis: "…" });
   },
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const lead = width >= 16 ? paint.fg("dim", "  ⎿  ") : "";
-    return fitToWidth(`${lead}${paint.fg("muted", formatSummaryCounts(model))}`, width, ELLIPSIS_OPTS);
+    return fitToWidth(`${lead}${paint.fg("muted", formatSummaryCounts(model))}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -182,9 +174,9 @@ export const claudeToolPresentation: ToolPresentationSkin = {
     const statusPart = paint.fg(statusTokenOf(previewStatus), `· ${formatRemoteStatusWord(previewStatus)}`);
     const dur = duration(call.durationMs);
     const cost = formatModelCost(call.cost);
-    const meta = dur && cost ? `${dur} · ${cost}` : (dur || cost);
+    const meta = [dur, cost].filter(Boolean).join(" · ");
     const metaPart = meta ? paint.fg("dim", ` · ${meta}`) : "";
-    return fitToWidth(`${indent}${marker} ${paint.fg("text", label)} ${statusPart}${metaPart}`, width, ELLIPSIS_OPTS);
+    return fitToWidth(`${indent}${marker} ${paint.fg("text", label)} ${statusPart}${metaPart}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeChildPrefix(depth: number, _isLast: boolean, _paint: ToolPaint): { first: string; cont: string } {
@@ -194,13 +186,13 @@ export const claudeToolPresentation: ToolPresentationSkin = {
 
   formatCodemodeNotice(kind, text, paint, width): string {
     const lead = width >= 16 ? paint.fg("dim", "  ⎿  ") : "";
-    return fitToWidth(`${lead}${paint.fg(kind, text)}`, width, ELLIPSIS_OPTS);
+    return fitToWidth(`${lead}${paint.fg(kind, text)}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeOutputHeader(paint: ToolPaint, width: number): { header: string; lineIndent: string } {
     const lead = width >= 16 ? paint.fg("dim", "  ⎿  ") : "";
     return {
-      header: fitToWidth(`${lead}${paint.fg("muted", "Output to model")}`, width, ELLIPSIS_OPTS),
+      header: fitToWidth(`${lead}${paint.fg("muted", "Output to model")}`, width, { ellipsis: "…" }),
       lineIndent: width >= 16 ? "     " : "",
     };
   },
@@ -232,15 +224,14 @@ export const claudeToolPresentation: ToolPresentationSkin = {
       const leftW = Math.floor(inner * 0.4);
       const start = Math.max(0, selected - bodyHeight + 1);
       const count = Math.max(bodySlice.length, Math.min(bodyHeight, calls.length - start));
-      const borderSep = paint.fg("borderMuted", " │ ");
       for (let i = 0; i < count; i++) {
         const call = calls[start + i];
         const isSel = start + i === selected;
         const leftRaw = call
           ? `${isSel ? paint.fg("accent", "❯") : " "} ${formatCallName(call)} · ${call.status}`
           : "";
-        const leftFit = fitToWidth(leftRaw, leftW, ELLIPSIS_PAD_OPTS);
-        content.push(`${leftFit}${borderSep}${bodySlice[i] ?? ""}`);
+        const leftFit = fitToWidth(leftRaw, leftW, { ellipsis: "…", pad: true });
+        content.push(`${leftFit}${paint.fg("borderMuted", " │ ")}${bodySlice[i] ?? ""}`);
       }
     } else if (hasNarrowHeader) {
       const call = calls[selected];
@@ -262,22 +253,20 @@ export const claudeToolPresentation: ToolPresentationSkin = {
 
     const top = paint.fg("accent", `╭${"─".repeat(Math.max(0, safeWidth - 2))}╮`);
     const bottom = paint.fg("accent", `╰${"─".repeat(Math.max(0, safeWidth - 2))}╯`);
-    const accentVert = paint.fg("accent", "│");
-    const visibleCount = Math.min(content.length, safeHeight);
-    const out = new Array<string>(visibleCount + 2);
-    out[0] = fitToWidth(top, safeWidth);
-    for (let i = 0; i < visibleCount; i++) {
-      const fittedInner = fitToWidth(content[i]!, inner, ELLIPSIS_PAD_OPTS);
-      const framed = `${accentVert} ${fittedInner} ${accentVert}`;
-      out[i + 1] = fitToWidth(paintOverlayBackground(framed, safeWidth, bgAnsi), safeWidth);
-    }
-    out[visibleCount + 1] = fitToWidth(bottom, safeWidth);
-    return out;
+    const middle = content.slice(0, safeHeight).map((line) => {
+      const fittedInner = fitToWidth(line, inner, { ellipsis: "…", pad: true });
+      const framed = `${paint.fg("accent", "│")} ${fittedInner} ${paint.fg("accent", "│")}`;
+      return paintOverlayBackground(framed, safeWidth, bgAnsi);
+    });
+    return [top, ...middle, bottom].map((l) => truncateToWidth(l, safeWidth));
   },
 
   themeFingerprint(theme: Theme, includesSyntax: boolean): string {
-    const base = isNoColor() ? "nc" : remoteColorThemeKey(theme);
-    return includesSyntax ? `${base}\0${getEditSyntaxFingerprint(theme)}` : base;
+    const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
+    const terra = isNoColor() ? "" : fgRgb(CLAUDE_RGB.terracotta, "x", theme, "accent");
+    const white = isNoColor() ? "" : fgRgb(CLAUDE_RGB.brightWhite, "x", theme, "text");
+    const syntax = includesSyntax ? getEditSyntaxFingerprint(theme) : "";
+    return `${mode}\0${terra}\0${white}\0${syntax}`;
   },
 };
 
@@ -315,15 +304,14 @@ function renderClaudeExploreNested(
   const cont = safeWidth >= 7 ? "     " : "";
 
   if (status === "failed" || status === "interrupted") {
-    const nl = rawText.indexOf("\n");
-    const first = cleanInlineText(nl === -1 ? rawText : rawText.slice(0, nl)) || "Failed";
-    out.push(fitToWidth(`${lead}${paint.fg(status === "failed" ? "error" : "warning", first)}`, safeWidth, ELLIPSIS_OPTS));
+    const first = cleanInlineText(rawText.split("\n", 1)[0] ?? "") || "Failed";
+    out.push(fitToWidth(`${lead}${paint.fg(status === "failed" ? "error" : "warning", first)}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
 
   const parsed = parseExploreOutput(kind, rawText, details, call.args);
   if (parsed.emptySentinel) {
-    out.push(fitToWidth(`${lead}${paint.fg("muted", parsed.emptySentinel)}`, safeWidth, ELLIPSIS_OPTS));
+    out.push(fitToWidth(`${lead}${paint.fg("muted", parsed.emptySentinel)}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
   const noun = kind === "grep"
@@ -332,13 +320,12 @@ function renderClaudeExploreNested(
       ? (parsed.itemCount === 1 ? "file" : "files")
       : (parsed.itemCount === 1 ? "entry" : "entries");
   const summary = kind === "ls" ? `${parsed.itemCount} ${noun}` : `Found ${parsed.itemCount} ${noun}`;
-  out.push(fitToWidth(`${lead}${paint.fg("muted", summary)}`, safeWidth, ELLIPSIS_OPTS));
-  const limit = Math.min(5, parsed.bodyLines.length);
-  for (let i = 0; i < limit; i++) {
-    out.push(fitToWidth(`${cont}${paint.fg("toolOutput", cleanTerminalText(parsed.bodyLines[i]!))}`, safeWidth, ELLIPSIS_OPTS));
+  out.push(fitToWidth(`${lead}${paint.fg("muted", summary)}`, safeWidth, { ellipsis: "…" }));
+  for (const line of parsed.bodyLines.slice(0, 5)) {
+    out.push(fitToWidth(`${cont}${paint.fg("toolOutput", cleanTerminalText(line))}`, safeWidth, { ellipsis: "…" }));
   }
   if (parsed.bodyLines.length > 5) {
-    out.push(fitToWidth(`${cont}${paint.fg("dim", `… +${parsed.bodyLines.length - 5} more lines`)}`, safeWidth, ELLIPSIS_OPTS));
+    out.push(fitToWidth(`${cont}${paint.fg("dim", `… +${parsed.bodyLines.length - 5} more lines`)}`, safeWidth, { ellipsis: "…" }));
   }
   return out;
 }
@@ -363,29 +350,26 @@ function renderClaudePowerShellNested(
   const out = [headingNoColorAware(paint, status, "PowerShell", cmd, safeWidth, "")];
   const lead = safeWidth >= 7 ? paint.fg("dim", "  ⎿  ") : "";
   const cont = safeWidth >= 7 ? "     " : "";
-  const normalized = rawText.includes("\r\n") ? rawText.replace(/\r\n/gu, "\n") : rawText;
-  const lines = normalized.split("\n").filter((l) => l.trim().length > 0);
+  const lines = rawText.replace(/\r\n/gu, "\n").split("\n").filter((l) => l.trim().length > 0);
   if (lines.length === 0) {
-    if (status !== "running") out.push(fitToWidth(`${lead}${paint.fg("dim", "(no output)")}`, safeWidth, ELLIPSIS_OPTS));
+    if (status !== "running") out.push(fitToWidth(`${lead}${paint.fg("dim", "(no output)")}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
-  const start = Math.max(0, lines.length - 3);
-  for (let i = start; i < lines.length; i++) {
-    out.push(fitToWidth(`${i === start ? lead : cont}${paint.fg("toolOutput", cleanTerminalText(lines[i]!))}`, safeWidth, ELLIPSIS_OPTS));
-  }
+  lines.slice(-3).forEach((line, idx) => {
+    out.push(fitToWidth(`${idx === 0 ? lead : cont}${paint.fg("toolOutput", cleanTerminalText(line))}`, safeWidth, { ellipsis: "…" }));
+  });
   return out;
 }
 
 export function createClaudeNestedExtraRenderers(): ReadonlyMap<string, NestedExtraRenderer> {
   const map = new Map<string, NestedExtraRenderer>();
-  const nestedFingerprint = (theme: Theme) => claudeToolPresentation.themeFingerprint(theme, false);
   for (const kind of ["grep", "find", "ls"] as const) {
     map.set(kind, {
       render(call, captured, theme, width) {
         const rawText = captured ? extractResultText(captured.result.content) : (call.error ?? "");
         return renderClaudeExploreNested(kind, call, rawText, captured?.result.details, theme, width);
       },
-      themeFingerprint: nestedFingerprint,
+      themeFingerprint: (theme) => claudeToolPresentation.themeFingerprint(theme, false),
     });
   }
   map.set("powershell", {
@@ -393,7 +377,7 @@ export function createClaudeNestedExtraRenderers(): ReadonlyMap<string, NestedEx
       const rawText = captured ? extractResultText(captured.result.content) : (call.error ?? "");
       return renderClaudePowerShellNested(call, rawText, theme, width);
     },
-    themeFingerprint: nestedFingerprint,
+    themeFingerprint: (theme) => claudeToolPresentation.themeFingerprint(theme, false),
   });
   return map;
 }

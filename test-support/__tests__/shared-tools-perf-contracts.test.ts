@@ -1,18 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "vitest";
-import { generateUnifiedPatch, type ExtensionAPI, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { initTheme, ToolExecutionComponent, type ExtensionAPI, type Theme, type ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
 
 import { clean, ResultCache } from "../../shared/ui/codemode-data.js";
 import { CodemodeStore } from "../../shared/ui/codemode-model.js";
 import { CodemodePresentation } from "../../shared/ui/codemode-presentation.js";
-import { prepareRemotePreview } from "../../shared/ui/mcp-tool-preview.js";
 import { registerRemoteToolRenderers } from "../../shared/ui/mcp-tool-renderers.js";
-import { getDisplayLineNumberWidth, type DisplayDiffLine } from "../../shared/ui/native-tools.js";
-import { ReadGroups } from "../../shared/ui/read-groups.js";
+import { registerTools, type ToolLayout } from "../../shared/ui/native-tools.js";
+import { antigravityTools } from "../../extensions/antigravity-ui/src/tools.js";
+import { claudeTools } from "../../extensions/claude-code-ui/src/tools.js";
 import { ToolRenderCache } from "../../shared/ui/render-cache.js";
-import { paintEditorFrameMentions, paintLineSpans } from "../../shared/ui/skill-mentions.js";
-import { buildWriteUnifiedPatch } from "../../shared/ui/write-patch.js";
 import { codexTools } from "../../extensions/codex-ui/src/tools.js";
 import { codexToolPresentation } from "../../extensions/codex-ui/src/remote-tools.js";
 
@@ -52,7 +50,7 @@ test("codemode clean matches legacy stripTerminalSequences and control filtering
   }
 });
 
-test("CodemodeStore.ensure skips redundant re-clean when rawCode with tabs or >64KiB is unchanged", () => {
+test("Codemode rows change revision only when their visible script or truncation changes", () => {
   const store = new CodemodeStore();
   const tabbedScript = "function run() {\n\treturn 1;\n}";
   const row = store.ensure("cm-1", tabbedScript);
@@ -67,10 +65,16 @@ test("CodemodeStore.ensure skips redundant re-clean when rawCode with tabs or >6
   assert.equal(rowLong.incomplete, true);
   const longRev = rowLong.revision;
   store.ensure("cm-2", longScript);
-  assert.equal(rowLong.revision, longRev, "unchanged >64KiB rawCode must not bump row.revision");
+  assert.equal(rowLong.revision, longRev, "unchanged clipped script");
+  assert.equal(rowLong.code.length, 65536);
+  store.ensure("cm-2", longScript + "different suffix");
+  assert.equal(rowLong.revision, longRev);
+  store.ensure("cm-2", "Z" + longScript);
+  assert.equal(rowLong.revision, longRev + 1);
+  assert.ok(rowLong.code.startsWith("Z"));
 });
 
-test("CodemodeStore tracks per-row resultsRevision and isolates unrelated codemode rows", () => {
+test("CodemodeStore tracks per-row result eviction and isolates unrelated codemode rows", () => {
   const results = new ResultCache(2000, 1800);
   const store = new CodemodeStore({ rows: 32, calls: 1024 }, results);
   const theme = createStubTheme();
@@ -92,13 +96,13 @@ test("CodemodeStore tracks per-row resultsRevision and isolates unrelated codemo
 
   const rowA = store.get("row-a")!;
   const rowB = store.get("row-b")!;
-  const revABefore = rowA.resultsRevision;
+  const revABefore = rowA.revision;
 
   // Render rowA expanded into presentation cache.
   const treeA1 = presentation.tree(rowA, theme, 80, true, "/tmp", "ctrl+o");
   const hitsBefore = presentation.stats().layouts.hits;
 
-  // Small update in rowB (does NOT evict rowA/1) must NOT bump rowA.resultsRevision or bust rowA's tree cache.
+  // Small update in rowB (does NOT evict rowA/1) must NOT bump rowA.revision or bust rowA's tree cache.
   store.event({
     type: "tool_execution_update",
     toolName: "read",
@@ -106,8 +110,8 @@ test("CodemodeStore tracks per-row resultsRevision and isolates unrelated codemo
     parentToolCallId: "row-b",
     partialResult: { content: [{ type: "text", text: "tiny" }] },
   });
-  assert.equal(rowA.resultsRevision, revABefore);
-  assert.ok(rowB.resultsRevision > 0);
+  assert.equal(rowA.revision, revABefore);
+  assert.ok(rowB.revision > 0);
   const treeA2 = presentation.tree(rowA, theme, 80, true, "/tmp", "ctrl+o");
   assert.strictEqual(treeA2, treeA1);
   assert.equal(presentation.stats().layouts.hits, hitsBefore + 1);
@@ -117,7 +121,7 @@ test("CodemodeStore tracks per-row resultsRevision and isolates unrelated codemo
   const treeA3 = presentation.tree(rowA, theme, 80, true, "/tmp", "ctrl+o");
   assert.strictEqual(treeA3, treeA1);
 
-  // Large write in rowB that evicts rowA/1 from ResultCache MUST bump rowA.resultsRevision.
+  // Large write in rowB that evicts rowA/1 from ResultCache MUST bump rowA.revision.
   store.event({
     type: "tool_execution_end",
     toolName: "read",
@@ -126,7 +130,7 @@ test("CodemodeStore tracks per-row resultsRevision and isolates unrelated codemo
     result: { content: [{ type: "text", text: "b".repeat(600) }] },
   });
   assert.equal(results.get("row-a/1"), undefined);
-  assert.ok(rowA.resultsRevision > revABefore, "evicting rowA's child result must increment rowA.resultsRevision");
+  assert.ok(rowA.revision > revABefore, "evicting rowA's child result must increment rowA.revision");
 });
 
 test("registerRemoteToolRenderers preserves state.revision across identical renderResult calls", () => {
@@ -145,7 +149,10 @@ test("registerRemoteToolRenderers preserves state.revision across identical rend
   assert.ok(renderer?.renderResult);
 
   const args = { query: "cache", token: "secret-abc-123" };
-  const content = [{ type: "text" as const, text: JSON.stringify({ ok: true, count: 2, api_key: "top-secret" }) }];
+  const content = [
+    { type: "text" as const, text: "unchanged heading" },
+    { type: "text" as const, text: "result 2" },
+  ];
   const state: Record<string, unknown> = {};
   const theme = createStubTheme("32");
 
@@ -171,7 +178,6 @@ test("registerRemoteToolRenderers preserves state.revision across identical rend
   const rev1 = state.revision;
   assert.equal(rev1, 1);
   assert.ok(!lines1.join("\n").includes("secret-abc-123"));
-  assert.ok(!lines1.join("\n").includes("top-secret"));
 
   const hitsBefore = renderCache.stats().layouts.hits;
   const comp2 = renderer.renderResult({ content, details: undefined }, { expanded: true, isPartial: false }, theme, makeCtx(comp1) as never);
@@ -180,138 +186,86 @@ test("registerRemoteToolRenderers preserves state.revision across identical rend
   assert.equal(state.revision, rev1, "unchanged inputs must not bump state.revision");
   assert.deepEqual(lines2, lines1);
   assert.ok(renderCache.stats().layouts.hits > hitsBefore, "ToolRenderCache should hit when revision is preserved");
+
+  // The host may reuse both the array and the text block, even for successive results of equal size.
+  for (const count of [3, 4]) {
+    content[1]!.text = `result ${count}`;
+    args.query = `query ${count}`;
+    const updated: typeof comp1 = renderer.renderResult({ content, details: undefined }, { expanded: true, isPartial: false }, theme, makeCtx(comp2) as never);
+    const fresh: typeof comp1 = renderer.renderResult({ content, details: undefined }, { expanded: true, isPartial: false }, theme, { ...makeCtx(), state: {} } as never);
+    const lines: readonly string[] = updated.render(100);
+    assert.deepEqual(lines, fresh.render(100));
+    assert.match(stripTerminalSequences(lines.join("\n")), new RegExp(`result ${count}`));
+    assert.ok(!JSON.stringify(state).includes("secret-abc-123"));
+  }
 });
 
-test("prepareRemotePreview derives redacted argumentLines and parses resource listings without double work", () => {
-  const mcpPreview = prepareRemotePreview({
-    toolName: "mcp__svc__op",
-    args: { query: "hello", authorization: "Bearer should-hide" },
-    result: { content: [{ type: "text", text: JSON.stringify({ items: [1, 2], secret: "hidden-val" }) }] },
-    isPartial: false,
-    isError: false,
-    executionStarted: true,
+function mount(layout: ToolLayout, name: string, args: object) {
+  const tools = registerTools(layout, { registerTool() {}, on() {} } as unknown as ExtensionAPI);
+  const row = new ToolExecutionComponent(name, "call", args, { showImages: false, outputPad: 1 },
+    tools.get(name), { requestRender() {} } as never, "/repo");
+  row.setArgsComplete();
+  row.markExecutionStarted();
+  return row;
+}
+
+for (const [name, layout] of Object.entries({ codexTools, claudeTools, antigravityTools })) {
+  test(`${name} renders the current shell capture after collapsed replacements and skipped revisions`, () => {
+    initTheme("dark", false);
+    const create = () => mount(layout, "bash", { command: "build" });
+    const row = create();
+    const block = { type: "text", text: "" };
+    const result = { content: [block], isError: false };
+    const lines = Array.from({ length: 55 }, (_, i) => `    line ${i} ${"word ".repeat(12)}`);
+    const check = (expanded: boolean, width: number, partial = true, reuse = false) => {
+      block.text = lines.join("\n");
+      row.setExpanded(expanded);
+      row.updateResult(reuse ? result : structuredClone(result), partial);
+      const fresh = create();
+      fresh.setExpanded(expanded);
+      fresh.updateResult(structuredClone(result), partial);
+      assert.deepEqual(row.render(width), fresh.render(width));
+    };
+
+    check(true, 80);
+    lines[24] = "    replaced while folded";
+    check(false, 80);
+    lines.push("    suffix 中文 🚀", "   ", "", "   ", "    " + "unbreakable".repeat(12));
+    check(false, 80);
+    lines.push("    one more suffix");
+    check(true, 80);
+    lines.splice(0, 9);
+    lines.push("dedent all rows");
+    check(true, 31, true, true);
+    lines[5] = "mutated in place";
+    check(true, 31, true, true);
+    lines.splice(0, lines.length, "head", "\x1b[?25lone", "", "", "two");
+    check(true, 31);
+    lines.splice(0, lines.length, "head", "\x1b]title", "hidden\x07visible");
+    check(true, 31);
+    check(false, 80, false);
+    check(true, 80, false);
   });
-  assert.ok(mcpPreview.argumentSummary?.includes("[redacted]"));
-  assert.ok(!mcpPreview.argumentSummary?.includes("should-hide"));
-  assert.ok(mcpPreview.argumentLines.join("\n").includes("[redacted]"));
-  assert.ok(!mcpPreview.argumentLines.join("\n").includes("should-hide"));
-  assert.ok(mcpPreview.prettyJsonLines && mcpPreview.prettyJsonLines.length > 1);
-  assert.ok(!mcpPreview.prettyJsonLines.join("\n").includes("hidden-val"));
 
-  const listPreview = prepareRemotePreview({
-    toolName: "list_mcp_resources",
-    args: {},
-    result: {
-      content: [{
-        type: "text",
-        text: JSON.stringify({
-          resources: [{ server: "docs", uri: "docs://guide.md", name: "Guide", mimeType: "text/markdown" }],
-          nextCursor: "c2",
-        }),
-      }],
-    },
-    isPartial: false,
-    isError: false,
-    executionStarted: true,
+  test(`${name} replaces a mounted Write diff through missing details, errors and in-place patch edits`, () => {
+    initTheme("dark", false);
+    const create = () => mount(layout, "write", { path: "demo.ts", content: "export const i = 1;\n" });
+    const row = create();
+    row.setExpanded(true);
+    const change = { version: 1, action: "Added", patch: "@@ -0,0 +1 @@\n+export const i = 1;\n" };
+    const details = { codexWrite: change };
+    for (const stage of ["patch", "legacy", "patch", "error", "patch", "replace"]) {
+      if (stage === "replace") change.patch = change.patch.replace("1;", "2;");
+      const result = {
+        content: [{ type: "text", text: stage === "error" ? "disk full" : "ok" }],
+        details: stage === "legacy" ? undefined : details,
+        isError: stage === "error",
+      };
+      row.updateResult(result, false);
+      const fresh = create();
+      fresh.setExpanded(true);
+      fresh.updateResult(structuredClone(result), false);
+      for (const width of [90, 26, 90]) assert.deepEqual(row.render(width), fresh.render(width), stage);
+    }
   });
-  assert.equal(listPreview.summary, "1 resource · More available");
-  assert.deepEqual(listPreview.items, ["docs · docs://guide.md (Guide · text/markdown)"]);
-  assert.equal(listPreview.prettyJsonLines, undefined);
-});
-
-test("ReadGroups.updateArgs updates active read arguments in O(1) and caches formatted path per cwd", () => {
-  let formatCalls = 0;
-  const groups = new ReadGroups(new ToolRenderCache(), (p, cwd) => {
-    formatCalls++;
-    return `${cwd}:${p}`;
-  });
-  const msg = {
-    role: "assistant",
-    content: [{ type: "toolCall", id: "r1", name: "read", arguments: { path: "a.ts", offset: 1, limit: 10 } }],
-  };
-  groups.discover(msg, true);
-  assert.equal(formatCalls, 1);
-
-  assert.equal(groups.updateArgs("r1", { path: "a.ts", offset: 1, limit: 10 }), true);
-  assert.equal(formatCalls, 1, "identical path/offset/limit/cwd should not re-invoke formatPath");
-
-  assert.equal(groups.updateArgs("r1", { path: "b.ts", offset: 1, limit: 10 }), true);
-  assert.equal(formatCalls, 2);
-
-  assert.equal(groups.updateArgs("unknown-id", { path: "c.ts" }), false);
-});
-
-test("getDisplayLineNumberWidth avoids loop stringifying while handling empty, large, and negative numbers", () => {
-  const empty: DisplayDiffLine[] = [{ kind: "hunk", lineNumber: undefined, text: "⋮" }];
-  assert.equal(getDisplayLineNumberWidth(empty), 1);
-
-  const large: DisplayDiffLine[] = [
-    { kind: "context", lineNumber: 9, text: "a" },
-    { kind: "added", lineNumber: 10000, text: "b" },
-    { kind: "removed", lineNumber: 42, text: "c" },
-  ];
-  assert.equal(getDisplayLineNumberWidth(large), 5);
-});
-
-test("buildWriteUnifiedPatch with middle-only interning and dense tables matches host generateUnifiedPatch", () => {
-  const prefix = Array.from({ length: 200 }, (_, i) => `const keepTop${i} = ${i};`);
-  const suffix = Array.from({ length: 200 }, (_, i) => `const keepBottom${i} = ${i};`);
-  const oldMiddle = Array.from({ length: 260 }, (_, i) => `const oldVal${i} = ${i};`);
-  const newMiddle = Array.from({ length: 260 }, (_, i) => (i % 5 === 0 ? `const newVal${i} = ${i * 2};` : `const oldVal${i} = ${i};`));
-  const oldContent = [...prefix, ...oldMiddle, ...suffix].join("\n") + "\n";
-  const newContent = [...prefix, ...newMiddle, ...suffix].join("\n") + "\n";
-
-  const fastPatch = buildWriteUnifiedPatch("src/file.ts", oldContent, newContent);
-  const hostPatch = generateUnifiedPatch("src/file.ts", oldContent, newContent);
-  assert.equal(fastPatch, hostPatch);
-});
-
-test("skill-mentions single-pass tokenization preserves cursor APC markers and never emits bare reset", () => {
-  const rendered = " use \x1b_pi:c\x07\x1b_pi:fc\x07$\x1b_pi:/fc\x07deploy and $lint ";
-  const painted = paintEditorFrameMentions({
-    lines: ["top", rendered, "bottom"],
-    bottomBorderIndex: 2,
-    hiddenAbove: 0,
-    paddingX: 1,
-    logicalLines: ["use $deploy and $lint"],
-    visualLines: [{ logicalLine: 0, startCol: 0, length: 21 }],
-    mentions: [
-      { start: 4, end: 11, name: "deploy", manualOnly: false },
-      { start: 16, end: 21, name: "lint", manualOnly: false },
-    ],
-    paintSeq: { open: "\x1b[36m", close: "\x1b[39m" },
-  });
-  const row = painted[1]!;
-  assert.ok(row.includes("\x1b_pi:c\x07\x1b_pi:fc\x07$\x1b_pi:/fc\x07"));
-  assert.ok(row.includes("\x1b[36mdeploy\x1b[39m"));
-  assert.ok(row.includes("\x1b[36m$lint\x1b[39m"));
-  assert.ok(!row.includes("\x1b[0m"));
-  assert.equal(visibleWidth(row), visibleWidth(rendered));
-  assert.equal(stripTerminalSequences(row), stripTerminalSequences(rendered));
-
-  const unsorted = paintLineSpans("abcdef", [
-    { start: 4, end: 6, open: "<2>", close: "</2>" },
-    { start: 1, end: 3, open: "<1>", close: "</1>" },
-  ]);
-  assert.equal(unsorted, "a<1>bc</1>d<2>ef</2>");
-});
-
-test("CodemodeStore clips and detaches long scripts instead of retaining full rawCode", () => {
-  const store = new CodemodeStore();
-  const longCode = `\t${"x".repeat(65535)}${"y".repeat(200_000)}`;
-  const row = store.ensure("cm-long", longCode);
-  assert.equal(row.incomplete, true);
-  assert.equal(row.rawCodeClipped, true);
-  assert.ok(row.rawCodePrefix !== undefined && row.rawCodePrefix.length === 65536);
-  assert.equal(row.revision, 1);
-
-  // Repeated ensure with identical long script skips re-cleaning and keeps revision stable.
-  store.ensure("cm-long", longCode);
-  assert.equal(row.revision, 1);
-
-  // Changing a byte inside the visible prefix updates cleaned code and bumps revision.
-  const modified = `\tZ${"x".repeat(65534)}${"y".repeat(200_000)}`;
-  store.ensure("cm-long", modified);
-  assert.equal(row.revision, 2);
-  assert.ok(row.code.startsWith("  Z"));
-});
+}

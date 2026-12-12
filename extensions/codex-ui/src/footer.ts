@@ -12,10 +12,9 @@ import {
 } from "../../../shared/ui/service-tier.js";
 import { basename } from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, type Component } from "@earendil-works/pi-tui";
+import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
 
-import { fitToWidth, formatHomePath, measureVisibleWidth, normalizeWidth } from "../../../shared/ui/layout.js";
-import { getThemeMemoToken } from "../../../shared/ui/theme-fingerprint.js";
+import { fitToWidth, formatHomePath, normalizeWidth } from "../../../shared/ui/layout.js";
 import { colorModeOf, paintSoftenedToken } from "./codex-palette.js";
 
 type StatusLineScope = "model" | "path" | "branch" | "usage";
@@ -28,7 +27,6 @@ type FooterPart = {
 
 type FooterVariant = {
   parts: readonly FooterPart[];
-  width: number;
 };
 
 type FooterItem = {
@@ -46,11 +44,8 @@ type FooterItemState = {
 };
 
 const ITEM_SEPARATOR = " · ";
-const ITEM_SEPARATOR_WIDTH = 3;
 const FOOTER_INDENT_COLS = 2;
 const SHELL_MODE_LABEL = "Shell mode";
-const SHELL_MODE_LABEL_WIDTH = SHELL_MODE_LABEL.length;
-const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
 const SCOPE_TOKEN: Record<StatusLineScope, ThemeColor> = {
   model: "syntaxType",
@@ -59,47 +54,22 @@ const SCOPE_TOKEN: Record<StatusLineScope, ThemeColor> = {
   usage: "syntaxNumber",
 };
 
-const FOOTER_FG_TOKENS = [
-  "muted",
-  "dim",
-  "bashMode",
-  "syntaxType",
-  "syntaxString",
-  "syntaxFunction",
-  "syntaxNumber",
-] as const;
-
-interface CachedFooterSnapshot {
-  width: number;
-  themeToken: object | undefined;
-  themeKey: string | undefined;
-  appearance: unknown;
-  colorMode: "truecolor" | "256color";
-  noColor: boolean;
-  modelId: string;
-  thinking: string;
-  branch: string | null;
-  contextPercent: number | null | undefined;
-  speedTier: ActiveServiceTier | undefined;
-  speedIconStyle: SpeedIconStyle | undefined;
-  lines: string[];
-  firstWidth: number;
-  overflowSpeed: string | undefined;
-  overflowSpeedWidth: number;
-}
-
-const EMPTY_BASE_SNAPSHOT = {
-  lines: [] as string[],
-  firstWidth: 0,
-  overflowSpeed: undefined as string | undefined,
-  overflowSpeedWidth: 0,
-};
-
 export class CodexFooter implements Component {
   private statusCache?: { raw: string; sanitized: string };
-  private rateCache?: { rate: string; suffix: string; width: number };
   private unsubscribeBranch: (() => void) | undefined;
-  private cachedSnapshot: CachedFooterSnapshot | undefined;
+  private cachedSnapshot: {
+    width: number;
+    theme: Theme;
+    themeKey: string;
+    colorMode: "truecolor" | "256color";
+    modelId: string;
+    thinking: string;
+    branch: string | null;
+    contextPercent: number | null | undefined;
+    speedKey: string;
+    lines: string[];
+    overflowSpeed: string | undefined;
+  } | undefined;
 
   private combined: {
     base: string[];
@@ -108,11 +78,9 @@ export class CodexFooter implements Component {
     status: string | undefined;
     rate: string | undefined;
     bashMode: boolean;
-    themeToken: object | undefined;
-    themeKey: string | undefined;
-    appearance: unknown;
+    theme: Theme;
+    themeKey: string;
     colorMode: "truecolor" | "256color";
-    noColor: boolean;
     lines: string[];
   } | undefined;
 
@@ -128,126 +96,84 @@ export class CodexFooter implements Component {
     if (safeWidth === 0) return [];
     const theme = this.options.getTheme();
     const colorMode = colorModeOf(theme);
-    const noColor = isNoColorEnv();
-    const themeToken = getThemeMemoToken(theme);
-    const appearance = theme.appearance;
-    const themeKey = themeToken !== undefined ? undefined : codexFooterThemeKey(theme, colorMode, noColor);
+    const themeKey = codexFooterThemeKey(theme, colorMode);
     const statuses = this.options.getExtensionStatuses();
     const rate = this.options.getRate?.();
     const bashMode = this.options.isBashMode?.() ?? false;
     const status = this.readStatus(statuses.get("status"));
     const speed = this.options.getSpeed?.();
 
-    let rateSuffix = "";
-    let rateSuffixWidth = 0;
-    if (rate) {
-      const cachedRate = this.rateCache;
-      if (cachedRate && cachedRate.rate === rate) {
-        rateSuffix = cachedRate.suffix;
-        rateSuffixWidth = cachedRate.width;
-      } else {
-        const rateW = measureVisibleWidth(rate);
-        const pad = Math.max(0, 10 - rateW);
-        rateSuffix = ` ${" ".repeat(pad)}${rate} `;
-        rateSuffixWidth = 2 + pad + rateW;
-        this.rateCache = { rate, suffix: rateSuffix, width: rateSuffixWidth };
-      }
-    }
-    const remaining = Math.max(0, safeWidth - rateSuffixWidth);
-    const baseResult = this.renderBase(remaining, theme, themeToken, themeKey, appearance, colorMode, noColor, speed);
-    const base = baseResult.lines;
-    const overflowSpeed = baseResult.overflowSpeed;
+    const rateSuffix = rate ? formatRateSlot(rate) : "";
+    const remaining = Math.max(0, safeWidth - visibleWidth(rateSuffix));
+    const { lines: base, overflowSpeed } = this.renderBase(remaining, theme, themeKey, colorMode, speed);
 
+    const cached = this.reuseCombined(base, overflowSpeed, safeWidth, status, rate, bashMode, theme, themeKey, colorMode);
+    if (cached) return cached.slice();
+
+    const lines = composeFooter(base, overflowSpeed, safeWidth, remaining, rateSuffix, rate, bashMode, theme);
+    if (status) {
+      const indent = safeWidth > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
+      const paintedStatus = isNoColorEnv() ? `${indent}${status}` : theme.fg("muted", `${indent}${status}`);
+      lines.push(fitToWidth(paintedStatus, safeWidth, { ellipsis: "…" }));
+    }
+    this.combined = { base, overflowSpeed, width: safeWidth, status, rate, bashMode, theme, themeKey, colorMode, lines };
+    return lines.slice();
+  }
+
+  private reuseCombined(
+    base: string[],
+    overflowSpeed: string | undefined,
+    width: number,
+    status: string | undefined,
+    rate: string | undefined,
+    bashMode: boolean,
+    theme: Theme,
+    themeKey: string,
+    colorMode: "truecolor" | "256color",
+  ): string[] | undefined {
     const cached = this.combined;
-    if (
-      cached !== undefined
-      && cached.base === base
+    return cached?.base === base
       && cached.overflowSpeed === overflowSpeed
-      && cached.width === safeWidth
+      && cached.width === width
       && cached.status === status
       && cached.rate === rate
       && cached.bashMode === bashMode
-      && cached.noColor === noColor
+      && cached.theme === theme
+      && cached.themeKey === themeKey
       && cached.colorMode === colorMode
-      && (themeToken !== undefined
-        ? cached.themeKey === undefined && cached.themeToken === themeToken && cached.appearance === appearance
-        : cached.themeKey === themeKey)
-    ) {
-      return cached.lines.slice();
-    }
-
-    const lines = composeFooter(
-      base,
-      baseResult.firstWidth,
-      overflowSpeed,
-      baseResult.overflowSpeedWidth,
-      safeWidth,
-      remaining,
-      rateSuffix,
-      rate,
-      bashMode,
-      theme,
-      noColor,
-    );
-    if (status) {
-      const indent = safeWidth > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
-      const paintedStatus = noColor ? `${indent}${status}` : theme.fg("muted", `${indent}${status}`);
-      lines.push(fitToWidth(paintedStatus, safeWidth, ELLIPSIS_OPTIONS));
-    }
-    this.combined = {
-      base,
-      overflowSpeed,
-      width: safeWidth,
-      status,
-      rate,
-      bashMode,
-      themeToken,
-      themeKey,
-      appearance,
-      colorMode,
-      noColor,
-      lines,
-    };
-    return lines.slice();
+      ? cached.lines
+      : undefined;
   }
 
   private renderBase(
     width: number,
     theme: Theme,
-    themeToken: object | undefined,
-    themeKey: string | undefined,
-    appearance: unknown,
+    themeKey: string,
     colorMode: "truecolor" | "256color",
-    noColor: boolean,
     speed: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle } | undefined,
-  ): { lines: string[]; firstWidth: number; overflowSpeed: string | undefined; overflowSpeedWidth: number } {
+  ): { lines: string[]; overflowSpeed: string | undefined } {
     const safeWidth = normalizeWidth(width);
-    if (safeWidth === 0) return EMPTY_BASE_SNAPSHOT;
+    if (safeWidth === 0) return { lines: [], overflowSpeed: undefined };
 
     const modelId = this.options.getModelId() ?? "No model";
     const thinking = this.options.getThinkingLevel();
     const branch = this.options.getBranch();
     const contextPercent = this.options.getContextUsage()?.percent;
-    const speedTier = speed?.tier;
-    const speedIconStyle = speed?.iconStyle;
+    const speedKey = speed ? `${speed.tier}:${speed.iconStyle}` : "";
 
     const cached = this.cachedSnapshot;
     if (
-      cached !== undefined
-      && cached.width === safeWidth
-      && cached.noColor === noColor
+      cached?.width === safeWidth
+      && cached.theme === theme
+      && cached.themeKey === themeKey
       && cached.colorMode === colorMode
       && cached.modelId === modelId
       && cached.thinking === thinking
       && cached.branch === branch
       && cached.contextPercent === contextPercent
-      && cached.speedTier === speedTier
-      && cached.speedIconStyle === speedIconStyle
-      && (themeToken !== undefined
-        ? cached.themeKey === undefined && cached.themeToken === themeToken && cached.appearance === appearance
-        : cached.themeKey === themeKey)
+      && cached.speedKey === speedKey
     ) {
-      return cached;
+      return { lines: cached.lines, overflowSpeed: cached.overflowSpeed };
     }
 
     const input: FooterRenderInput = {
@@ -260,32 +186,23 @@ export class CodexFooter implements Component {
       contextPercent,
       speed,
       theme,
-      noColor,
     };
     const rendered = renderFooter(input);
     const lines = [rendered.line];
-    const firstWidth = measureVisibleWidth(rendered.line);
-    const overflowSpeedWidth = rendered.overflowSpeed ? measureVisibleWidth(rendered.overflowSpeed) : 0;
-    const snapshot: CachedFooterSnapshot = {
+    this.cachedSnapshot = {
       width: safeWidth,
-      themeToken,
+      theme,
       themeKey,
-      appearance,
       colorMode,
-      noColor,
       modelId,
       thinking,
       branch,
       contextPercent,
-      speedTier,
-      speedIconStyle,
+      speedKey,
       lines,
-      firstWidth,
       overflowSpeed: rendered.overflowSpeed,
-      overflowSpeedWidth,
     };
-    this.cachedSnapshot = snapshot;
-    return snapshot;
+    return { lines, overflowSpeed: rendered.overflowSpeed };
   }
 
   invalidate(): void {
@@ -313,53 +230,59 @@ export class CodexFooter implements Component {
   }
 }
 
+function formatRateSlot(rate: string): string {
+  const padding = " ".repeat(Math.max(0, 10 - visibleWidth(rate)));
+  return ` ${padding}${rate} `;
+}
+
 function composeFooter(
   base: string[],
-  firstWidth: number,
   overflowSpeed: string | undefined,
-  overflowSpeedWidth: number,
   width: number,
   remaining: number,
   rateSuffix: string,
   rate: string | undefined,
   bashMode: boolean,
   theme: Theme,
-  noColor: boolean,
 ): string[] {
   const first = base[0] ?? "";
   const indent = width > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
   const appendOverflowSpeed = (out: string[]): string[] => {
-    if (!overflowSpeed || overflowSpeedWidth > width) return out;
-    const speedIndent = width >= overflowSpeedWidth + FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
+    if (!overflowSpeed) return out;
+    const speedW = visibleWidth(overflowSpeed);
+    if (speedW > width) return out;
+    const speedIndent = width >= speedW + FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
     out.push(`${speedIndent}${overflowSpeed}`);
     return out;
   };
 
+  const noColor = isNoColorEnv();
   if (rateSuffix) {
     const tone: "dim" | "muted" = rate === "-- t/s" ? "dim" : "muted";
     const paintedRate = noColor ? rateSuffix : theme.fg(tone, rateSuffix);
-    const gap = remaining > firstWidth ? " ".repeat(remaining - firstWidth) : "";
-    const line = first + gap + paintedRate;
+    const line = first + " ".repeat(Math.max(0, remaining - visibleWidth(first))) + paintedRate;
     const row1 = remaining > 0 ? line : fitToWidth(line, width);
     const out = [row1];
     // Deterministic collision-free rule: when rate occupies right edge, Shell mode moves to its own passive row.
     if (bashMode) {
       const shellLabel = noColor ? SHELL_MODE_LABEL : theme.fg("bashMode", SHELL_MODE_LABEL);
-      out.push(fitToWidth(`${indent}${shellLabel}`, width, ELLIPSIS_OPTIONS));
+      out.push(fitToWidth(`${indent}${shellLabel}`, width, { ellipsis: "…" }));
     }
     return appendOverflowSpeed(out);
   }
 
   if (bashMode) {
     const badge = noColor ? SHELL_MODE_LABEL : theme.fg("bashMode", SHELL_MODE_LABEL);
+    const badgeWidth = visibleWidth(badge);
+    const firstWidth = visibleWidth(first);
     // Fit Shell mode right-aligned on row 1 when >= 2 cols breathing room; otherwise place on passive row 2.
-    if (firstWidth + 2 + SHELL_MODE_LABEL_WIDTH + 1 <= width) {
-      const gap = width - firstWidth - SHELL_MODE_LABEL_WIDTH - 1;
+    if (firstWidth + 2 + badgeWidth + 1 <= width) {
+      const gap = width - firstWidth - badgeWidth - 1;
       return appendOverflowSpeed([`${first}${" ".repeat(gap)}${badge} `]);
     }
     return appendOverflowSpeed([
       first,
-      fitToWidth(`${indent}${badge}`, width, ELLIPSIS_OPTIONS),
+      fitToWidth(`${indent}${badge}`, width, { ellipsis: "…" }),
     ]);
   }
 
@@ -376,68 +299,55 @@ type FooterRenderInput = {
   contextPercent: number | null | undefined;
   speed?: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle };
   theme: Theme;
-  noColor: boolean;
 };
 
 function renderFooter(input: FooterRenderInput): { line: string; overflowSpeed: string | undefined } {
   const indent = input.width > FOOTER_INDENT_COLS ? FOOTER_INDENT_COLS : 0;
   const contentWidth = Math.max(0, input.width - indent);
   const badge = input.speed ? getSpeedBadgeVariants(input.speed.tier, input.speed.iconStyle) : undefined;
-  // Items are built in ascending order (0, 50, 100, 150, 200), matching visibleStates ordering.
-  const items = buildItems(input, badge);
-  const states = new Array<FooterItemState>(items.length);
-  for (let i = 0; i < items.length; i++) {
-    states[i] = { item: items[i]!, variantIndex: 0, hidden: false };
-  }
+  const states = buildItems(input, badge).map((item) => ({
+    item,
+    variantIndex: 0,
+    hidden: false,
+  }));
 
   fitItems(states, contentWidth);
 
+  const speedState = states.find((state) => state.item.key === "speed");
   let overflowSpeed: string | undefined;
-  if (input.speed && badge) {
-    let speedHidden = false;
-    for (let i = 0; i < states.length; i++) {
-      const state = states[i]!;
-      if (state.item.key === "speed") {
-        speedHidden = state.hidden;
-        break;
-      }
-    }
-    if (speedHidden) {
-      const maxOverflow = Math.max(0, input.width - indent);
-      const variantKey = selectFittingSpeedVariant(badge, maxOverflow) ?? selectFittingSpeedVariant(badge, input.width);
-      if (variantKey) {
-        overflowSpeed = paintThemedSpeedBadge(input.speed.tier, variantKey, input.theme, input.speed.iconStyle);
-      }
+  if (input.speed && badge && speedState?.hidden) {
+    const maxOverflow = Math.max(0, input.width - indent);
+    const variantKey = selectFittingSpeedVariant(badge, maxOverflow) ?? selectFittingSpeedVariant(badge, input.width);
+    if (variantKey) {
+      overflowSpeed = paintThemedSpeedBadge(input.speed.tier, variantKey, input.theme, input.speed.iconStyle);
     }
   }
 
-  const noColor = input.noColor;
+  const noColor = isNoColorEnv();
   const sep = noColor ? ITEM_SEPARATOR : input.theme.fg("muted", ITEM_SEPARATOR);
-  let content = "";
-  for (let i = 0; i < states.length; i++) {
-    const state = states[i]!;
-    if (state.hidden) continue;
-    const current = state.item.variants[state.variantIndex];
-    if (!current) continue;
-    const rendered = renderVariant(current, input.theme, input.speed, noColor);
-    if (!rendered) continue;
-    content = content ? `${content}${sep}${rendered}` : rendered;
-  }
+  const content = visibleStates(states)
+    .map((state) => {
+      const current = state.item.variants[state.variantIndex];
+      return current ? renderVariant(current, input.theme, input.speed, noColor) : "";
+    })
+    .filter(Boolean)
+    .join(sep);
   const prefix = indent > 0 ? " ".repeat(indent) : "";
   return {
-    line: fitToWidth(`${prefix}${content}`, input.width, ELLIPSIS_OPTIONS),
+    line: fitToWidth(`${prefix}${content}`, input.width, { ellipsis: "…" }),
     overflowSpeed,
   };
 }
 
 function buildItems(input: FooterRenderInput, badge: SpeedBadgeVariants | undefined): FooterItem[] {
-  const items: FooterItem[] = [createModelItem(input.modelId, input.thinking)];
+  const items: FooterItem[] = [
+    createModelItem(input.modelId, input.thinking),
+    createPathItem(input.cwd, input.home),
+  ];
 
   if (badge) {
     items.push(createSpeedItem(badge));
   }
-
-  items.push(createPathItem(input.cwd, input.home));
 
   if (input.branch) {
     items.push(createBranchItem(input.branch));
@@ -454,9 +364,9 @@ function createSpeedItem(badge: SpeedBadgeVariants): FooterItem {
     priority: 92,
     order: 50,
     variants: uniqueVariants([
-      singleVariant(badge.wide, "speedWide"),
-      singleVariant(badge.compact, "speedCompact"),
-      singleVariant(badge.narrow, "speedNarrow"),
+      variant(part(badge.wide, "speedWide")),
+      variant(part(badge.compact, "speedCompact")),
+      variant(part(badge.narrow, "speedNarrow")),
     ]),
   };
 }
@@ -468,9 +378,9 @@ function createModelItem(modelId: string, thinking: string): FooterItem {
     order: 0,
     pinned: true,
     variants: uniqueVariants([
-      singleVariant(`${modelId} ${thinking}`, "model"),
-      singleVariant(modelId, "model"),
-      singleVariant(truncateToWidth(modelId, 24, "…"), "model"),
+      variant(part(`${modelId} ${thinking}`, "model")),
+      variant(part(modelId, "model")),
+      variant(part(truncateToWidth(modelId, 24, "…"), "model")),
     ]),
   };
 }
@@ -483,8 +393,8 @@ function createPathItem(cwd: string, home: string | undefined): FooterItem {
     priority: 60,
     order: 100,
     variants: uniqueVariants([
-      singleVariant(path, "path"),
-      singleVariant(project, "path"),
+      variant(part(path, "path")),
+      variant(part(project, "path")),
     ]),
   };
 }
@@ -495,8 +405,8 @@ function createBranchItem(branch: string): FooterItem {
     priority: 70,
     order: 150,
     variants: uniqueVariants([
-      singleVariant(branch, "branch"),
-      singleVariant(truncateToWidth(branch, 22, "…"), "branch"),
+      variant(part(branch, "branch")),
+      variant(part(truncateToWidth(branch, 22, "…"), "branch")),
     ]),
   };
 }
@@ -511,97 +421,81 @@ function createContextItem(percent: number | null | undefined): FooterItem | und
     order: 200,
     pinned: true,
     variants: uniqueVariants([
-      singleVariant(`Context ${left}% left`, "usage"),
-      singleVariant(`${left}% left`, "usage"),
-      singleVariant(`${left}%`, "usage"),
+      variant(part(`Context ${left}% left`, "usage")),
+      variant(part(`${left}% left`, "usage")),
+      variant(part(`${left}%`, "usage")),
     ]),
   };
 }
 
 function fitItems(states: FooterItemState[], width: number): void {
-  const len = states.length;
-  while (true) {
-    let visibleCount = 0;
-    let totalWidth = 0;
-    for (let i = 0; i < len; i++) {
-      const state = states[i]!;
-      if (state.hidden) continue;
-      visibleCount++;
-      const current = state.item.variants[state.variantIndex];
-      if (current) totalWidth += current.width;
-    }
-    if (visibleCount > 1) {
-      totalWidth += ITEM_SEPARATOR_WIDTH * (visibleCount - 1);
-    }
-    if (totalWidth <= width) break;
+  while (measureStates(states) > width) {
+    const downgrade = states
+      .filter((state) => !state.hidden && state.variantIndex + 1 < state.item.variants.length)
+      .map((state) => ({ state, ...nextShorterVariant(state) }))
+      .filter(({ saving }) => saving > 0)
+      .sort((left, right) => (
+        left.state.item.priority - right.state.item.priority
+        || right.saving - left.saving
+        || right.state.item.order - left.state.item.order
+      ))[0];
+    const removable = states
+      .filter((state) => !state.hidden && !state.item.pinned)
+      .sort((left, right) => (
+        left.item.priority - right.item.priority
+        || right.item.order - left.item.order
+      ))[0];
 
-    let bestDowngrade: FooterItemState | undefined;
-    let bestDowngradeIndex = 0;
-    let bestDowngradeSaving = 0;
-    let bestRemovable: FooterItemState | undefined;
-
-    for (let i = 0; i < len; i++) {
-      const state = states[i]!;
-      if (state.hidden) continue;
-      const item = state.item;
-
-      if (state.variantIndex + 1 < item.variants.length) {
-        const currentW = item.variants[state.variantIndex]!.width;
-        for (let idx = state.variantIndex + 1; idx < item.variants.length; idx++) {
-          const saving = currentW - item.variants[idx]!.width;
-          if (saving > 0) {
-            if (
-              bestDowngrade === undefined
-              || item.priority < bestDowngrade.item.priority
-              || (item.priority === bestDowngrade.item.priority && (
-                saving > bestDowngradeSaving
-                || (saving === bestDowngradeSaving && item.order > bestDowngrade.item.order)
-              ))
-            ) {
-              bestDowngrade = state;
-              bestDowngradeIndex = idx;
-              bestDowngradeSaving = saving;
-            }
-            break;
-          }
-        }
-      }
-
-      if (!item.pinned) {
-        if (
-          bestRemovable === undefined
-          || item.priority < bestRemovable.item.priority
-          || (item.priority === bestRemovable.item.priority && item.order > bestRemovable.item.order)
-        ) {
-          bestRemovable = state;
-        }
-      }
-    }
-
-    if (bestDowngrade && (!bestRemovable || bestDowngrade.item.priority <= bestRemovable.item.priority)) {
-      bestDowngrade.variantIndex = bestDowngradeIndex;
+    if (downgrade && (!removable || downgrade.state.item.priority <= removable.item.priority)) {
+      downgrade.state.variantIndex = downgrade.index;
       continue;
     }
-    if (!bestRemovable) break;
-    bestRemovable.hidden = true;
+    if (!removable) break;
+    removable.hidden = true;
   }
 }
 
-function codexFooterThemeKey(
-  theme: Theme,
-  colorMode: "truecolor" | "256color",
-  noColor: boolean,
-): string {
-  const noColorFlag = noColor ? "1" : "0";
+function measureStates(states: readonly FooterItemState[]): number {
+  const visible = visibleStates(states);
+  return visible.reduce((total, state) => total + currentVariantWidth(state), 0)
+    + visibleWidth(ITEM_SEPARATOR) * Math.max(0, visible.length - 1);
+}
+
+function visibleStates(states: readonly FooterItemState[]): FooterItemState[] {
+  return states
+    .filter((state) => !state.hidden)
+    .sort((left, right) => left.item.order - right.item.order || left.item.key.localeCompare(right.item.key));
+}
+
+function nextShorterVariant(state: FooterItemState): { index: number; saving: number } {
+  const width = currentVariantWidth(state);
+  for (let index = state.variantIndex + 1; index < state.item.variants.length; index++) {
+    const saving = width - variantWidth(state.item.variants[index]!);
+    if (saving > 0) return { index, saving };
+  }
+  return { index: state.variantIndex, saving: 0 };
+}
+
+function currentVariantWidth(state: FooterItemState): number {
+  const current = state.item.variants[state.variantIndex];
+  return current ? variantWidth(current) : 0;
+}
+
+function variantWidth(value: FooterVariant): number {
+  return value.parts.reduce((total, item) => total + visibleWidth(item.text), 0);
+}
+
+function codexFooterThemeKey(theme: Theme, colorMode: "truecolor" | "256color"): string {
+  const noColor = isNoColorEnv() ? "1" : "0";
   const parts = [
     colorMode,
     theme.appearance ?? "dark",
-    noColorFlag,
+    noColor,
     speedBadgePaintSignature(theme),
   ];
-  if (!noColor && typeof theme.getFgAnsi === "function") {
-    for (let i = 0; i < FOOTER_FG_TOKENS.length; i++) {
-      parts.push(theme.getFgAnsi(FOOTER_FG_TOKENS[i]!));
+  if (noColor === "0" && typeof theme.getFgAnsi === "function") {
+    for (const token of ["muted", "dim", "bashMode", "syntaxType", "syntaxString", "syntaxFunction", "syntaxNumber"] as const) {
+      parts.push(theme.getFgAnsi(token));
     }
   }
   return parts.join("\0");
@@ -610,32 +504,17 @@ function codexFooterThemeKey(
 function renderVariant(
   value: FooterVariant,
   theme: Theme,
-  speed: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle } | undefined,
-  noColor: boolean,
+  speed?: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle },
+  noColor = isNoColorEnv(),
 ): string {
-  const parts = value.parts;
-  if (parts.length === 1) {
-    return renderPart(parts[0]!, theme, speed, noColor);
-  }
-  let out = "";
-  for (let i = 0; i < parts.length; i++) {
-    out += renderPart(parts[i]!, theme, speed, noColor);
-  }
-  return out;
-}
-
-function renderPart(
-  item: FooterPart,
-  theme: Theme,
-  speed: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle } | undefined,
-  noColor: boolean,
-): string {
-  if (item.tone === "speedWide") return speed ? paintThemedSpeedBadge(speed.tier, "wide", theme, speed.iconStyle) : item.text;
-  if (item.tone === "speedCompact") return speed ? paintThemedSpeedBadge(speed.tier, "compact", theme, speed.iconStyle) : item.text;
-  if (item.tone === "speedNarrow") return speed ? paintThemedSpeedBadge(speed.tier, "narrow", theme, speed.iconStyle) : item.text;
-  if (noColor) return item.text;
-  if (isStatusLineScope(item.tone)) return paintSoftenedToken(theme, SCOPE_TOKEN[item.tone], item.text, false);
-  return theme.fg(item.tone, item.text);
+  return value.parts.map((item) => {
+    if (item.tone === "speedWide") return speed ? paintThemedSpeedBadge(speed.tier, "wide", theme, speed.iconStyle) : item.text;
+    if (item.tone === "speedCompact") return speed ? paintThemedSpeedBadge(speed.tier, "compact", theme, speed.iconStyle) : item.text;
+    if (item.tone === "speedNarrow") return speed ? paintThemedSpeedBadge(speed.tier, "narrow", theme, speed.iconStyle) : item.text;
+    if (noColor) return item.text;
+    if (isStatusLineScope(item.tone)) return paintSoftenedToken(theme, SCOPE_TOKEN[item.tone], item.text);
+    return theme.fg(item.tone, item.text);
+  }).join("");
 }
 
 function isStatusLineScope(tone: FooterTone): tone is StatusLineScope {
@@ -643,24 +522,19 @@ function isStatusLineScope(tone: FooterTone): tone is StatusLineScope {
 }
 
 function uniqueVariants(values: readonly FooterVariant[]): FooterVariant[] {
-  const out: FooterVariant[] = [];
-  for (let i = 0; i < values.length; i++) {
-    const candidate = values[i]!;
-    const key = candidate.parts.length === 1 ? candidate.parts[0]!.text : candidate.parts.map((item) => item.text).join("");
-    let duplicate = false;
-    for (let j = 0; j < out.length; j++) {
-      const existing = out[j]!;
-      const existingKey = existing.parts.length === 1 ? existing.parts[0]!.text : existing.parts.map((item) => item.text).join("");
-      if (existingKey === key) {
-        duplicate = true;
-        break;
-      }
-    }
-    if (!duplicate) out.push(candidate);
-  }
-  return out;
+  const seen = new Set<string>();
+  return values.filter((value) => {
+    const key = value.parts.map((item) => item.text).join("");
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
-function singleVariant(text: string, tone: FooterTone): FooterVariant {
-  return { parts: [{ text, tone }], width: measureVisibleWidth(text) };
+function variant(...parts: FooterPart[]): FooterVariant {
+  return { parts };
+}
+
+function part(text: string, tone: FooterTone): FooterPart {
+  return { text, tone };
 }

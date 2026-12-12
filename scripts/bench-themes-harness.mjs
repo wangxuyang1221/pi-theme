@@ -1,5 +1,5 @@
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   AssistantMessageComponent,
   SessionManager,
@@ -10,9 +10,8 @@ import {
   generateUnifiedPatch,
   getMarkdownTheme,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
 
-export const REPO_ROOT = resolve(new URL("..", import.meta.url).pathname);
+export const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 export const BENCH_HOME = "/Users/bench";
 export const BENCH_CWD = "/Users/bench/workspace/pi-ext";
 export const BASE_EPOCH_MS = 1_700_000_000_000;
@@ -693,8 +692,19 @@ export function createThemeSession(extensionFn, spec, themes, themeModule, optio
   };
 }
 
+export function emitTextDelta(session, message, delta) {
+  if (message.content.at(-1)?.type !== "text") message.content.push({ type: "text", text: "" });
+  const contentIndex = message.content.length - 1;
+  const block = message.content[contentIndex];
+  block.text += delta;
+  session.emitEvent("message_update", {
+    message,
+    assistantMessageEvent: { type: "text_delta", contentIndex, partial: message, delta },
+  }, session.ctx);
+}
+
 /**
- * Populate a realistic 84-item transcript + active chrome inside a live theme session.
+ * Populate a multi-turn transcript + active chrome inside a live theme session.
  * Every tool call uses Pi's real ToolExecutionComponent and extension-registered renderers.
  */
 export function populateRealisticSession(session, fixtures) {
@@ -1043,10 +1053,7 @@ export function populateRealisticSession(session, fixtures) {
     timestamp: (ts += 100),
   };
   emitEvent("message_start", { message: liveMsg }, ctx);
-  emitEvent("message_update", {
-    message: liveMsg,
-    assistantMessageEvent: { type: "text_delta", delta: "Analyzing frame render pipeline and syntax caches..." },
-  }, ctx);
+  emitTextDelta(session, liveMsg, "Analyzing frame render pipeline and syntax caches...");
 
   session.editor.setText(
     "Run $verify-pi-codex-ui and $refactor on shared/ui/native-tools.ts, then $review all diff caches.",
@@ -1072,14 +1079,4 @@ export function populateRealisticSession(session, fixtures) {
       }
     },
   };
-}
-
-/** Verify width invariants on sampled lines (helper for sanity checks). */
-export function countLinesAndMaxWidth(lines) {
-  let maxW = 0;
-  for (const line of lines) {
-    const w = visibleWidth(line);
-    if (w > maxW) maxW = w;
-  }
-  return { count: lines.length, maxWidth: maxW };
 }

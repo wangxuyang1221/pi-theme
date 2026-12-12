@@ -18,10 +18,8 @@ import {
 } from "../../../shared/ui/mcp-tool-preview.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
-import { ELLIPSIS_OPT, PAD_ELLIPSIS_OPT, fitTextNoColor, spaces } from "./palette.js";
+import { fitText } from "./palette.js";
 import { agHeading, agRail, agToolMarker, type AgToolStatus } from "./tool-grammar.js";
-
-const CONT_INDENTS = ["    ", "      ", "        ", "          ", "            ", "              "] as const;
 
 function scriptStatusToMarkerStatus(model: ScriptHeading): AgToolStatus {
   if (model.status === "pending") return "pending";
@@ -31,14 +29,14 @@ function scriptStatusToMarkerStatus(model: ScriptHeading): AgToolStatus {
 }
 
 function formatSummaryCounts(model: ScriptHeading): string {
-  let out = `${model.totalCalls}${model.incomplete ? "+" : ""} ${model.totalCalls === 1 ? "call" : "calls"}`;
-  if (model.okCount > 0) out += ` · ${model.okCount} ok`;
-  if (model.runningCount > 0) out += ` · ${model.runningCount} running`;
-  if (model.errorCount > 0) out += ` · ${model.errorCount} failed`;
-  if (model.cancelledCount > 0) out += ` · ${model.cancelledCount} cancelled`;
-  if (model.unknownCount > 0) out += ` · ${model.unknownCount} unknown`;
-  if (model.totalCost) out += ` · ${formatModelCost(model.totalCost)}`;
-  return out;
+  const parts = [`${model.totalCalls}${model.incomplete ? "+" : ""} ${model.totalCalls === 1 ? "call" : "calls"}`];
+  if (model.okCount > 0) parts.push(`${model.okCount} ok`);
+  if (model.runningCount > 0) parts.push(`${model.runningCount} running`);
+  if (model.errorCount > 0) parts.push(`${model.errorCount} failed`);
+  if (model.cancelledCount > 0) parts.push(`${model.cancelledCount} cancelled`);
+  if (model.unknownCount > 0) parts.push(`${model.unknownCount} unknown`);
+  if (model.totalCost) parts.push(formatModelCost(model.totalCost));
+  return parts.join(" · ");
 }
 
 function scriptVerb(status: ScriptStatus): string {
@@ -81,17 +79,14 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     if (safeWidth === 0) return [];
     const active = model.status === "pending" || model.status === "running";
     const dur = formatRemoteDuration(model.durationMs);
-    let meta = "";
-    if (model.progress && active) meta = cleanInlineText(model.progress);
-    if (model.summary && model.kind === "tool-search") {
-      const s = cleanInlineText(model.summary);
-      meta = meta ? `${meta} · ${s}` : s;
-    }
-    if (dur) meta = meta ? `${meta} · ${dur}` : dur;
+    const metaParts: string[] = [];
+    if (model.progress && active) metaParts.push(cleanInlineText(model.progress));
+    if (model.summary && model.kind === "tool-search") metaParts.push(cleanInlineText(model.summary));
+    if (dur) metaParts.push(dur);
     if (!active && model.status !== "completed" && model.kind !== "mcp-call") {
-      const w = formatRemoteStatusWord(model.status);
-      meta = meta ? `${meta} · ${w}` : w;
+      metaParts.push(formatRemoteStatusWord(model.status));
     }
+    const meta = metaParts.join(" · ");
 
     let verb = mcpActionVerb(model.status);
     let target = model.label;
@@ -100,11 +95,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
       const argsPart = safeWidth >= 36 && model.argumentSummary ? ` (${model.argumentSummary})` : "";
       if (standaloneCall) {
         return [
-          fitTextNoColor(
+          fitText(
             `${agToolMarker(paint, "pending")} ${paint.bold(paint.fg("toolTitle", model.label))}${argsPart ? paint.fg("muted", argsPart) : ""}`,
             safeWidth,
-            paint.noColor,
-            ELLIPSIS_OPT,
+            { ellipsis: "…" },
           ),
         ];
       }
@@ -141,11 +135,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
 
     if (surface === "inspector") {
       return [
-        fitTextNoColor(
+        fitText(
           `${agToolMarker(paint, model.status)} ${paint.bold(paint.fg("toolTitle", verb))}${target ? `  ${paint.fg("text", target)}` : ""}${meta ? `  ${paint.fg("dim", `· ${meta}`)}` : ""}`,
           safeWidth,
-          paint.noColor,
-          ELLIPSIS_OPT,
+          { ellipsis: "…" },
         ),
       ];
     }
@@ -166,8 +159,7 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     const safeWidth = normalizeWidth(width);
     if (safeWidth < 8) return "";
     if (kind === "continuation") {
-      const clamped = depth <= 0 ? 0 : depth > 5 ? 5 : depth;
-      return CONT_INDENTS[clamped]!;
+      return " ".repeat(4 + Math.min(depth, 5) * 2);
     }
     return agRail(paint, safeWidth, depth);
   },
@@ -175,11 +167,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
   scriptHeading(model: ScriptHeading, paint: ToolPaint, width: number, standaloneCall = false): string {
     const safeWidth = normalizeWidth(width);
     if (standaloneCall) {
-      return fitTextNoColor(
+      return fitText(
         `${agToolMarker(paint, "pending")} ${paint.bold(paint.fg("toolTitle", "Codemode"))}`,
         safeWidth,
-        paint.noColor,
-        ELLIPSIS_OPT,
+        { ellipsis: "…" },
       );
     }
     const dur = duration(model.durationMs);
@@ -194,7 +185,7 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const safeWidth = normalizeWidth(width);
-    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", formatSummaryCounts(model))}`, safeWidth, paint.noColor, ELLIPSIS_OPT);
+    return fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", formatSummaryCounts(model))}`, safeWidth, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -209,36 +200,35 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     const status = statusOverride ?? resolveCodemodeCallPreviewStatus(call);
     const dur = duration(call.durationMs);
     const cost = formatModelCost(call.cost);
-    let meta = status !== "completed" ? formatRemoteStatusWord(status) : "";
-    if (dur) meta = meta ? `${meta} · ${dur}` : dur;
-    if (cost) meta = meta ? `${meta} · ${cost}` : cost;
+    const metaParts: string[] = [];
+    if (status !== "completed") metaParts.push(formatRemoteStatusWord(status));
+    if (dur) metaParts.push(dur);
+    if (cost) metaParts.push(cost);
+    const meta = metaParts.join(" · ");
     const prefix = agRail(paint, safeWidth, call.depth);
     const marker = agToolMarker(paint, status);
-    return fitTextNoColor(
+    return fitText(
       `${prefix}${marker} ${paint.fg("text", label)}${meta ? `  ${paint.fg("dim", `· ${meta}`)}` : ""}`,
       safeWidth,
-      paint.noColor,
-      ELLIPSIS_OPT,
+      { ellipsis: "…" },
     );
   },
 
   formatCodemodeChildPrefix(depth: number, _isLast: boolean, paint: ToolPaint) {
-    const childDepth = depth + 1;
-    const clamped = childDepth <= 0 ? 0 : childDepth > 5 ? 5 : childDepth;
-    const first = agRail(paint, 80, childDepth);
-    const cont = CONT_INDENTS[clamped]!;
+    const first = agRail(paint, 80, depth + 1);
+    const cont = " ".repeat(4 + Math.min(depth + 1, 5) * 2);
     return { first, cont };
   },
 
   formatCodemodeNotice(kind, text, paint, width): string {
     const safeWidth = normalizeWidth(width);
-    return fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg(kind, text)}`, safeWidth, paint.noColor, ELLIPSIS_OPT);
+    return fitText(`${agRail(paint, safeWidth)}${paint.fg(kind, text)}`, safeWidth, { ellipsis: "…" });
   },
 
   formatCodemodeOutputHeader(paint: ToolPaint, width: number) {
     const safeWidth = normalizeWidth(width);
     return {
-      header: fitTextNoColor(`${agRail(paint, safeWidth)}${paint.fg("muted", "output to model")}`, safeWidth, paint.noColor, ELLIPSIS_OPT),
+      header: fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", "output to model")}`, safeWidth, { ellipsis: "…" }),
       lineIndent: "    ",
     };
   },
@@ -273,12 +263,12 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
           const selected = callIndex === model.selected;
           const marker = selected ? paint.bold(paint.fg("accent", "▸")) : " ";
           const name = model.formatCallName(call);
-          leftCell = fitTextNoColor(`${marker} ${selected ? paint.bold(paint.fg("text", name)) : paint.fg("muted", name)}`, leftW, paint.noColor, PAD_ELLIPSIS_OPT);
+          leftCell = fitText(`${marker} ${selected ? paint.bold(paint.fg("text", name)) : paint.fg("muted", name)}`, leftW, { pad: true, ellipsis: "…" });
         } else {
-          leftCell = spaces(leftW);
+          leftCell = " ".repeat(leftW);
         }
         const detailLine = model.detail[clampedScroll + row] ?? "";
-        const rightCell = fitTextNoColor(detailLine, rightW, paint.noColor, PAD_ELLIPSIS_OPT);
+        const rightCell = fitText(detailLine, rightW, { pad: true, ellipsis: "…" });
         contentLines.push(`${leftCell}${divider}${rightCell}`);
       }
     } else {
@@ -286,11 +276,10 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
         const sel = model.calls[model.selected];
         if (sel) {
           contentLines.push(
-            fitTextNoColor(
+            fitText(
               `${paint.fg("dim", `${model.selected + 1}/${model.calls.length}`)} ${paint.bold(paint.fg("accent", "▸"))} ${paint.fg("text", model.formatCallName(sel))}`,
               inner,
-              paint.noColor,
-              ELLIPSIS_OPT,
+              { ellipsis: "…" },
             ),
           );
         }
@@ -298,19 +287,18 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
       const detailLimit = Math.max(1, bodyHeight - contentLines.length);
       const clampedScroll = Math.max(0, Math.min(model.scroll, Math.max(0, model.detail.length - detailLimit)));
       for (let i = 0; i < detailLimit; i++) {
-        contentLines.push(fitTextNoColor(model.detail[clampedScroll + i] ?? "", inner, paint.noColor, ELLIPSIS_OPT));
+        contentLines.push(fitText(model.detail[clampedScroll + i] ?? "", inner, { ellipsis: "…" }));
       }
     }
 
-    const borderBar = framed ? paint.fg("borderMuted", "│") : "";
-    const unframedFitOpt = bg ? PAD_ELLIPSIS_OPT : ELLIPSIS_OPT;
     const wrapRow = (text: string): string => {
       if (!framed) {
-        const fitted = fitTextNoColor(text, safeWidth, paint.noColor, unframedFitOpt);
+        const fitted = fitText(text, safeWidth, { pad: Boolean(bg), ellipsis: "…" });
         return bg ? paintOverlayBackground(fitted, safeWidth, bg) : fitted;
       }
-      const fittedInner = fitTextNoColor(text, inner, paint.noColor, PAD_ELLIPSIS_OPT);
-      const row = `${borderBar} ${fittedInner} ${borderBar}`;
+      const fittedInner = fitText(text, inner, { pad: true, ellipsis: "…" });
+      const b = paint.fg("borderMuted", "│");
+      const row = `${b} ${fittedInner} ${b}`;
       return bg ? paintOverlayBackground(row, safeWidth, bg) : row;
     };
 

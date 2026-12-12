@@ -5,6 +5,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
+import { clearShellStream, expandedShellRows, type ShellStream } from "../../../shared/ui/shell-output.js";
 import type { ResultCapture } from "../../../shared/ui/codemode-data.js";
 import type { CodemodeCall } from "../../../shared/ui/codemode-model.js";
 import {
@@ -15,11 +16,10 @@ import {
   resolveExploreCallStatus,
   wrapExpandedLines,
   type ExploreToolKind,
-  type ParsedExploreOutput,
 } from "../../../shared/ui/explore-output.js";
-import { resolveKeyText, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
+import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import {
-  fastVisibleWidth,
+  wrapTextWithAnsiFast,
   normalizeOutputPad,
   normalizeWidth,
   padOutputLines,
@@ -27,41 +27,17 @@ import {
 } from "../../../shared/ui/layout.js";
 import { createToolPaint, type NestedExtraRenderer, type PreviewStatus } from "../../../shared/ui/mcp-tool-preview.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
-import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
-import { getThemeMemoToken, getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
+import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { bashFailureStatus, type ToolStatus } from "../../../shared/ui/tool-status.js";
-import {
-  createIncrementalExpandedWrapCache,
-  parseBashOutput,
-  parseBashOutputStreaming,
-  renderExpandedLinesIncremental,
-  streamedLineAt,
-  type BashIncrementalCleanCache,
-  type IncrementalExpandedWrapCache,
-  type StreamedBashOutput,
-} from "./bash-layout.js";
-import { ELLIPSIS_OPT, agPaint, colorModeOf, fitTextNoColor, getPlainFgWrap } from "./palette.js";
+import { parseBashOutput } from "./bash-layout.js";
+import { agPaint, fitText } from "./palette.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
 
-interface DiscoveryState {
+interface DiscoveryState extends ShellStream {
   summaryMeta?: string;
   settledStatus?: ToolStatus;
   callComponent?: ResponsiveLinesComponent;
   args?: Record<string, unknown>;
-  // Cached explore parse across theme switches / re-renders with identical output.
-  exploreRawText?: string;
-  exploreDetails?: unknown;
-  exploreContextArg?: unknown;
-  exploreParsed?: ParsedExploreOutput;
-  // PowerShell command highlight & streaming wrap caches.
-  psCmdRaw?: string;
-  psCmdSyntaxFp?: string;
-  psCmdStyled?: string;
-  psRawText?: string;
-  psCleanCache?: BashIncrementalCleanCache;
-  psParsed?: StreamedBashOutput;
-  psStablePrefixCount?: number;
-  psWrapState?: IncrementalExpandedWrapCache;
 }
 
 function updatePadded(
@@ -71,15 +47,12 @@ function updatePadded(
 ): ResponsiveLinesComponent {
   const padSetting = normalizeOutputPad(outputPad);
   const component = last instanceof ResponsiveLinesComponent ? last : new ResponsiveLinesComponent();
-  component.setRenderer(
-    (width: number) => {
-      const safeWidth = normalizeWidth(width);
-      if (safeWidth === 0) return [];
-      const pad = resolveOutputPad(safeWidth, padSetting);
-      return padOutputLines(renderInner(Math.max(1, safeWidth - pad * 2)), safeWidth, pad);
-    },
-    { linesAlreadyFit: true },
-  );
+  component.setRenderer((width: number) => {
+    const safeWidth = normalizeWidth(width);
+    if (safeWidth === 0) return [];
+    const pad = resolveOutputPad(safeWidth, padSetting);
+    return padOutputLines(renderInner(Math.max(1, safeWidth - pad * 2)), safeWidth, pad);
+  });
   return component;
 }
 
@@ -149,36 +122,15 @@ function buildExploreRenderer(kind: ExploreToolKind): ToolRenderers {
     renderResult(result, { expanded, isPartial }, theme, context) {
       const state = context.state as unknown as DiscoveryState;
       const text = extractResultText(result?.content as Array<{ type: string; text?: string }> | undefined);
+      const args = ((context as { args?: Record<string, unknown> }).args ?? state.args ?? {});
+      const parsed = parseExploreOutput(kind, text, result?.details, args);
       const status = resolveExploreCallStatus(
         { isPartial, isError: context.isError, executionStarted: context.executionStarted },
         { distinguishPending: true },
       );
-      const isFailure = status === "failed" || status === "interrupted" || status === "timed_out";
-      const args = ((context as { args?: Record<string, unknown> }).args ?? state.args ?? {});
-      let parsed: ParsedExploreOutput | undefined;
-      if (!isFailure) {
-        const details = result?.details;
-        const contextArg = args.context;
-        if (
-          state.exploreParsed !== undefined
-          && state.exploreRawText === text
-          && state.exploreDetails === details
-          && state.exploreContextArg === contextArg
-        ) {
-          parsed = state.exploreParsed;
-        } else {
-          parsed = parseExploreOutput(kind, text, details, args);
-          state.exploreRawText = text;
-          state.exploreDetails = details;
-          state.exploreContextArg = contextArg;
-          state.exploreParsed = parsed;
-        }
-      }
 
-      const prevStatus = state.settledStatus;
-      const prevMeta = state.summaryMeta;
       state.settledStatus = status;
-      if (status === "completed" && parsed) {
+      if (status === "completed") {
         if (parsed.emptySentinel) {
           state.summaryMeta = kind === "grep" ? "no matches" : kind === "find" ? "no files" : "empty";
         } else {
@@ -187,77 +139,50 @@ function buildExploreRenderer(kind: ExploreToolKind): ToolRenderers {
       } else {
         state.summaryMeta = undefined;
       }
-      if (state.settledStatus !== prevStatus || state.summaryMeta !== prevMeta) {
-        state.callComponent?.invalidate();
-      }
+      state.callComponent?.invalidate();
 
       return updatePadded(context.lastComponent, context.outputPad, (inner) => {
         const paint = agPaint(theme);
         const rail = agRail(paint, inner);
-        const railW = agRailWidth(inner);
-        const bodyRoom = Math.max(1, inner - railW);
+        const bodyRoom = Math.max(1, inner - agRailWidth(inner));
 
-        if (isFailure) {
+        if (status === "failed" || status === "interrupted" || status === "timed_out") {
           const errLines = cleanTerminalText(text).split("\n").filter((l) => l.trim().length > 0);
           const color = status === "failed" ? "error" : "warning";
           if (!expanded) {
             const first = errLines[0] ?? "(error details unavailable)";
-            return [fitTextNoColor(`${rail}${paint.fg(color, cleanInlineText(first))}`, inner, paint.noColor, ELLIPSIS_OPT)];
+            return [fitText(`${rail}${paint.fg(color, cleanInlineText(first))}`, inner, { ellipsis: "…" })];
           }
           return wrapExpandedLines(errLines, bodyRoom, (chunk) =>
-            fitTextNoColor(`${rail}${paint.fg(color, chunk)}`, inner, paint.noColor, ELLIPSIS_OPT),
+            fitText(`${rail}${paint.fg(color, chunk)}`, inner, { ellipsis: "…" }),
           );
         }
 
         if (!expanded) {
           const out: string[] = [];
           if (!state.callComponent) {
-            const summary = parsed!.emptySentinel ?? formatExploreCount(kind, parsed!.itemCount, parsed!.hasGrepContext);
-            out.push(fitTextNoColor(`${rail}${paint.fg("muted", summary)}`, inner, paint.noColor, ELLIPSIS_OPT));
+            const summary = parsed.emptySentinel ?? formatExploreCount(kind, parsed.itemCount, parsed.hasGrepContext);
+            out.push(fitText(`${rail}${paint.fg("muted", summary)}`, inner, { ellipsis: "…" }));
           }
-          for (let i = 0; i < parsed!.notices.length; i++) {
-            out.push(fitTextNoColor(`${rail}${paint.fg("warning", parsed!.notices[i]!)}`, inner, paint.noColor, ELLIPSIS_OPT));
+          for (const notice of parsed.notices) {
+            out.push(fitText(`${rail}${paint.fg("warning", notice)}`, inner, { ellipsis: "…" }));
           }
           return out;
         }
 
-        const exactRoomFits = inner > railW && bodyRoom >= 2;
-        const plainWrap = !paint.noColor ? getPlainFgWrap(theme, "toolOutput") : undefined;
-        const out = wrapExpandedLines(parsed!.bodyLines, bodyRoom, (segment) => {
-          if (exactRoomFits) {
-            if (segment.length === 0) return rail;
-            const segW = fastVisibleWidth(segment);
-            if (segW >= 0 && segW <= bodyRoom) {
-              if (paint.noColor) return `${rail}${segment}`;
-              if (plainWrap) return `${rail}${plainWrap.open}${segment}${plainWrap.close}`;
-              return `${rail}${paint.fg("toolOutput", segment)}`;
-            }
-          }
-          return fitTextNoColor(`${rail}${paint.fg("toolOutput", segment)}`, inner, paint.noColor, ELLIPSIS_OPT);
-        });
-        for (let i = 0; i < parsed!.notices.length; i++) {
-          out.push(fitTextNoColor(`${rail}${paint.fg("warning", parsed!.notices[i]!)}`, inner, paint.noColor, ELLIPSIS_OPT));
+        const out = wrapExpandedLines(parsed.bodyLines, bodyRoom, (segment) =>
+          fitText(`${rail}${paint.fg("toolOutput", segment)}`, inner, { ellipsis: "…" }),
+        );
+        for (const notice of parsed.notices) {
+          out.push(fitText(`${rail}${paint.fg("warning", notice)}`, inner, { ellipsis: "…" }));
         }
-        if (out.length === 0 && parsed!.emptySentinel) {
-          out.push(fitTextNoColor(`${rail}${paint.fg("dim", parsed!.emptySentinel)}`, inner, paint.noColor, ELLIPSIS_OPT));
+        if (out.length === 0 && parsed.emptySentinel) {
+          out.push(fitText(`${rail}${paint.fg("dim", parsed.emptySentinel)}`, inner, { ellipsis: "…" }));
         }
         return out;
       });
     },
   };
-}
-
-function getCachedPowershellHighlight(state: DiscoveryState, command: string, theme: Theme, noColor: boolean): string {
-  if (noColor || !command) return command;
-  const syntaxFp = getEditSyntaxFingerprint(theme);
-  if (state.psCmdRaw === command && state.psCmdSyntaxFp === syntaxFp && state.psCmdStyled !== undefined) {
-    return state.psCmdStyled;
-  }
-  const styled = highlightCode(command, "powershell")[0] ?? command;
-  state.psCmdRaw = command;
-  state.psCmdSyntaxFp = syntaxFp;
-  state.psCmdStyled = styled;
-  return styled;
 }
 
 function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined): ToolRenderers {
@@ -280,7 +205,9 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
               : status === "timed_out"
                 ? "Timed out PowerShell"
                 : "Ran PowerShell";
-        const styledCmd = getCachedPowershellHighlight(state, command, theme, paint.noColor);
+        const styledCmd = !paint.noColor && command
+          ? highlightCode(command, "powershell")[0] ?? command
+          : command;
         return [
           agHeading({
             paint,
@@ -301,70 +228,40 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
       const state = context.state as unknown as DiscoveryState;
       const content = result?.content as Array<{ type: string; text?: string }> | undefined;
       const rawText = extractResultText(content);
-
-      let parsed: StreamedBashOutput;
-      let stablePrefixCount: number;
-      if (state.psParsed !== undefined && state.psRawText === rawText) {
-        parsed = state.psParsed;
-        stablePrefixCount = parsed.lineCount;
-      } else {
-        const prevCount = state.psParsed ? state.psParsed.lineCount : 0;
-        const streamed = parseBashOutputStreaming(rawText, state.psCleanCache, prevCount, true);
-        parsed = streamed.parsed;
-        stablePrefixCount = streamed.stablePrefixCount;
-        state.psRawText = rawText;
-        state.psCleanCache = streamed.cache;
-        state.psParsed = parsed;
-        state.psStablePrefixCount = stablePrefixCount;
-      }
+      if (!isPartial) clearShellStream(state);
+      const stream = isPartial ? state : undefined;
+      const parsed = parseBashOutput(rawText, undefined, undefined, stream);
 
       let status: ToolStatus = isPartial ? "running" : "completed";
       if (!isPartial && context.isError) {
         status = content ? bashFailureStatus(content) : "failed";
       }
-      const prevStatus = state.settledStatus;
-      const prevMeta = state.summaryMeta;
       state.settledStatus = status;
       state.summaryMeta = status === "failed" && parsed.exitCode !== undefined ? `exit ${parsed.exitCode}` : undefined;
-      if (state.settledStatus !== prevStatus || state.summaryMeta !== prevMeta) {
-        state.callComponent?.invalidate();
-      }
+      state.callComponent?.invalidate();
 
-      const expandKeys = resolveKeyText(context as Partial<HostKeybindingHints>, getKeys(), "app.tools.expand");
+      const expandKeys = hostKeybindingHints(context as Partial<HostKeybindingHints>, getKeys()).keyText("app.tools.expand");
       return updatePadded(context.lastComponent, context.outputPad, (inner) => {
         const paint = agPaint(theme);
         const rail = agRail(paint, inner);
-        const railW = agRailWidth(inner);
-        const bodyRoom = Math.max(1, inner - railW);
-        if (parsed.lineCount === 0) {
-          return isPartial ? [] : [fitTextNoColor(`${rail}${paint.fg("dim", "(no output)")}`, inner, paint.noColor, ELLIPSIS_OPT)];
+        const bodyRoom = Math.max(1, inner - agRailWidth(inner));
+        if (parsed.lines.length === 0) {
+          return isPartial ? [] : [fitText(`${rail}${paint.fg("dim", "(no output)")}`, inner, { ellipsis: "…" })];
         }
         if (!expanded) {
           const out: string[] = [];
-          const hidden = Math.max(0, parsed.lineCount - 3);
+          const hidden = Math.max(0, parsed.lines.length - 3);
           if (hidden > 0) out.push(agTruncationRow(theme, inner, hidden, hidden === 1 ? "line" : "lines", expandKeys));
-          const tailStart = Math.max(0, parsed.lineCount - 3);
-          for (let i = tailStart; i < parsed.lineCount; i++) {
-            out.push(fitTextNoColor(`${rail}${paint.fg("toolOutput", streamedLineAt(parsed, i))}`, inner, paint.noColor, ELLIPSIS_OPT));
+          for (const line of parsed.lines.slice(-3)) {
+            out.push(fitText(`${rail}${paint.fg("toolOutput", line)}`, inner, { ellipsis: "…" }));
           }
           return out;
         }
-        const wrapState = (state.psWrapState ??= createIncrementalExpandedWrapCache());
-        const themeToken = paint.noColor ? null : getThemeMemoToken(theme);
-        const colorMode = paint.noColor ? "truecolor" : colorModeOf(theme);
-        const rows = renderExpandedLinesIncremental(
-          wrapState,
-          parsed,
-          stablePrefixCount,
-          inner,
-          rail,
-          railW,
-          bodyRoom,
-          paint,
-          colorMode,
-          themeToken,
+        return expandedShellRows(stream, parsed.lines, inner, rail + paint.fg("toolOutput", "x"), (line) =>
+          wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map((chunk) =>
+            fitText(`${rail}${chunk}`, inner, { ellipsis: "…" }),
+          ),
         );
-        return rows.slice();
       });
     },
   };
@@ -415,7 +312,7 @@ function makeNestedExploreRenderer(kind: ExploreToolKind): NestedExtraRenderer {
           width: safeWidth,
         });
         if (status === "running" || status === "pending") return [head];
-        return [head, fitTextNoColor(`${rail}${paint.fg("dim", "Raw result unavailable")}`, safeWidth, paint.noColor, ELLIPSIS_OPT)];
+        return [head, fitText(`${rail}${paint.fg("dim", "Raw result unavailable")}`, safeWidth, { ellipsis: "…" })];
       }
       const rawText = extractResultText(captured.result?.content);
       const parsed = parseExploreOutput(kind, rawText, captured.result?.details, call.args);
@@ -433,16 +330,13 @@ function makeNestedExploreRenderer(kind: ExploreToolKind): NestedExtraRenderer {
         width: safeWidth,
       });
       if (parsed.bodyLines.length === 0) return [head];
-      const shownCount = Math.min(5, parsed.bodyLines.length);
-      const out: string[] = [head];
-      for (let i = 0; i < shownCount; i++) {
-        out.push(fitTextNoColor(`${rail}${paint.fg("toolOutput", cleanTerminalText(parsed.bodyLines[i]!))}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
-      }
-      const hidden = parsed.bodyLines.length - shownCount;
+      const shown = parsed.bodyLines.slice(0, 5);
+      const rows = shown.map((line) => fitText(`${rail}${paint.fg("toolOutput", cleanTerminalText(line))}`, safeWidth, { ellipsis: "…" }));
+      const hidden = parsed.bodyLines.length - shown.length;
       if (hidden > 0) {
-        out.push(fitTextNoColor(`${rail}${paint.fg("dim", `… +${hidden} more lines`)}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
+        rows.push(fitText(`${rail}${paint.fg("dim", `… +${hidden} more lines`)}`, safeWidth, { ellipsis: "…" }));
       }
-      return out;
+      return [head, ...rows];
     },
   };
 }
@@ -470,20 +364,17 @@ function makeNestedPowershellRenderer(): NestedExtraRenderer {
       const rail = agRail(paint, safeWidth);
       if (!captured) {
         if (status === "running" || status === "pending") return [head];
-        return [head, fitTextNoColor(`${rail}${paint.fg("dim", "Raw result unavailable")}`, safeWidth, paint.noColor, ELLIPSIS_OPT)];
+        return [head, fitText(`${rail}${paint.fg("dim", "Raw result unavailable")}`, safeWidth, { ellipsis: "…" })];
       }
       const parsed = parseBashOutput(extractResultText(captured.result?.content));
       if (parsed.lines.length === 0) return [head];
-      const out: string[] = [head];
-      const hidden = Math.max(0, parsed.lines.length - 5);
+      const shown = parsed.lines.slice(-5);
+      const rows = shown.map((line) => fitText(`${rail}${paint.fg("toolOutput", line)}`, safeWidth, { ellipsis: "…" }));
+      const hidden = parsed.lines.length - shown.length;
       if (hidden > 0) {
-        out.push(fitTextNoColor(`${rail}${paint.fg("dim", `… +${hidden} more lines`)}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
+        rows.unshift(fitText(`${rail}${paint.fg("dim", `… +${hidden} more lines`)}`, safeWidth, { ellipsis: "…" }));
       }
-      const start = Math.max(0, parsed.lines.length - 5);
-      for (let i = start; i < parsed.lines.length; i++) {
-        out.push(fitTextNoColor(`${rail}${paint.fg("toolOutput", parsed.lines[i]!)}`, safeWidth, paint.noColor, ELLIPSIS_OPT));
-      }
-      return out;
+      return [head, ...rows];
     },
   };
 }

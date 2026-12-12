@@ -1,5 +1,6 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, getImageDimensions, imageFallback } from "@earendil-works/pi-tui";
+import { detachPrefix } from "./text-prefix.js";
 import { record, type ResultCapture } from "./codemode-data.js";
 import type { CodemodeCall, ScriptStatus } from "./codemode-model.js";
 import { extractResultText, resolveExploreCallStatus } from "./explore-output.js";
@@ -152,51 +153,6 @@ const COULD_NOT_SAVE_RE = /\n\n\[Could not save the full output: ([^\n]+)\]$/u;
 const MAX_JSON_PARSE_CHARS = 24 * 1024;
 const MAX_PREVIEW_TEXT_CHARS = 24 * 1024;
 const MAX_EXPANDED_ARG_LINES = 16;
-const MAX_REDACTED_JSON_CACHE_ENTRIES = 32;
-const MAX_REDACTED_JSON_CACHE_BYTES = 512 * 1024;
-
-interface RedactedJsonCacheEntry {
-  readonly sanitizedBody: string;
-  readonly limited: boolean;
-  readonly redactedValue: unknown;
-  readonly bytes: number;
-  prettyJsonLines?: readonly string[];
-}
-
-// Bounded LRU of already-redacted JSON previews (never retains raw unredacted inputs).
-const redactedJsonCache = new Map<string, RedactedJsonCacheEntry>();
-let redactedJsonCacheBytes = 0;
-
-function getCachedRedactedJson(trimmedRaw: string): RedactedJsonCacheEntry | undefined {
-  const entry = redactedJsonCache.get(trimmedRaw);
-  if (entry === undefined) return undefined;
-  if (redactedJsonCache.size > 1) {
-    redactedJsonCache.delete(trimmedRaw);
-    redactedJsonCache.set(trimmedRaw, entry);
-  }
-  return entry;
-}
-
-function setCachedRedactedJson(trimmedRaw: string, entry: RedactedJsonCacheEntry): void {
-  if (entry.bytes > MAX_REDACTED_JSON_CACHE_BYTES) return;
-  const existing = redactedJsonCache.get(trimmedRaw);
-  if (existing) {
-    redactedJsonCache.delete(trimmedRaw);
-    redactedJsonCacheBytes = Math.max(0, redactedJsonCacheBytes - existing.bytes);
-  }
-  while (
-    redactedJsonCache.size >= MAX_REDACTED_JSON_CACHE_ENTRIES
-    || redactedJsonCacheBytes + entry.bytes > MAX_REDACTED_JSON_CACHE_BYTES
-  ) {
-    const oldestKey = redactedJsonCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    const oldest = redactedJsonCache.get(oldestKey)!;
-    redactedJsonCache.delete(oldestKey);
-    redactedJsonCacheBytes = Math.max(0, redactedJsonCacheBytes - oldest.bytes);
-  }
-  redactedJsonCache.set(trimmedRaw, entry);
-  redactedJsonCacheBytes += entry.bytes;
-}
 
 export function createToolPaint(theme: Theme): ToolPaint {
   const noColor = isNoColor();
@@ -243,6 +199,20 @@ export function parseRemoteIdentity(toolName: string, details?: unknown): Remote
   };
 }
 
+/** Tool search displays a count and at most three names. Never retain the complete provider list. */
+export function loadedToolSummary(details: unknown): string | undefined {
+  const loaded = record(details)?.loaded;
+  if (!Array.isArray(loaded)) return undefined;
+  if (!loaded.length) return "No matching tools found";
+  const names = loaded.slice(0, 3).map(entry => {
+    const name = sanitizeInlineText(String(entry), 128);
+    const match = MCP_NAME_RE.exec(name);
+    return match ? `${match[1]}/${match[2]}` : name;
+  });
+  const more = loaded.length > 3 ? ` (+${loaded.length - 3})` : "";
+  return `Loaded ${loaded.length} ${loaded.length === 1 ? "tool" : "tools"} · ${names.join(", ")}${more}`;
+}
+
 export function formatRemoteDuration(ms: number | undefined): string {
   if (ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -273,14 +243,16 @@ export function formatRemoteStatusWord(status: PreviewStatus): string {
   }
 }
 
-function formatCompactArgsFromRedacted(safe: Record<string, unknown>, maxLen = 72): string | undefined {
+export function formatCompactRemoteArgs(args: Record<string, unknown> | undefined, maxLen = 72): string | undefined {
+  if (!args) return undefined;
+  const { value } = redactValueBounded(args, 2048);
+  const safe = record(value);
+  if (!safe) return undefined;
   const pairs: string[] = [];
-  for (const key in safe) {
-    if (!Object.prototype.hasOwnProperty.call(safe, key)) continue;
-    const v = safe[key];
+  for (const [k, v] of Object.entries(safe)) {
     if (v === undefined) continue;
     const formatted = typeof v === "string" ? JSON.stringify(sanitizeInlineText(v, 96)) : JSON.stringify(v);
-    pairs.push(`${key}=${formatted ?? String(v)}`);
+    pairs.push(`${k}=${formatted ?? String(v)}`);
     if (pairs.length >= 8) break;
   }
   if (pairs.length === 0) return undefined;
@@ -288,37 +260,17 @@ function formatCompactArgsFromRedacted(safe: Record<string, unknown>, maxLen = 7
   return joined.length <= maxLen ? joined : `${joined.slice(0, Math.max(1, maxLen - 1))}…`;
 }
 
-function formatExpandedArgsFromRedacted(safe: Record<string, unknown>, complete: boolean): string[] {
-  let hasKey = false;
-  for (const key in safe) {
-    if (Object.prototype.hasOwnProperty.call(safe, key)) {
-      hasKey = true;
-      break;
-    }
-  }
-  if (!hasKey) return [];
+export function formatExpandedRemoteArgs(args: Record<string, unknown> | undefined): string[] {
+  if (!args) return [];
+  const { value, complete } = redactValueBounded(args, 4096);
+  const safe = record(value);
+  if (!safe || Object.keys(safe).length === 0) return [];
   const lines = JSON.stringify(safe, null, 2).split("\n");
   if (lines.length <= MAX_EXPANDED_ARG_LINES) {
     if (!complete) lines.push("… (arguments truncated)");
     return lines;
   }
   return [...lines.slice(0, MAX_EXPANDED_ARG_LINES), `… +${lines.length - MAX_EXPANDED_ARG_LINES} more arg lines`];
-}
-
-export function formatCompactRemoteArgs(args: Record<string, unknown> | undefined, maxLen = 72): string | undefined {
-  if (!args) return undefined;
-  const { value } = redactValueBounded(args, 2048);
-  const safe = record(value);
-  if (!safe) return undefined;
-  return formatCompactArgsFromRedacted(safe, maxLen);
-}
-
-export function formatExpandedRemoteArgs(args: Record<string, unknown> | undefined): string[] {
-  if (!args) return [];
-  const { value, complete } = redactValueBounded(args, 4096);
-  const safe = record(value);
-  if (!safe) return [];
-  return formatExpandedArgsFromRedacted(safe, complete);
 }
 
 /**
@@ -406,35 +358,12 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     label: sanitizeInlineText(input.toolName, 128),
     authoritative: false,
   };
-  const rawArgs = record(input.args);
-  let safeArgs: Record<string, unknown>;
-  let argsComplete = true;
-  let argumentSummary: string | undefined;
-  let hasArgs = false;
-  if (rawArgs) {
-    for (const key in rawArgs) {
-      if (Object.prototype.hasOwnProperty.call(rawArgs, key)) {
-        hasArgs = true;
-        break;
-      }
-    }
-  }
-  if (hasArgs && rawArgs) {
-    // Redact once so headings (e.g. read_mcp_resource URI), compact summary, and expanded args share one snapshot.
-    const redactedArgsSnap = redactValueBounded(rawArgs, 4096);
-    safeArgs = record(redactedArgsSnap.value) ?? {};
-    argsComplete = redactedArgsSnap.complete;
-    argumentSummary = formatCompactArgsFromRedacted(safeArgs);
-  } else {
-    safeArgs = {};
-  }
-  let cachedArgumentLines: string[] | undefined;
-  const getArgumentLines = (): readonly string[] => {
-    if (cachedArgumentLines === undefined) {
-      cachedArgumentLines = hasArgs ? formatExpandedArgsFromRedacted(safeArgs, argsComplete) : [];
-    }
-    return cachedArgumentLines;
-  };
+  const rawArgs = record(input.args) ?? {};
+  // Redact once so headings (e.g. read_mcp_resource URI) and expanded args never expose raw secrets.
+  const redactedArgsSnap = redactValueBounded(rawArgs, 4096);
+  const safeArgs = record(redactedArgsSnap.value) ?? {};
+  const argumentSummary = formatCompactRemoteArgs(safeArgs);
+  const argumentLines = formatExpandedRemoteArgs(rawArgs);
 
   let status: PreviewStatus;
   if (input.statusOverride) {
@@ -468,7 +397,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
       authoritative: identity.authoritative,
       args: safeArgs,
       argumentSummary,
-      get argumentLines() { return getArgumentLines(); },
+      argumentLines,
       status,
       durationMs: undefined,
       progress,
@@ -487,7 +416,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
   const fullOutputPath = rawFullOutputPath ? sanitizeInlineText(rawFullOutputPath, 1024) : undefined;
   const notices: string[] = [];
 
-  let body = rawText.includes("\r\n") ? rawText.replace(/\r\n/gu, "\n") : rawText;
+  let body = rawText.replace(/\r\n/gu, "\n");
   if (rawFullOutputPath) {
     const expectedTail = `\n\n[Full output: ${rawFullOutputPath} (read it with offset/limit)]`;
     if (body.endsWith(expectedTail)) {
@@ -505,64 +434,33 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   let availability = input.availability ?? "complete";
   if (body.length > MAX_PREVIEW_TEXT_CHARS) {
-    body = body.slice(0, MAX_PREVIEW_TEXT_CHARS);
+    body = detachPrefix(body, MAX_PREVIEW_TEXT_CHARS);
     availability = "limited";
   }
 
   // Parse bounded complete JSON BEFORE text-level redaction so field keys (including `token`
   // and `api_key`) are redacted structurally into valid JSON shared by collapsed & expanded views.
-  let parsedRawJson: unknown;
-  let hasParsedRawJson = false;
-  let redactedJsonValue: unknown;
-  let hasRedactedJson = false;
-  let cachedJsonEntry: RedactedJsonCacheEntry | undefined;
+  let prettyJsonLines: string[] | undefined;
   let sanitizedBody: string | undefined;
   const trimmedRaw = body.trim();
-  const needsRawResourceJson =
-    (identity.kind === "mcp-list-resources" || identity.kind === "mcp-list-templates") && !rawFullOutputPath;
   if (
     availability === "complete"
     && trimmedRaw.length > 0
     && trimmedRaw.length <= MAX_JSON_PARSE_CHARS
-    && (trimmedRaw.charCodeAt(0) === 0x7b || trimmedRaw.charCodeAt(0) === 0x5b)
+    && (trimmedRaw.startsWith("{") || trimmedRaw.startsWith("["))
   ) {
-    const cached = !needsRawResourceJson ? getCachedRedactedJson(trimmedRaw) : undefined;
-    if (cached !== undefined) {
-      cachedJsonEntry = cached;
-      redactedJsonValue = cached.redactedValue;
-      hasRedactedJson = true;
-      sanitizedBody = cached.sanitizedBody;
-      if (cached.limited) availability = "limited";
-    } else {
-      try {
-        parsedRawJson = JSON.parse(trimmedRaw);
-        hasParsedRawJson = true;
-        const redactedJson = redactValueBounded(parsedRawJson, MAX_PREVIEW_TEXT_CHARS, {
-          maxDepth: 12,
-          maxNodes: 2048,
-          trustPlainData: true,
-        });
-        if (!redactedJson.complete) {
-          availability = "limited";
-        }
-        if (redactedJson.value !== undefined) {
-          redactedJsonValue = redactedJson.value;
-          hasRedactedJson = true;
-          sanitizedBody = JSON.stringify(redactedJsonValue);
-          if (!needsRawResourceJson) {
-            const entry: RedactedJsonCacheEntry = {
-              sanitizedBody,
-              limited: !redactedJson.complete,
-              redactedValue: redactedJsonValue,
-              bytes: (trimmedRaw.length + sanitizedBody.length) * 2 + 256,
-            };
-            setCachedRedactedJson(trimmedRaw, entry);
-            cachedJsonEntry = entry;
-          }
-        }
-      } catch {
-        // Not valid JSON; fall back to text sanitization below.
+    try {
+      const parsed = JSON.parse(trimmedRaw);
+      const redactedJson = redactValueBounded(parsed, MAX_PREVIEW_TEXT_CHARS, { maxDepth: 12, maxNodes: 2048 });
+      if (!redactedJson.complete) {
+        availability = "limited";
       }
+      if (redactedJson.value !== undefined) {
+        prettyJsonLines = JSON.stringify(redactedJson.value, null, 2).split("\n");
+        sanitizedBody = JSON.stringify(redactedJson.value);
+      }
+    } catch {
+      // Not valid JSON; fall back to text sanitization below.
     }
   }
   sanitizedBody ??= sanitizeDisplayText(body, MAX_PREVIEW_TEXT_CHARS);
@@ -577,7 +475,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
       authoritative: identity.authoritative,
       args: safeArgs,
       argumentSummary,
-      get argumentLines() { return getArgumentLines(); },
+      argumentLines,
       status,
       durationMs: input.durationMs,
       items: [],
@@ -591,16 +489,8 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   // Structured tool_search summary from authoritative details.loaded
   if (identity.kind === "tool-search") {
-    const hasLoadedArray = Array.isArray(det?.loaded);
-    if (hasLoadedArray) {
-      const loaded = (det.loaded as unknown[]).map((entry) => sanitizeInlineText(String(entry), 128));
-      const friendly = loaded.map((name) => {
-        const m = MCP_NAME_RE.exec(name);
-        return m ? `${m[1]}/${m[2]}` : name;
-      });
-      const summary = loaded.length === 0
-        ? "No matching tools found"
-        : `Loaded ${loaded.length} ${loaded.length === 1 ? "tool" : "tools"} · ${friendly.slice(0, 3).join(", ")}${friendly.length > 3 ? ` (+${friendly.length - 3})` : ""}`;
+    const summary = loadedToolSummary(det);
+    if (summary) {
       const items = sanitizedBody
         .split("\n")
         .slice(1)
@@ -615,7 +505,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
         authoritative: identity.authoritative,
         args: safeArgs,
         argumentSummary,
-        get argumentLines() { return getArgumentLines(); },
+        argumentLines,
         status,
         durationMs: input.durationMs,
         summary,
@@ -631,9 +521,10 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   // Structured MCP resources / templates listing (only when bounded complete JSON)
   if ((identity.kind === "mcp-list-resources" || identity.kind === "mcp-list-templates") && !rawFullOutputPath) {
-    if (trimmedRaw.length > 0 && trimmedRaw.length <= MAX_JSON_PARSE_CHARS && trimmedRaw.charCodeAt(0) === 0x7b) {
+    const trimmed = body.trim();
+    if (trimmed.length > 0 && trimmed.length <= MAX_JSON_PARSE_CHARS && trimmed.startsWith("{")) {
       try {
-        const parsed = (hasParsedRawJson ? parsedRawJson : JSON.parse(trimmedRaw)) as {
+        const parsed = JSON.parse(trimmed) as {
           resources?: Array<{ server?: string; uri?: string; name?: string; mimeType?: string }>;
           resourceTemplates?: Array<{ server?: string; uriTemplate?: string; name?: string; mimeType?: string }>;
           nextCursor?: string;
@@ -674,7 +565,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
             authoritative: identity.authoritative,
             args: safeArgs,
             argumentSummary,
-            get argumentLines() { return getArgumentLines(); },
+            argumentLines,
             status,
             durationMs: input.durationMs,
             summary: parts.join(" · "),
@@ -692,18 +583,6 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     }
   }
 
-  let cachedPrettyJsonLines: readonly string[] | undefined;
-  const getPrettyJsonLines = (): readonly string[] | undefined => {
-    if (!hasRedactedJson) return undefined;
-    if (cachedJsonEntry !== undefined) {
-      return (cachedJsonEntry.prettyJsonLines ??= JSON.stringify(cachedJsonEntry.redactedValue, null, 2).split("\n"));
-    }
-    if (cachedPrettyJsonLines === undefined) {
-      cachedPrettyJsonLines = JSON.stringify(redactedJsonValue, null, 2).split("\n");
-    }
-    return cachedPrettyJsonLines;
-  };
-
   return {
     kind: identity.kind,
     rawName: identity.rawName,
@@ -713,12 +592,12 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
     authoritative: identity.authoritative,
     args: safeArgs,
     argumentSummary,
-    get argumentLines() { return getArgumentLines(); },
+    argumentLines,
     status,
     durationMs: input.durationMs,
     items: [],
     bodyText: sanitizedBody,
-    get prettyJsonLines() { return getPrettyJsonLines(); },
+    prettyJsonLines,
     media,
     fullOutputPath,
     notices,
