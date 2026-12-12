@@ -253,6 +253,7 @@ export class CodemodePresentation {
         const lines = [heading];
         if (!call.argsComplete) lines.push(paint.fg("dim", "Arguments incomplete or omitted"));
         if (!captured) {
+          if (call.error) lines.push(paint.fg(statusColor(call.status), redactDisplayText(clean(call.error, 512))));
           lines.push(paint.fg("dim", call.status === "running" ? "Running…" : "Raw result unavailable; history or cache limit"));
         } else {
           const prefix = redactDisplayText(captured.result.content.map((block) => clean(block.text, 8192)).join("\n"));
@@ -421,6 +422,7 @@ export class CodemodePresentation {
       const head = [
         callLabel(call),
         `Status: ${call.status} · ${duration(call.durationMs)}`,
+        ...(call.error ? [`Error: ${redactDisplayText(clean(call.error, 512))}`] : []),
         ...costLine,
         `Started: ${call.startMs === undefined ? "unavailable" : `+${duration(call.startMs)}`}`,
         `Parent: ${inline(call.parentId)}`,

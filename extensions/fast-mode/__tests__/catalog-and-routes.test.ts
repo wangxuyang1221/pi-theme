@@ -324,9 +324,10 @@ describe("official URL and subscription route verification", () => {
 });
 
 describe("versioned Codex and Direct catalog decoders", () => {
-  test("decodes Codex 0.172.0 service_tiers, fast->priority normalization, empty array override, and duplicate conflict", () => {
+  test("decodes Codex 0.177.3 service_tiers (string and object entries), fast->priority normalization, empty array override, and duplicate conflict", () => {
     const decoded = decodeCodexCatalog({
       models: [
+        { slug: "gpt-6.3-astra", service_tiers: [{ id: "priority", name: "Fast", description: "2x speed, increased usage" }] },
         { slug: "gpt-6.2-sol", service_tiers: ["default", "fast", "ultrafast", "experimental_x"] },
         { slug: "gpt-6.2-astra", service_tiers: ["priority"] },
         { slug: "gpt-explicit-none", service_tiers: [], additional_speed_tiers: ["fast"] },
@@ -336,6 +337,7 @@ describe("versioned Codex and Direct catalog decoders", () => {
       ],
     });
     assert.ok(decoded);
+    assert.deepEqual(decoded.models.get("gpt-6.3-astra"), ["default", "priority"]);
     assert.deepEqual(decoded.models.get("gpt-6.2-sol"), ["default", "priority", "ultrafast"]);
     assert.deepEqual(decoded.models.get("gpt-6.2-astra"), ["default", "priority"]);
     assert.deepEqual(decoded.models.get("gpt-explicit-none"), ["default"]);

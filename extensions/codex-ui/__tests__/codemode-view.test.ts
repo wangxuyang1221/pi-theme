@@ -165,3 +165,81 @@ test("nested Bash reuses fullOutputError rendering across update-to-end transiti
   assert.match(detail, /Raw child output/);
   assert.match(detail, /\[Showing lines 1-10 of 3000/);
 });
+
+test("expanded tree and inspector surface sanitized error for unexecuted pending-namespace /? failures", () => {
+  const store = new CodemodeStore();
+  store.event({ type: "tool_execution_start", toolName: "codemode", toolCallId: "p-err", args: { code: "await tools.down.first();" } });
+  store.event({
+    type: "tool_execution_end",
+    toolName: "codemode",
+    toolCallId: "p-err",
+    isError: false,
+    result: {
+      content: [{ type: "text", text: "Script completed\nWall time 0.1 seconds\nOutput:\ncaught" }],
+      details: {
+        calls: [{
+          id: "p-err/?",
+          name: "down__first",
+          args: '{"n":1}',
+          status: "error",
+          durationMs: 40,
+          error: 'Tool "down__first" is not available: down failed to connect',
+        }],
+      },
+    },
+  });
+  const presentation = new CodemodePresentation(store, new Map(), codexTools);
+  const row = store.get("p-err")!;
+  const expanded = presentation.tree(row, theme, 120, true, "/repo", "ctrl+o").join("\n");
+  assert.match(expanded, /down failed to connect/);
+  const detail = presentation.detail(row, { tab: "Calls", selected: 0, scroll: 0 }, theme, 120, "/repo").join("\n");
+  assert.match(detail, /Error: Tool "down__first" is not available: down failed to connect/);
+});
+
+test("truncated JSON preview redacts credentials in callLabel and parent durationMs updates invalidate cached child/inspector views", () => {
+  const store = new CodemodeStore();
+  store.event({ type: "tool_execution_start", toolName: "codemode", toolCallId: "p-sec", args: { code: "await tools.docs.search({});" } });
+  const truncatedArgs = `{"token":"secret-live-token-999","pad":"${"a".repeat(180)}`;
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "p-sec",
+    partialResult: {
+      details: {
+        calls: [{ id: "p-sec/?", name: "docs__search", args: truncatedArgs, status: "running" }],
+      },
+    },
+  });
+  const presentation = new CodemodePresentation(store, new Map(), codexTools);
+  const row = store.get("p-sec")!;
+  const liveTree = presentation.tree(row, theme, 160, false, "/repo", "ctrl+o").join("\n");
+  assert.doesNotMatch(liveTree, /secret-live-token-999/);
+  assert.match(liveTree, /\[redacted\]/);
+
+  // Promote to real child, finish with 4ms, render (caches 0.0s), then overwrite durationMs with 1680ms via parent snapshot.
+  store.event({ type: "tool_execution_start", toolName: "docs__search", toolCallId: "p-sec/1", parentToolCallId: "p-sec", args: { q: "ok" } });
+  store.event({
+    type: "tool_execution_end",
+    toolName: "docs__search",
+    toolCallId: "p-sec/1",
+    parentToolCallId: "p-sec",
+    isError: false,
+    durationMs: 4,
+    result: { content: [{ type: "text", text: "hit" }] },
+  });
+  assert.match(presentation.tree(row, theme, 120, true, "/repo", "ctrl+o").join("\n"), /0\.0s/);
+  assert.match(presentation.detail(row, { tab: "Calls", selected: 0, scroll: 0 }, theme, 120, "/repo").join("\n"), /0\.0s/);
+
+  store.event({
+    type: "tool_execution_update",
+    toolName: "codemode",
+    toolCallId: "p-sec",
+    partialResult: {
+      details: {
+        calls: [{ id: "p-sec/1", name: "docs__search", args: '{"q":"ok"}', status: "ok", durationMs: 1680 }],
+      },
+    },
+  });
+  assert.match(presentation.tree(row, theme, 120, true, "/repo", "ctrl+o").join("\n"), /1\.7s/);
+  assert.match(presentation.detail(row, { tab: "Calls", selected: 0, scroll: 0 }, theme, 120, "/repo").join("\n"), /1\.7s/);
+});

@@ -77,13 +77,13 @@ def verify_html(path, direct, script, skin):
 
 
 def needs_powershell_fixture(platform, path):
-    # Pi 1.9.1 rejects native PowerShell outside Windows, even when pwsh is on PATH.
+    # Pi 1.10.0 rejects native PowerShell outside Windows, even when pwsh is on PATH.
     return platform != 'win32' or not any(
         shutil.which(name, path=path) for name in ('pwsh.exe', 'powershell.exe')
     )
 
 
-def verify(journey, profile, no_color):
+def verify(journey, profile, no_color, pending_timeout):
     skin = PROFILES[profile]
     is_codex = profile == 'codex-ui'
     is_antigravity = profile == 'antigravity-ui'
@@ -111,27 +111,29 @@ def verify(journey, profile, no_color):
     (workspace / 'example.txt').write_text('NESTED-SEARCH-NEEDLE\n')
     (workspace / 'diff.txt').write_text('DIFF-PROOF-BEFORE\n')
 
-    def start_turn(label, calls):
+    def start_turn(label, calls, *, pending=None):
         plan = {'calls': calls, 'reply': f'DONE-{label}'}
+        if pending:
+            plan['pending'] = pending
         (journey.root / 'plan.json').write_text(json.dumps(plan))
         journey.actions.append({'seed': plan, 'label': label})
         before = len(journey.records())
         journey.command(label)
         return before
 
-    def wait_frame(predicate, label):
+    def wait_frame(predicate, label, seconds=30):
         # A large synchronized redraw can span several PTY reads.
         def presented():
             return journey.raw.rfind(b'\x1b[?2026h') <= journey.raw.rfind(b'\x1b[?2026l') and predicate()
 
-        journey.wait(presented, label)
+        journey.wait(presented, label, seconds=seconds)
 
-    def end_turn(label, before):
+    def end_turn(label, before, seconds=30):
         done = f'DONE-{label}'
         wait_frame(lambda: done in journey.view() and any(
             event['type'] == 'agent_settled' and event['data']['requestLabel'] == done
             for event in journey.records()[before:]
-        ), f'{label} settled')
+        ), f'{label} settled', seconds=seconds)
         journey.settle()
         journey.snap(label)
         return [event['data'] for event in journey.records()[before:] if event['type'] == 'tool_execution_end']
@@ -140,9 +142,9 @@ def verify(journey, profile, no_color):
         return end_turn(label, start_turn(label, calls))
 
     def section(label):
-        before_reply, _, _ = journey.view().rpartition(f'DONE-{label}')
-        _, _, after_prompt = before_reply.rpartition(label)
-        return after_prompt
+        # A blocked pending call has a prompt but no final reply yet.
+        before_reply = journey.view().partition(f'DONE-{label}')[0]
+        return before_reply.rpartition(label)[2]
 
     def mcp_status(status, frame):
         marker = {'Failed': '✕', 'Timed out': '⊘'}.get(status, '▸')
@@ -351,7 +353,6 @@ def verify(journey, profile, no_color):
     resumed = journey.view()
     journey.keys(b'\x1b', 'close restarted inspector')
     journey.wait(lambda: skin['inspector'] not in journey.view(), 'closed restarted inspector')
-    journey.stop()
     journey.check('1 call · 1 cancelled' in stopped and re.search(child_status, stopped) and 'Status: cancelled' in resumed,
                   'The tool tree and restarted inspector show the cancelled child once')
     if is_antigravity:
@@ -359,20 +360,119 @@ def verify(journey, profile, no_color):
         journey.check(heading.startswith(skin['script']),
                       f'A successful script with a failed child still uses the completion marker: {heading!r}')
 
+    def starts_since(before):
+        return [event['data'] for event in journey.records()[before:] if event['type'] == 'tool_execution_start']
+
+    def pending_turn(label, code, names):
+        before = start_turn(label, [tool('codemode', code=code)], pending=[name.split('__')[0] for name in names])
+        count = len(names)
+        summary = f"{count} {'call' if count == 1 else 'calls'} · {count} running"
+        wait_frame(lambda: summary in section(label) and all(name in section(label) for name in names),
+                   f'{label} waiting for registration', seconds=10)
+        [start] = starts_since(before)
+        events = journey.records()[before:]
+        journey.check(any(event['type'] == 'codemode_reach' and event['data'] == {'id': start['toolCallId'], 'tools': []}
+                          for event in events), f'{label} declares no tools for eager registration')
+        updates = [event['data'] for event in events if event['type'] == 'tool_execution_update']
+        calls = updates[-1]['partialResult']['details']['calls']
+        journey.check(start['toolName'] == 'codemode' and updates[-1]['toolCallId'] == start['toolCallId']
+                      and [call['name'] for call in calls] == names and all(
+                          call['id'] == start['toolCallId'] + '/?' and call['status'] == 'running'
+                          and json.loads(call['args']) == {'path': f'p{i}'} for i, call in enumerate(calls)
+                      ), f'{label} shows all running placeholders before any child starts')
+        return before
+
+    late = 'PENDING-LATE'
+    before = pending_turn(late, 'text(await tools.Late.Search({path:"p0"}));', ['late__Search'])
+    (workspace / 'release-late').touch()
+    wait_frame(lambda: 'late__search p0' in section(late) and len(starts_since(before)) == 2,
+               'canonical child running after late registration', seconds=10)
+    [start, child] = starts_since(before)
+    running = section(late)
+    journey.check(child['parentToolCallId'] == start['toolCallId'] and child['toolName'] == 'late__search'
+                  and '1 call · 1 running' in running and running.lower().count('late__search') == 1,
+                  'The canonical running child replaces the mixed-case placeholder exactly once')
+    (workspace / 'release-child').touch()
+    results = end_turn(late, before)
+    [parent] = [item for item in results if item['toolName'] == 'codemode']
+    [call] = parent['result']['details']['calls']
+    completed = section(late)
+    success_summary = '1 call · 1 ok' if is_antigravity else '1 call · 1 completed'
+    journey.check(not parent['isError'] and call['id'] == child['toolCallId'] and call['status'] == 'ok'
+                  and call['name'] == 'late__search' and success_summary in completed
+                  and completed.lower().count('late__search') == 1 and 'LATE-TOOL-OK' in completed,
+                  'One real child completes and the script receives its output')
+
+    label = 'PENDING-CAUGHT'
+    errors = {'lost__read': 'refused', 'docs__missing': 'no such tool'}
+    if pending_timeout:
+        errors['slow__wait'] = 'still connecting after a minute'
+    names = list(errors) if pending_timeout else [*errors, 'idle__wait']
+    calls = [f'tools.{name}({{path:"p{i}"}})' for i, name in enumerate(names)]
+    if not pending_timeout:
+        # The missing tool rejects first. Pi cancels the unfinished sibling on script exit.
+        calls = [calls[0], f'Promise.race([{calls[1]}, {calls[2]}])']
+    code = 'await Promise.allSettled([' + ', '.join(calls) + ']); text("CAUGHT-OK");'
+    before = pending_turn(label, code, names)
+    (workspace / 'release-lost').touch()
+    (workspace / 'release-docs').touch()
+    [parent] = end_turn(label, before, seconds=80 if pending_timeout else 30)
+    details = parent['result']['details']['calls']
+    secret = 'FIXTURE-CONNECTION-VALUE'
+    journey.check(not parent['isError'] and len(starts_since(before)) == 1
+                  and [item['name'] for item in details] == names
+                  and all(item['id'] == parent['toolCallId'] + '/?' for item in details)
+                  and secret in details[0]['error'], 'Caught calls share the placeholder ID without nested executions')
+    summary = f'3 calls · {len(errors)} failed' + ('' if pending_timeout else ' · 1 cancelled')
+
+    def verify_caught(stage):
+        frame = section(label)
+        journey.check(summary in frame and skin['script'] in frame and 'CAUGHT-OK' in frame
+                      and all(f'{name} p{i}' in frame for i, name in enumerate(names)) and '0 calls' not in frame
+                      and secret not in frame and '[redacted]' in frame,
+                      f'{stage} card preserves every pending failure under a successful script')
+        inspect(f'{stage} caught calls')
+        for i, item in enumerate(details):
+            name = item['name']
+            status = 'error' if name in errors else 'cancelled'
+            if i:
+                journey.keys(b'\x1b[B', f'Select {name}')
+            wait_frame(lambda: f"{skin['selector']} {name}" in journey.view(), f'{stage} selected {name}')
+            # Only the right pane proves which error belongs to the selection.
+            panel = ' '.join(row.rsplit('│', 2)[1].strip() for row in journey.screen.display if row.count('│') >= 3)
+            journey.check(item['status'] == status and f'{name} p{i}' in panel and f'Status: {status}' in panel
+                          and 'No calls' not in journey.view() and 'Raw result unavailable' in panel and secret not in journey.view()
+                          and (name not in errors or ('Error:' in panel and errors[name] in panel))
+                          and (i != 0 or '[redacted]' in panel), f'{stage} inspector retains sanitized details for {name}')
+        journey.keys(b'\x1b', 'Close pending inspector')
+        wait_frame(lambda: skin['inspector'] not in journey.view(), f'{stage} closed pending inspector')
+
+    verify_caught('live')
+    journey.stop()
+    messages = (json.loads(line).get('message', {}) for session in (journey.root / 'sessions').rglob('*.jsonl')
+                for line in session.read_text().splitlines())
+    [saved] = [msg for msg in messages if msg.get('role') == 'toolResult' and msg['toolCallId'] == parent['toolCallId']]
+    journey.check(not saved.get('nestedCalls') and saved['details']['calls'] == details,
+                  'Pi persists the caught attempts as parent metadata alone')
+    journey.start(['--continue'])
+    verify_caught('restored')
+    journey.stop()
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', choices=PROFILES)
     parser.add_argument('mode', choices=('regular', 'fullscreen'))
     parser.add_argument('--no-color', action='store_true')
+    parser.add_argument('--pending-timeout', action='store_true', help='Wait for the real one-minute namespace deadline')
     args = parser.parse_args()
     package = REPO / 'extensions' / args.profile
-    variant = '-no-color' if args.no_color else ''
+    variant = ('-no-color' if args.no_color else '') + ('-timeout' if args.pending_timeout else '')
     journey = PtyJourney(REPO, args.mode, f'{args.profile}-remote{variant}',
                          lambda evidence, label: doctor(REPO, package, evidence, label))
     passed = False
     try:
-        verify(journey, args.profile, args.no_color)
+        verify(journey, args.profile, args.no_color, args.pending_timeout)
         passed = True
     except BaseException:
         failure = traceback.format_exc()

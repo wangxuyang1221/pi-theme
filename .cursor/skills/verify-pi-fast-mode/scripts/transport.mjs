@@ -94,7 +94,7 @@ async function fixtureFetch(input, init) {
     return unexpected({ operation: "fixture auth mismatch" });
   }
   if (method === "GET" && url.pathname === "/backend-api/codex/models" &&
-      url.search === "?client_version=0.172.0" && (redirect === "manual" || redirect === "error")) {
+      url.search === "?client_version=0.177.3" && (redirect === "manual" || redirect === "error")) {
     // Leave time for a cold-start footer paint before a restart catalog resolves.
     const attempt = ++catalogNumber;
     const { delayMs = 300, status = 200 } = fixture.catalog?.[attempt - 1] ?? {};

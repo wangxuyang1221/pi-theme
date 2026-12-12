@@ -1,5 +1,6 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type ClassifierModel } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -7,6 +8,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 interface Plan {
   calls: Array<{ name: string; arguments: Parameters<typeof fauxToolCall>[1] }>;
   reply: string;
+  pending?: string[];
 }
 
 export default function (pi: ExtensionAPI) {
@@ -20,12 +22,38 @@ export default function (pi: ExtensionAPI) {
   });
   let nextId = 0;
   let requestLabel = "";
+  // The driver releases each connection only after observing Pi's pending row in the PTY.
+  async function waitForGate(name: string) {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (existsSync(join(root, "workspace", `release-${name}`))) return;
+      await delay(50);
+    }
+    throw new Error(`Verification did not release ${name}`);
+  }
+  async function connect(name: string) {
+    if (name === "slow" || name === "idle") return new Promise<never>(() => {});
+    await waitForGate(name);
+    if (name === "lost") throw new Error("refused token=FIXTURE-CONNECTION-VALUE");
+    pi.registerTool({
+      name: `${name}__search`,
+      namespace: { name },
+      exposure: "codemode",
+      label: "Late search",
+      description: "Search once the verification namespace connects",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+      async execute() {
+        await waitForGate("child");
+        return { content: [{ type: "text", text: "LATE-TOOL-OK" }], details: undefined };
+      },
+    });
+  }
   faux.setResponses(Array.from({ length: 100 }, () => context => {
     const plan: Plan = JSON.parse(readFileSync(join(root, "plan.json"), "utf8"));
     const last = context.messages.at(-1);
     if (last?.role === "user" && plan.calls.length) {
       requestLabel = plan.reply;
-      const calls = plan.calls.map(call => fauxToolCall(call.name, call.arguments, { id: `remote-proof-${++nextId}` }));
+      for (const name of plan.pending ?? []) pi.registerPendingNamespace({ name }, connect(name));
+      const calls = plan.calls.map(call => fauxToolCall(call.name, call.arguments, { id: `remote-proof-${process.pid}-${++nextId}` }));
       return fauxAssistantMessage(calls, { stopReason: "toolUse" });
     }
     return fauxAssistantMessage(plan.reply);
@@ -82,7 +110,13 @@ export default function (pi: ExtensionAPI) {
     if (ctx.hasUI) record("themes", ctx.ui.getAllThemes().filter(theme => theme.path));
     record(event.type, event);
   });
-  pi.on("tool_execution_start", event => record(event.type, event));
+  pi.on("tool_execution_start", event => {
+    record(event.type, event);
+    if (event.toolName === "codemode") {
+      const tool = pi.getAllTools().find(entry => entry.name === "codemode");
+      record("codemode_reach", { id: event.toolCallId, tools: tool?.reachesTools?.(event.args) });
+    }
+  });
   pi.on("tool_execution_update", event => record(event.type, event));
   pi.on("tool_execution_end", event => record(event.type, event));
   pi.on("agent_settled", event => record(event.type, { ...event, requestLabel }));

@@ -100,7 +100,7 @@ class PtyJourney:
             target_dir = resolve_agent_dir(args, self.env, self.root / 'workspace')
             added = ensure_seed(target_dir)
             if added is None and self.mode == 'fullscreen':
-                raise AssertionError('Unparseable agent settings would let the Pi first-run intro capture the fullscreen TUI')
+                raise AssertionError('Cannot seed fullscreen first-run settings because the active profile is unreadable')
             if added:
                 self.actions.append({'hostFirstRunSeed': added, 'agentDir': str(target_dir)})
         before = len(self.records())
@@ -175,7 +175,7 @@ class PtyJourney:
         view = self.view()
         hint = ''
         if 'Radius extends your Pi' in view or ' to return' in view:
-            hint = '\nPi may be showing the first-run Radius intro overlay. Check radiusIntroShown in the active profile.'
+            hint = '\nPi may be showing the first-run Radius intro overlay. Check the Pi host version and active profile.'
         raise AssertionError(f'Failed: {label}\n{view}{hint}')
 
     def keys(self, data, label):

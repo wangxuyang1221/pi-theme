@@ -38,7 +38,7 @@ pnpm test extensions/codex-ui/__tests__/reply-copy.test.ts extensions/codex-ui/_
 
 ### Pi host boundary
 
-Pi 1.9.1 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
+Pi 1.10.0 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
 
 - 用 `--agent-dir` 指向安装目录，并将环境变量指向含哨兵配置的另一个目录。启动画面须显示目标插件，错误的 `models.json` 须产生可见警告，离线模型仍完成真实 Bash 请求。退出后复查哨兵和目录内容。用同一文件系统的对照文件校准访问时间；支持时另断言宿主没有读取哨兵或枚举目录。
 - 在未设置令牌的进程从启动到退出检查 OSC 7577 缺席。在使用合成令牌的新进程中校验签名，解码参数并比对实际会话 ID、配置与会话目录、资源和限制参数。子 Bash 将收到的环境状态写入工作区，原生 `/quit` 后检查清除报文。终端模拟器是否信任并重启命令需在对应终端另测。
@@ -47,7 +47,7 @@ Pi 1.9.1 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自�
 
 - 输入四个字符，分别使用 Shift+Backspace 与 Shift+Delete 删除光标两侧字符。在隔离配置中将两个动作改绑为 F9/F10，执行 `/reload`，检查原键保留草稿、新键按方向删除。用 Tab 接受 `@-` 匹配的文件，核对完整草稿与模型请求数。
 - 在活动会话中把隔离的 `keybindings.json` 写成 `{broken` 并执行 `/reload`。画面应出现 `Invalid keybindings file`，主题输入框仍可输入和清除草稿，底栏仍显示模型与上下文。恢复原文件并再次重载，核对输入、底栏与重载结果，确认告警消失。
-- 退出当前会话后，在隔离设置中显式写入 `radiusIntroShown: false`。全屏以默认按键启动并启用硬件光标，等 Radius 的返回提示出现后只按 Esc。等待动画归还输入焦点，核对主题标题、提示符与光标恢复，随后在输入框输入并清除草稿。正常退出后核对 Pi 已将值写为 `true`，再启动应直接进入主题界面。普通模式应直接进入主题界面，正常退出后该值仍为 `false`。
+- 首启场景单独关闭种子补齐，分别用 `radiusIntroShown: false` 和缺失该字段的配置启动。Pi 1.10.0 已关闭 Radius 首启动画。普通和全屏模式均应直接显示主题标题和空输入框，全屏还应显示硬件光标。无需按 Esc，首次输入 `x` 应立即出现在编辑器，Ctrl+U 可清空。核对本次终端输出无 Radius 标题与返回提示，退出后字段仍为 `false` 或仍缺失。
 - 在原生回复中渲染 `> - quoted item`，逐格核对竖线、列表符号和正文的配色与斜体。夹具通过 `pi.appendUsage()` 写入合成用量，核对会话记录、重绘出的费用及自定义页脚。
 - 从隔离会话复制截至用户消息的记录，在真实 `/tree` 选择当前叶子。核对草稿原文、选中项、共同祖先和待摘要项，再编辑重提并检查模型输入。
 

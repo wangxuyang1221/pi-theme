@@ -1,5 +1,5 @@
 #!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.9.1.
+"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.10.0.
 
 Only the model boundary is substituted (fauxProvider via test-support/terminal/model-provider.ts);
 packaging, installation, skill discovery, editor, transcript, session storage and resume are real.
