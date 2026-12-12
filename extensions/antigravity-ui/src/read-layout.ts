@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { cleanInlineText, cleanTerminalText, extractResultText } from "../../../shared/ui/explore-output.js";
+import { readHead, splitReadSource } from "../../../shared/ui/read-source.js";
+import { cleanInlineText, cleanTerminalText } from "../../../shared/ui/explore-output.js";
 import { middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
 import type { ReadMember } from "../../../shared/ui/read-groups.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
@@ -54,46 +55,6 @@ function formatLineRange(member: ReadMember): string {
   return `L${start}+`;
 }
 
-function splitReadSource(member: ReadMember): { sourceText: string; notice: string; lineCount: number } {
-  const text = extractResultText(member.content);
-  if (member.status === "failed" || !text) {
-    return { sourceText: text, notice: "", lineCount: 0 };
-  }
-
-  const truncation = member.details?.truncation;
-  if (truncation?.truncated) {
-    if (truncation.firstLineExceedsLimit) {
-      return { sourceText: "", notice: text, lineCount: 0 };
-    }
-    if (typeof truncation.content === "string" && text.startsWith(`${truncation.content}\n\n[Showing lines `)) {
-      return {
-        sourceText: truncation.content,
-        notice: text.slice(truncation.content.length + 2),
-        lineCount: truncation.outputLines,
-      };
-    }
-  }
-
-  const footer = text.lastIndexOf("\n\n[");
-  if (member.limit !== undefined && footer >= 0) {
-    const notice = text.slice(footer + 2);
-    const match = notice.match(/^\[\d+ more lines in file\. Use offset=(\d+) to continue\.\]$/u);
-    if (match && Number(match[1]) === (member.offset ?? 1) + member.limit) {
-      const sourceText = text.slice(0, footer);
-      return { sourceText, notice, lineCount: member.limit };
-    }
-  }
-
-  return { sourceText: text, notice: "", lineCount: countSourceLines(text) };
-}
-
-function countSourceLines(text: string): number {
-  if (!text) return 0;
-  let total = text.endsWith("\n") ? 0 : 1;
-  for (let index = text.indexOf("\n"); index >= 0; index = text.indexOf("\n", index + 1)) total++;
-  return total;
-}
-
 export function renderAntigravityReadGroup(
   member: ReadMember,
   expanded: boolean,
@@ -117,7 +78,7 @@ export function renderAntigravityReadGroup(
     getToolThemeFingerprint(theme, { syntax: false }),
   ].join("\0");
 
-  return member.cache.lines(cacheKey, () => {
+  const render = () => {
     const paint = agPaint(theme);
     const status = groupStatus(members);
     const rail = agRail(paint, safeWidth);
@@ -203,11 +164,7 @@ export function renderAntigravityReadGroup(
       if (range) metaParts.push(range);
 
       const hasImage = Boolean(item.content?.some((part) => part.type === "image"));
-      const { sourceText, notice, lineCount } = splitReadSource(item);
-      const cleanedLines = sourceText ? cleanTerminalText(sourceText).split("\n") : [];
-      if (cleanedLines.length > lineCount && lineCount > 0 && cleanedLines[cleanedLines.length - 1] === "") {
-        cleanedLines.pop();
-      }
+      const { text: sourceText, notice, lineCount } = splitReadSource(item);
       if (hasImage) {
         metaParts.push("image");
       } else if (item.status === "completed" && lineCount > 0) {
@@ -231,7 +188,7 @@ export function renderAntigravityReadGroup(
       }
 
       if (itemFailure) {
-        const errLines = cleanTerminalText(extractResultText(item.content)).split("\n");
+        const errLines = cleanTerminalText(sourceText).split("\n");
         const firstErr = errLines.find((l) => l.trim().length > 0) ?? "(error details unavailable)";
         const errToken = itemFailure === "interrupted" ? "warning" : "error";
         out.push(fitText(`${rail}${paint.fg(errToken, cleanInlineText(firstErr))}`, safeWidth, { ellipsis: "…" }));
@@ -245,9 +202,9 @@ export function renderAntigravityReadGroup(
       }
 
       if (expanded && !hasImage) {
-        if (cleanedLines.length > 0) {
+        const shown = sourceText ? readHead(cleanTerminalText(sourceText), EXPANDED_LINE_LIMIT, lineCount) : [];
+        if (shown.length > 0) {
           const startLine = item.offset ?? 1;
-          const shown = cleanedLines.slice(0, EXPANDED_LINE_LIMIT);
           const numWidth = String(startLine + shown.length - 1).length;
           for (let i = 0; i < shown.length; i++) {
             const lineNo = paint.fg("dim", String(startLine + i).padStart(numWidth));
@@ -268,5 +225,8 @@ export function renderAntigravityReadGroup(
     }
 
     return out;
-  });
+  };
+  const slot = `ag-read\0${member.cache.identity(member.group)}`;
+  return member.cache.linesForRevision?.(slot, member.group.version, cacheKey, render)
+    ?? member.cache.lines(cacheKey, render);
 }

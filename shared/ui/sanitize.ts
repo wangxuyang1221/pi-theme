@@ -1,3 +1,4 @@
+import { detachPrefix } from "./text-prefix.js";
 import { cleanInlineText, cleanTerminalText } from "./explore-output.js";
 
 export { cleanInlineText, cleanTerminalText };
@@ -318,13 +319,13 @@ function normalizeLineSeparators(text: string): string {
 
 /** Sanitize and redact external text before terminal width measurement or wrapping. */
 export function sanitizeDisplayText(text: string, maxChars = 65536): string {
-  const sliced = text.length > maxChars ? text.slice(0, maxChars) : text;
+  const sliced = detachPrefix(text, maxChars);
   return redactDisplayText(cleanTerminalText(normalizeLineSeparators(sliced)));
 }
 
 /** Sanitize and redact a single-line display string. */
 export function sanitizeInlineText(text: string, maxChars = 1024): string {
-  const sliced = text.length > maxChars ? text.slice(0, maxChars) : text;
+  const sliced = detachPrefix(text, maxChars);
   return redactDisplayText(cleanInlineText(normalizeLineSeparators(sliced)));
 }
 
@@ -360,7 +361,7 @@ export function redactValueBounded(
       return "[truncated]";
     }
     if (typeof input === "string") {
-      const clipped = input.length > remaining ? input.slice(0, remaining) : input;
+      const clipped = detachPrefix(input, remaining);
       if (clipped.length < input.length) complete = false;
       remaining -= clipped.length;
       return redactDisplayText(cleanTerminalText(normalizeLineSeparators(clipped)));

@@ -8,6 +8,7 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
+import { sameKeys } from "./render-cache.js";
 import {
   paintEditorFrameMentions,
   resolveMentionPaintSequences,
@@ -52,6 +53,7 @@ export interface ProfileEditorOptions {
 }
 
 export abstract class ProfileEditor extends CustomEditor {
+  private hostFrame?: { inputs: unknown[]; lines: readonly string[] };
   private capturingBorders = false;
   private capturedHiddenAbove = 0;
   private capturedHiddenBelow = 0;
@@ -77,6 +79,11 @@ export abstract class ProfileEditor extends CustomEditor {
     this.readContextUsage = editorOptions?.getContextUsage;
     this.getInlineSkillsHandle = editorOptions?.getInlineSkillsHandle;
     this.inlineSkillsSkin = editorOptions?.inlineSkillsSkin;
+  }
+
+  override invalidate(): void {
+    this.hostFrame = undefined;
+    super.invalidate();
   }
 
   protected getThinkingLevel(): string {
@@ -105,11 +112,13 @@ export abstract class ProfileEditor extends CustomEditor {
   }
 
   override setText(text: string): void {
+    this.hostFrame = undefined;
     super.setText(text);
     this.syncBashDraft(true);
   }
 
   override insertTextAtCursor(text: string): void {
+    this.hostFrame = undefined;
     super.insertTextAtCursor(text);
     this.syncBashDraft(true);
   }
@@ -145,6 +154,8 @@ export abstract class ProfileEditor extends CustomEditor {
   protected override renderTopBorder(width: number, hiddenLineCount: number): string {
     if (this.capturingBorders) {
       this.capturedHiddenAbove = hiddenLineCount;
+      // Every theme supplies its own top border after layout.
+      return "";
     }
     return super.renderTopBorder(width, hiddenLineCount);
   }
@@ -183,6 +194,7 @@ export abstract class ProfileEditor extends CustomEditor {
   }
 
   handleInput(data: string): void {
+    this.hostFrame = undefined;
     const previousKeys = getKeybindings();
     setKeybindings(this.hostKeybindings);
     const submit = this.onSubmit;
@@ -212,6 +224,41 @@ export abstract class ProfileEditor extends CustomEditor {
     }
   }
 
+  /**
+   * Pi 1.9 lays out every logical line, including the offscreen part of the draft.
+   * Reuse just the host rows, before mention and theme painting. The three skins
+   * replace both borders. Live menus and paste markers have their own state.
+   */
+  private hostLines(width: number): readonly string[] {
+    const host = this as unknown as {
+      state?: { lines: string[]; cursorLine: number; cursorCol: number };
+      scrollOffset?: number;
+      pastes?: Map<number, string>;
+    };
+    const { state, scrollOffset, pastes } = host;
+    const inputs = state && typeof scrollOffset === "number" && pastes instanceof Map
+      && !pastes.size && !this.isShowingAutocomplete()
+      ? [width, this.tui.terminal.rows, this.getEditorPaddingX(1), this.focused,
+        state.cursorLine, state.cursorCol, ...state.lines]
+      : undefined;
+    // Rendering adjusts scrollOffset. The resulting offset is reported to renderTopBorder.
+    if (inputs && this.hostFrame && scrollOffset === this.capturedHiddenAbove && sameKeys(this.hostFrame.inputs, inputs)) {
+      return this.hostFrame.lines;
+    }
+
+    this.hostFrame = undefined;
+    this.capturingBorders = true;
+    this.capturedHiddenAbove = 0;
+    this.capturedHiddenBelow = 0;
+    try {
+      const lines = super.render(width);
+      if (inputs) this.hostFrame = { inputs, lines };
+      return lines;
+    } finally {
+      this.capturingBorders = false;
+    }
+  }
+
   protected sourceFrame(width: number): {
     lines: readonly string[];
     bottomBorderIndex: number;
@@ -219,15 +266,7 @@ export abstract class ProfileEditor extends CustomEditor {
     hiddenAbove: number;
     hiddenBelow: number;
   } {
-    this.capturingBorders = true;
-    this.capturedHiddenAbove = 0;
-    this.capturedHiddenBelow = 0;
-    let lines: readonly string[];
-    try {
-      lines = super.render(width);
-    } finally {
-      this.capturingBorders = false;
-    }
+    let lines = this.hostLines(width);
     const markerIndex = lines.lastIndexOf(BOTTOM_BORDER_SENTINEL);
     const bottomBorderIndex = markerIndex >= 0 ? markerIndex : lines.length - 1;
     const menuHeight = Math.max(0, lines.length - 1 - bottomBorderIndex);

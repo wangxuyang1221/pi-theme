@@ -90,8 +90,9 @@ export function renderAntigravityWorkingLine(options: {
   };
 
   const baseTrack = width >= 80 ? 12 : width >= 40 ? 6 : 0;
+  const full = build(baseTrack, true, true, fullInterrupt);
+  if (visibleWidth(full) <= width) return full;
   const candidates = [
-    build(baseTrack, true, true, fullInterrupt),
     build(baseTrack, true, false, fullInterrupt),
     build(baseTrack, false, false, fullInterrupt),
     build(Math.min(baseTrack, 6), false, false, fullInterrupt),

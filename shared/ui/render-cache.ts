@@ -1,3 +1,7 @@
+export function sameKeys(previous: readonly unknown[] | undefined, next: readonly unknown[]): boolean {
+  return previous?.length === next.length && previous.every((value, i) => value === next[i]);
+}
+
 const ENTRY_BYTES = 128;
 const ARRAY_BYTES = 32;
 

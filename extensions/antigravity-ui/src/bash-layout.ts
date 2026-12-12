@@ -1,8 +1,11 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { activeStream, type ShellStream, expandedShellRows, normalizeShellLines } from "../../../shared/ui/shell-output.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import { cleanInlineText, cleanTerminalText, extractResultText } from "../../../shared/ui/explore-output.js";
-import { normalizeWidth } from "../../../shared/ui/layout.js";
+import {
+  normalizeWidth,
+  wrapTextWithAnsiFast,
+} from "../../../shared/ui/layout.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { bashFailureStatus, type ToolStatus } from "../../../shared/ui/tool-status.js";
 import { agPaint, fitText } from "./palette.js";
@@ -26,8 +29,9 @@ export function parseBashOutput(
   raw: string,
   fullOutputFromDetails?: string,
   fullOutputErrorFromDetails?: string,
+  stream?: ShellStream,
 ): ParsedBashOutput {
-  const cleaned = cleanTerminalText(raw);
+  const cleaned = cleanTerminalText(raw, stream);
   const rawLines = cleaned ? cleaned.split("\n") : [];
   let exitCode: number | undefined;
   let fullOutputPath = fullOutputFromDetails;
@@ -64,21 +68,7 @@ export function parseBashOutput(
     break;
   }
 
-  let start = 0;
-  while (start < rawLines.length && rawLines[start]!.trim() === "") start++;
-  let end = rawLines.length;
-  while (end > start && rawLines[end - 1]!.trim() === "") end--;
-
-  const lines: string[] = [];
-  let prevBlank = false;
-  for (let i = start; i < end; i++) {
-    const line = rawLines[i]!;
-    const blank = line.trim() === "";
-    if (blank && prevBlank) continue;
-    lines.push(line);
-    prevBlank = blank;
-  }
-
+  const lines = normalizeShellLines(rawLines, false);
   return { lines, exitCode, fullOutputPath, fullOutputError };
 }
 
@@ -94,6 +84,7 @@ function renderBashMember(
     member.cache.identity(member),
     member.commandRevision,
     member.outputRevision,
+    member.details ? member.cache.identity(member.details) : -1,
     member.status,
     width,
     expanded ? "1" : "0",
@@ -101,14 +92,14 @@ function renderBashMember(
     getToolThemeFingerprint(theme, { syntax: true }),
   ].join("\0");
 
-  return member.cache.lines(cacheKey, () => {
+  const compute = () => {
     const paint = agPaint(theme);
     const rail = agRail(paint, width);
     const bodyRoom = Math.max(1, width - agRailWidth(width));
     const rawText = extractResultText(member.content);
     const detailsPath = member.details?.fullOutputPath;
     const detailsErr = (member.details as { fullOutputError?: string } | undefined)?.fullOutputError;
-    const parsed = parseBashOutput(rawText, detailsPath, detailsErr);
+    const parsed = parseBashOutput(rawText, detailsPath, detailsErr, activeStream(member));
 
     let status: ToolStatus = member.status;
     let verb = "Ran";
@@ -131,20 +122,24 @@ function renderBashMember(
       }
     }
 
-    const cmdLines = (member.command || "").replace(/\r\n?/g, "\n").split("\n");
+    const cmdLines = member.command.split(/\r\n?|\n/u, expanded ? undefined : 2);
     const firstCmdRaw = cleanInlineText(cmdLines[0] ?? "");
     const multiLine = cmdLines.length > 1;
     const firstDisplay = !expanded && multiLine ? `${firstCmdRaw} …` : firstCmdRaw;
-    const styledCmd = !paint.noColor && firstDisplay
-      ? highlightCode(firstDisplay, "bash")[0] ?? firstDisplay
-      : firstDisplay;
+    const syntaxKey = ["ag-command", member.cache.identity(member), member.commandRevision, expanded,
+      getToolThemeFingerprint(theme, { syntax: true })].join("\0");
+    const highlight = () => (expanded ? [firstDisplay, ...cmdLines.slice(1)] : [firstDisplay]).map(line =>
+      paint.noColor || !line ? line : highlightCode(line, "bash")[0] ?? line);
+    const styled = member.cache.linesForRevision
+      ? member.cache.linesForRevision(`ag-command\0${member.cache.identity(member)}`, member.commandRevision, syntaxKey, highlight)
+      : highlight();
 
     const out: string[] = [
       agHeading({
         paint,
         status,
         verb,
-        target: styledCmd,
+        target: styled[0]!,
         meta,
         width,
         targetAlreadyStyled: !paint.noColor,
@@ -153,8 +148,7 @@ function renderBashMember(
 
     if (expanded && multiLine) {
       for (let i = 1; i < cmdLines.length; i++) {
-        const lineText = cmdLines[i] ?? "";
-        const highlighted = !paint.noColor ? highlightCode(lineText, "bash")[0] ?? lineText : lineText;
+        const highlighted = styled[i]!;
         out.push(fitText(`    ${highlighted}`, width, { ellipsis: "…" }));
       }
     }
@@ -173,23 +167,20 @@ function renderBashMember(
         out.push(fitText(`${rail}${paint.fg("toolOutput", line)}`, width, { ellipsis: "…" }));
       }
     } else {
-      for (const line of parsed.lines) {
-        const painted = paint.fg("toolOutput", line);
-        const wrapped = wrapTextWithAnsi(painted, bodyRoom);
-        const parts = wrapped.length > 0 ? wrapped : [""];
-        for (const part of parts) {
-          out.push(fitText(`${rail}${part}`, width, { ellipsis: "…" }));
-        }
-      }
+      const rows = expandedShellRows(activeStream(member), parsed.lines, width,
+        rail + paint.fg("toolOutput", "x"), line =>
+          wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map(part =>
+            fitText(rail + part, width, { ellipsis: "…" })));
+      for (const row of rows) out.push(row);
       const contIndent = " ".repeat(agRailWidth(width));
       if (parsed.fullOutputPath) {
-        const chunks = wrapTextWithAnsi(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
+        const chunks = wrapTextWithAnsiFast(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
         for (let i = 0; i < chunks.length; i++) {
           out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
         }
       }
       if (parsed.fullOutputError) {
-        const chunks = wrapTextWithAnsi(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
+        const chunks = wrapTextWithAnsiFast(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
         for (let i = 0; i < chunks.length; i++) {
           out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
         }
@@ -197,7 +188,10 @@ function renderBashMember(
     }
 
     return out;
-  });
+  };
+  return member.cache.linesForRevision
+    ? member.cache.linesForRevision(`ag-bash\0${member.cache.identity(member)}`, member.outputRevision, cacheKey, compute)
+    : member.cache.lines(cacheKey, compute);
 }
 
 export function renderAntigravityBashGroup(
@@ -215,7 +209,7 @@ export function renderAntigravityBashGroup(
   const out: string[] = [];
   for (let i = 0; i < active.length; i++) {
     if (i > 0) out.push("");
-    out.push(...renderBashMember(active[i]!, expanded, theme, safeWidth, expandKeys));
+    for (const row of renderBashMember(active[i]!, expanded, theme, safeWidth, expandKeys)) out.push(row);
   }
   return out;
 }

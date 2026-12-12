@@ -3,63 +3,17 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { cleanTerminalText as clean } from "../../../shared/ui/explore-output.js";
 import { fitToWidth, normalizeWidth } from "../../../shared/ui/layout.js";
+import { cachedReadSource, EMPTY_READ_SOURCE, readHead, readSourceKey } from "../../../shared/ui/read-source.js";
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { fileFailureStatus, toolStatusColor } from "../../../shared/ui/tool-status.js";
 import { codexToolMarker } from "./codex-palette.js";
 
-const PREVIEW_LINES = 3;
 const EXPANDED_LINES = 40;
-const PREVIEW_CHARS = 512;
 
-function sourceKey(member: ReadRow): string {
-  return `read-source\0${member.cache.identity(member)}\0${member.revision}\0${member.offset}\0${member.limit}`;
-}
-
-function source(member: ReadRow): string[] {
-  return member.cache.lines(sourceKey(member), () => {
-    const text = (member.content ?? []).filter(block => block.type === "text").map(block => block.text ?? "").join("\n");
-    if (member.status === "failed") return [text, ""];
-    const truncation = member.details?.truncation;
-    if (truncation?.truncated) {
-      if (truncation.firstLineExceedsLimit) return ["", text, "0"];
-      if (typeof truncation.content === "string" && text.startsWith(truncation.content + "\n\n[Showing lines ")) {
-        return [truncation.content, text.slice(truncation.content.length + 2), String(truncation.outputLines)];
-      }
-    }
-    const footer = text.lastIndexOf("\n\n[");
-    if (member.limit !== undefined && footer >= 0) {
-      const notice = text.slice(footer + 2);
-      const match = notice.match(/^\[\d+ more lines in file\. Use offset=(\d+) to continue\.\]$/u);
-      if (match && Number(match[1]) === (member.offset ?? 1) + member.limit) {
-        return [text.slice(0, footer), notice, String(member.limit)];
-      }
-    }
-    return [text, ""];
-  });
-}
-
-function count(member: ReadRow, text: string): number {
-  return member.cache.count(`${sourceKey(member)}\0count`, () => {
-    if (!text) return 0;
-    let total = text.endsWith("\n") ? 0 : 1;
-    for (let index = text.indexOf("\n"); index >= 0; index = text.indexOf("\n", index + 1)) total++;
-    return total;
-  });
-}
-
-function prefixes(member: ReadRow, text: string, expanded: boolean, lineCount: number): string[] {
-  return member.cache.lines(`${sourceKey(member)}\0prefix\0${expanded}`, () => {
-    const lines: string[] = [];
-    let start = 0;
-    for (let index = 0; index < Math.min(lineCount, expanded ? EXPANDED_LINES : PREVIEW_LINES) && start <= text.length; index++) {
-      const newline = text.indexOf("\n", start);
-      const end = newline < 0 ? text.length : newline;
-      const stop = expanded ? end : Math.min(end, start + PREVIEW_CHARS);
-      lines.push(clean(text.slice(start, stop)) + (stop < end ? "…" : ""));
-      start = end + 1;
-    }
-    return lines;
-  });
+function prefixes(member: ReadRow, text: string, lineCount: number): string[] {
+  const key = readSourceKey(member);
+  return member.cache.lines(key + "\0head", () =>
+    readHead(text, Math.min(lineCount, EXPANDED_LINES), lineCount).map(line => clean(line)));
 }
 
 function readImageWarning(member: ReadRow): string {
@@ -118,8 +72,7 @@ function renderDetailedMember(
   const failed = member.status === "failed";
   const status = failed ? fileFailureStatus(member.content) : member.status;
   const failureColor = toolStatusColor(status);
-  const [text = "", notice = "", sourceCount] = pending ? [] : source(member);
-  const lineCount = pending ? 0 : sourceCount === undefined ? count(member, text) : Number(sourceCount);
+  const { text, notice, lineCount } = pending ? EMPTY_READ_SOURCE : cachedReadSource(member, readSourceKey(member));
   const image = member.content?.some(block => block.type === "image");
   const imageWarning = pending || failed ? "" : readImageWarning(member);
 
@@ -152,7 +105,7 @@ function renderDetailedMember(
     const firstErr = clean(text.slice(0, text.indexOf("\n") < 0 ? text.length : text.indexOf("\n"))) || "Read failed";
     lines.push(fitToWidth(`${subIndent}${theme.fg(failureColor, firstErr)}`, width, { ellipsis: "…" }));
   } else if (expanded && !pending && lineCount > 0) {
-    const shown = prefixes(member, text, true, lineCount);
+    const shown = prefixes(member, text, lineCount);
     const numberWidth = String((member.offset ?? 1) + shown.length - 1).length;
     for (let index = 0; index < shown.length; index++) {
       const ln = String((member.offset ?? 1) + index).padStart(numberWidth);

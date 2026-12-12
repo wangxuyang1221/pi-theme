@@ -1,0 +1,216 @@
+import assert from "node:assert/strict";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { afterAll, beforeAll, describe, test } from "vitest";
+import type { ExtensionAPI, KeybindingsManager, Theme, ToolRenderers } from "@earendil-works/pi-coding-agent";
+import { stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+
+import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
+import type { ReadMember } from "../../../shared/ui/read-groups.js";
+import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
+import { withEnv } from "../../../test-support/env.js";
+import { parseBashOutput, renderAntigravityBashGroup } from "../src/bash-layout.js";
+import { registerAntigravityToolRenderers } from "../src/discovery-tools.js";
+import { AntigravityEditor } from "../src/editor.js";
+import { renderAntigravityReadGroup } from "../src/read-layout.js";
+
+const THEME_PATH = resolve("extensions/antigravity-ui/themes/antigravity-pi.json");
+const SGR_RE = /\x1b\[[0-9;]*m/;
+
+const themeModule = await import(
+  pathToFileURL(resolve("node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js")).href
+) as {
+  initTheme: (name?: string, watch?: boolean) => void;
+  loadThemeFromPath: (path: string, mode?: "truecolor" | "256color") => Theme;
+};
+
+beforeAll(() => {
+  themeModule.initTheme("dark", false);
+});
+
+afterAll(() => {
+  themeModule.initTheme("dark", false);
+});
+
+describe("antigravity-ui performance cache and parity contracts", () => {
+  test("Antigravity editor frames invalidate on state, thinking, usage, theme, and NO_COLOR changes", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor") as Theme & { fg: Theme["fg"] };
+    let thinking = "medium";
+    let usage = { tokens: 12_000, contextWindow: 200_000, percent: 6 };
+    const tuiStub = {
+      requestRender() {},
+      getShowHardwareCursor: () => false,
+      terminal: { rows: 40, columns: 100 },
+    } as unknown as TUI;
+    const editorTheme: EditorTheme = {
+      borderColor: (s: string) => s,
+      selectList: {
+        selectedPrefix: (s: string) => s,
+        selectedText: (s: string) => s,
+        description: (s: string) => s,
+        scrollInfo: (s: string) => s,
+        noMatch: (s: string) => s,
+      },
+    };
+    const keybindingsStub = {
+      matches: () => false,
+      getKeys: () => [],
+    } as unknown as KeybindingsManager;
+
+    const editor = new AntigravityEditor(
+      tuiStub,
+      editorTheme,
+      keybindingsStub,
+      () => theme,
+      undefined,
+      undefined,
+      {
+        getThinkingLevel: () => thinking,
+        getContextUsage: () => usage,
+      },
+    );
+
+    const steadyA = editor.render(100);
+    const steadyB = editor.render(100);
+    assert.deepEqual(steadyA, steadyB);
+
+    thinking = "max";
+    const maxLines = editor.render(100);
+    assert.notDeepEqual(maxLines, steadyA);
+    assert.ok(stripTerminalSequences(maxLines[0]!).includes("thinking ▰▰▰▰▰▰ max"));
+
+    usage = { tokens: 150_000, contextWindow: 200_000, percent: 75 };
+    const usageLines = editor.render(100);
+    assert.ok(stripTerminalSequences(usageLines[usageLines.length - 1]!).includes("75%"));
+
+    editor.setText("line one\nline two");
+    const draftLines = editor.render(100);
+    assert.ok(stripTerminalSequences(draftLines.join("\n")).includes("line two"));
+
+    const origFg = theme.fg.bind(theme);
+    theme.fg = ((token, text) => (token === "border" ? `\x1b[38;2;4;5;6m${text}\x1b[39m` : origFg(token, text))) as Theme["fg"];
+    const patchedLines = editor.render(100);
+    assert.ok(patchedLines[patchedLines.length - 1]!.includes("38;2;4;5;6"));
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      const ncLines = editor.render(100);
+      for (const line of ncLines) {
+        assert.equal(SGR_RE.test(line), false);
+      }
+    });
+  });
+
+  test("streaming Bash parsing matches complete input and bash layout evicts superseded streaming revisions", () => {
+    const chunks = [
+      "\x1b[32mbuild started\x1b[0m\n",
+      "line with trailing spaces   \n\n\n",
+      "\x1b[33mwarning: detail\x1b[0m\n",
+      "final output line\n[Showing lines 1-4 of 40. Full output: /tmp/out.log]\nCommand exited with code 2\n",
+    ];
+    let acc = "";
+    const stream = {};
+    for (const chunk of chunks) {
+      acc += chunk;
+      assert.deepEqual(parseBashOutput(acc, undefined, undefined, stream), parseBashOutput(acc));
+    }
+
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor") as Theme & { fg: Theme["fg"] };
+    const cache = new ToolRenderCache();
+    const member = {
+      id: "b1",
+      cache: cache.scope(),
+      command: "echo hi && ls -la",
+      commandRevision: 1,
+      outputRevision: 1,
+      status: "running" as const,
+      content: [{ type: "text", text: "line 1\nline with trailing spaces   " }],
+      details: undefined,
+    } as unknown as BashMember;
+    const group: BashGroup = { members: [member] };
+
+    for (let rev = 1; rev <= 10; rev++) {
+      member.outputRevision = rev;
+      member.content = [{
+        type: "text",
+        text: `${Array.from({ length: rev * 5 }, (_, i) => `row ${i + 1} ${"x".repeat(40)}`).join("\n")}\ntrailing space row   `,
+      }];
+      const rendered = renderAntigravityBashGroup(group, true, theme, 60, "ctrl+o");
+      for (const line of rendered) {
+        assert.ok(visibleWidth(line) <= 60, `bash expanded overflow at rev=${rev}`);
+      }
+    }
+    // linesForRevision must retain only the latest active revision in the slot.
+    assert.equal(cache.stats().layouts.entries, 2, "one command and one current output");
+
+    // Single-token theme mutation invalidates steady-frame fast path immediately.
+    const origFg = theme.fg.bind(theme);
+    theme.fg = ((token, text) => (token === "toolOutput" ? `\x1b[38;2;7;8;9m${text}\x1b[39m` : origFg(token, text))) as Theme["fg"];
+    const mutated = renderAntigravityBashGroup(group, true, theme, 60, "ctrl+o");
+    assert.ok(mutated.join("\n").includes("38;2;7;8;9"));
+  });
+
+  test("read layout lazily slices 40 expanded lines and evicts superseded group versions", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const cache = new ToolRenderCache();
+    const bigFile = Array.from({ length: 200 }, (_, i) => `const line_${i + 1} = ${i + 1};`).join("\n");
+    const groupObj: { members: ReadMember[]; version: number } = { members: [], version: 1 };
+    const rawMember = {
+      id: "r-big",
+      cache: cache.scope(),
+      path: "src/large.ts",
+      fullPath: "/repo/src/large.ts",
+      status: "completed" as const,
+      content: [{ type: "text", text: bigFile }],
+      revision: 1,
+      group: groupObj,
+    };
+    const member = rawMember as unknown as ReadMember;
+    groupObj.members.push(member);
+
+    const expanded = renderAntigravityReadGroup(member, true, theme, 80, "ctrl+o");
+    const plain = expanded.map(stripTerminalSequences).join("\n");
+    assert.match(plain, /\b40\s+const line_40 = 40;/);
+    assert.doesNotMatch(plain, /const line_41 = 41;/);
+    assert.match(plain, /… \+160 lines/);
+
+    groupObj.version = 2;
+    rawMember.revision = 2;
+    renderAntigravityReadGroup(member, true, theme, 80, "ctrl+o");
+    assert.equal(cache.stats().layouts.entries, 1);
+  });
+
+  test("discovery and PowerShell output stay within the viewport during streaming", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    let resolver: ((toolName: string, next: () => ToolRenderers | undefined) => ToolRenderers | undefined) | undefined;
+    const piStub = {
+      registerToolRenderer(fn: typeof resolver) {
+        resolver = fn;
+      },
+    } as unknown as ExtensionAPI;
+    registerAntigravityToolRenderers(piStub, () => undefined);
+    assert.ok(resolver);
+
+    const ps = resolver!("powershell", () => undefined)!;
+    const state: Record<string, unknown> = {};
+    const callCtx = { state, outputPad: 1, executionStarted: true, isError: false } as Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
+    const callComp = ps.renderCall!({ command: "Get-ChildItem -Recurse | Select-Object Name" }, theme, callCtx);
+    const resCtx = { state, outputPad: 1, executionStarted: true, isError: false } as Parameters<NonNullable<ToolRenderers["renderResult"]>>[3];
+
+    let acc = "";
+    let resComp: ReturnType<NonNullable<ToolRenderers["renderResult"]>> | undefined;
+    for (let i = 1; i <= 5; i++) {
+      acc += `entry_${i}_${"a".repeat(90)}\n`;
+      resComp = ps.renderResult!(
+        { content: [{ type: "text", text: acc }], details: {} },
+        { expanded: true, isPartial: i < 5 },
+        theme,
+        { ...resCtx, lastComponent: resComp },
+      );
+      for (const w of [40, 80, 100]) {
+        for (const line of callComp.render(w)) assert.ok(visibleWidth(line) <= w);
+        for (const line of resComp.render(w)) assert.ok(visibleWidth(line) <= w);
+      }
+    }
+  });
+
+});

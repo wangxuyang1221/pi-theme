@@ -1,9 +1,9 @@
 import { getLanguageFromPath, type Theme } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import {
   normalizeWidth,
   paintFittedBackground,
   paintForeground,
+  wrapTextWithAnsiFast,
 } from "../../../shared/ui/layout.js";
 import {
   countHiddenSourceLines,
@@ -82,7 +82,7 @@ function renderAntigravityDiff(view: DiffView): string[] {
       const paintedRight = bg ? paintFittedBackground(rowRight, bg) : rowRight;
       out.push(`${rail}${paintedRight}`);
     } else {
-      const wrapped = wrapTextWithAnsi(styledCode, codeRoom);
+      const wrapped = wrapTextWithAnsiFast(styledCode, codeRoom);
       const chunks = wrapped.length > 0 ? wrapped : [""];
       for (let partIdx = 0; partIdx < chunks.length; partIdx++) {
         const prefix = partIdx === 0 ? `${numStyled} ${signStyled}  ` : contPrefix;

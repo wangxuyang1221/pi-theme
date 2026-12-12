@@ -1,5 +1,6 @@
 import { visibleWidth, type Component, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
+import { getThemeMemoToken } from "../../../shared/ui/syntax-palette.js";
 import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import {
@@ -23,7 +24,7 @@ const DIRECTORY_INDENT = 5;
 export class CodexHeader implements Component {
   private cached: {
     width: number;
-    theme: Theme;
+    palette: object;
     lines: string[];
   } | undefined;
 
@@ -34,8 +35,10 @@ export class CodexHeader implements Component {
     if (safeWidth === 0) return [];
 
     const theme = this.options.getTheme();
+    // A custom theme can change its output without changing the object or method identity.
+    const palette = getThemeMemoToken(theme);
     const cached = this.cached;
-    if (cached && cached.width === safeWidth && cached.theme === theme) {
+    if (cached && cached.width === safeWidth && cached.palette === palette) {
       return cached.lines;
     }
 
@@ -49,7 +52,7 @@ export class CodexHeader implements Component {
       fitToWidth(title, safeWidth, { ellipsis: "…" }),
       fitToWidth(dirLine, safeWidth, { ellipsis: "…" }),
     ];
-    this.cached = { width: safeWidth, theme, lines };
+    this.cached = palette ? { width: safeWidth, palette, lines } : undefined;
     return lines;
   }
 

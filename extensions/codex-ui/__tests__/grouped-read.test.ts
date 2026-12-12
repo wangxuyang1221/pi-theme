@@ -285,6 +285,10 @@ test("limited Read preserves selected blank lines and empty files do not invent 
     assert.equal(plain(row), ["", " • Explored", "   └ Read blank.txt (L1–2)"].join("\n"));
     row.setExpanded(true);
     assert.equal(plain(row), ["", " • Explored", "   └ Read blank.txt (L1–2 · 2 lines)", "     1  one", "     2", "     [3 more lines in file. Use offset=3 to continue.]"].join("\n"));
+    const first = h.row("first", { path: "blank.txt", limit: 1 });
+    first.updateResult(result("\n\n[3 more lines in file. Use offset=2 to continue.]"));
+    first.setExpanded(true);
+    assert.match(plain(first), /\n     1\n     \[3 more lines/u);
     const empty = h.row("empty"); empty.updateResult(result(""));
     assert.equal(empty.render(120).length, 3);
     empty.setExpanded(true);

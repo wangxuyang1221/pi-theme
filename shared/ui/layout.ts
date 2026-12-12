@@ -2,6 +2,7 @@ import {
   stripTerminalSequences,
   truncateToWidth,
   visibleWidth,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 
 const BACKGROUND_RESET = "\x1b[49m";
@@ -61,58 +62,54 @@ export function padOutputLines(
   return lines.map((line) => (line.length > 0 ? `${left}${line}` : ""));
 }
 
-/** Single-cell UI glyphs outside the box-drawing block that themes draw on most rows. */
-function isSingleCellUiGlyph(code: number): boolean {
-  return (
-    code === 0x23bf || // ⎿
-    code === 0x2022 || // •
-    code === 0x25cf || // ●
-    code === 0x203a || // ›
-    code === 0x276f || // ❯
-    code === 0x00b7 || // ·
-    code === 0x2026 || // …
-    code === 0x22ee || // ⋮
-    code === 0x2718 || // ✘
-    code === 0x2713 || // ✓
-    code === 0x2717 || // ✗
-    code === 0x2298 || // ⊘
-    code === 0x25b8 || // ▸
-    code === 0x25be || // ▾
-    code === 0x2234 || // ∴
-    code === 0x25e6 // ◦
-  );
-}
+// Only standalone one-cell symbols emitted by the UI. Unknown clusters use Pi's segmenter.
+const UI_GLYPHS = new Set(Array.from("–—•…‹›←↑→↓↯↵∙∴≈⊘⋅⋮⋯⎇⎿⏵▪▫▰▱▴▶▸▹▼▾◆◇◉○●◦✓✔✕✖✗✘✢✦✧✳✶✻✽❯·×π\ue0a0", ch => ch.charCodeAt(0)));
 
 /** CSI final bytes that the host `truncateToWidth` recognizes as the end of a sequence. */
 function isHostCsiFinalByte(code: number): boolean {
   return code === 0x6d || code === 0x47 || code === 0x4b || code === 0x48 || code === 0x4a;
 }
 
+interface Clip {
+  limit: number;
+  end: number;
+  cells: number;
+}
+
 /**
- * Visible width of a line made only of printable ASCII, box-drawing and known single-cell UI
- * glyphs, SGR-style CSI sequences and APC sequences; -1 for anything else.
+ * Accept only known one- or two-cell code points and supported CSI/APC controls.
+ * Return -1 on overflow or whenever Pi must measure the complete string.
  *
- * Every accepted unit forms its own grapheme cluster with a fixed width of one cell, and escape
+ * Every accepted unit forms its own grapheme cluster with a known cell width, and escape
  * sequences are parsed exactly like the host, so a non-negative result always equals the width the
  * host `truncateToWidth` measures. Callers fall back to the host for -1.
  */
-function fastAnsiWidth(text: string, maxWidth: number): number {
+function fastAnsiWidth(text: string, maxWidth: number, clip?: Clip): number {
   let width = 0;
   let i = 0;
   const length = text.length;
   while (i < length) {
     const code = text.charCodeAt(i);
-    if (code >= 0x20 && code <= 0x7e) {
-      if (++width > maxWidth) return -1;
+    if (code !== 0x1b) {
+      if ((code >= 0x20 && code <= 0x7e) || (code >= 0x2500 && code <= 0x259f) ||
+          (code >= 0x2800 && code <= 0x28ff) || UI_GLYPHS.has(code)) {
+        width++;
+      } else if ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3000 && code <= 0x3029) ||
+                 (code >= 0xff01 && code <= 0xff60)) {
+        width += 2;
+      } else {
+        return -1;
+      }
+      if (width > maxWidth) return -1;
       i++;
+      // As in Pi, pending controls are kept only when followed by a visible cell.
+      if (clip && width <= clip.limit) {
+        clip.end = i;
+        clip.cells = width;
+      }
       continue;
     }
-    if ((code >= 0x2500 && code <= 0x257f) || isSingleCellUiGlyph(code)) {
-      if (++width > maxWidth) return -1;
-      i++;
-      continue;
-    }
-    if (code !== 0x1b || i + 1 >= length) return -1;
+    if (i + 1 >= length) return -1;
 
     const introducer = text.charCodeAt(i + 1);
     if (introducer === 0x5b) {
@@ -137,6 +134,7 @@ function fastAnsiWidth(text: string, maxWidth: number): number {
       let end = -1;
       while (j < length) {
         const byte = text.charCodeAt(j);
+        if (byte === 10 || byte === 13 || byte === 0x1b && text.charCodeAt(j + 1) !== 0x5c) return -1;
         if (byte === 0x07) {
           end = j + 1;
           break;
@@ -156,6 +154,22 @@ function fastAnsiWidth(text: string, maxWidth: number): number {
   return width;
 }
 
+/** Exact visible width for fast single-cell/CJK/CSI/APC strings, or -1 if host `visibleWidth` is needed. */
+export function fastVisibleWidth(text: string): number {
+  return fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+}
+
+/** Measure exact visible width using the fast path before falling back to host `visibleWidth`. */
+export function measureVisibleWidth(text: string): number {
+  const fast = fastAnsiWidth(text, Number.MAX_SAFE_INTEGER);
+  return fast >= 0 ? fast : visibleWidth(text);
+}
+
+/** Preserve Pi's wrapping and style carry for multi-line, overflowing or complex input. */
+export function wrapTextWithAnsiFast(text: string, width: number): string[] {
+  return fastAnsiWidth(text, width) >= 0 ? [text] : wrapTextWithAnsi(text, width);
+}
+
 export function fitToWidth(
   text: string,
   width: number,
@@ -164,15 +178,18 @@ export function fitToWidth(
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return "";
 
-  // Lines that already fit return exactly what the host would, without grapheme segmentation.
-  const fastWidth = fastAnsiWidth(text, safeWidth);
-  if (fastWidth >= 0) {
-    return options.pad && fastWidth < safeWidth
-      ? text + " ".repeat(safeWidth - fastWidth)
-      : text;
+  const ellipsis = options.ellipsis ?? "";
+  // Keep Pi as the sole authority on complex clusters, hyperlinks and custom ellipses.
+  // Stop scanning very long lines once overflow is clear.
+  const clip = text.length <= 2048 && (ellipsis === "" || ellipsis === "…")
+    ? { limit: safeWidth - ellipsis.length, end: 0, cells: 0 } : undefined;
+  const cells = fastAnsiWidth(text, clip ? Infinity : safeWidth, clip);
+  if (cells < 0) return truncateToWidth(text, safeWidth, ellipsis, options.pad ?? false);
+  if (clip && cells > safeWidth) {
+    const end = ellipsis ? "\x1b[0m…\x1b[0m" : "\x1b[0m";
+    return text.slice(0, clip.end) + end + (options.pad ? " ".repeat(clip.limit - clip.cells) : "");
   }
-
-  return truncateToWidth(text, safeWidth, options.ellipsis ?? "", options.pad ?? false);
+  return options.pad && cells < safeWidth ? text + " ".repeat(safeWidth - cells) : text;
 }
 
 export function paintFittedBackground(
@@ -180,6 +197,9 @@ export function paintFittedBackground(
   backgroundAnsi: string,
   modifierAfterReset = "",
 ): string {
+  if (!fittedLine.includes("\x1b[0m") && !fittedLine.includes("\x1b[m")) {
+    return backgroundAnsi + fittedLine + BACKGROUND_RESET;
+  }
   const backgroundSafe = fittedLine.replace(
     FULL_SGR_RESET,
     (reset) => `${reset}${backgroundAnsi}${modifierAfterReset}`,

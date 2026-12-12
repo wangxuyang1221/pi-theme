@@ -16,6 +16,7 @@
 
 - [Composer, footer and theme](layout.md)：包含 `ui-header`, `ui-composer`, `ui-status`, `ui-theme`, `ui-output-padding`, `ui-fullscreen-scrollbar`, `ui-resize`, `ui-user-markdown`, `ui-reply-markdown`, `ui-copy-fallback`。
 - [Working and lifecycle](working.md)：包含 `ui-working` 与 `ui-receive-rate` 的暖机量、流式速率、工具启动复位、取消、重试、会话替换和退出。
+- [Shared rendering](rendering.md) 比较更新中的组件与新建组件的画面，核对真实流式工具和恢复会话中的渲染。
 - [Thinking and terminal activity](thinking.md)：包含 `ui-thinking-stream`, `ui-thinking-collapse`, `ui-thinking-resume`, `ui-title`, `ui-title-stop`.
 - [Read, Bash, Edit and Write display](tools.md)：包含 `ui-tool-rendering`, `ui-read-group`, `ui-read-image-warning`, `ui-bash-preview`, `ui-expand`, `ui-write-added`, `ui-write-edited`, `ui-diff`, `ui-error`, `ui-interrupted`。
 - [MCP, discovery and export](remote-tools.md) 覆盖两套主题的直接 MCP、资源与工具发现、嵌套调用、`/inspect` 样式与 HTML 导出。

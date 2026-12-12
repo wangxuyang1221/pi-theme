@@ -1,5 +1,6 @@
-import { type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
+import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { ProfileEditor } from "../../../shared/ui/profile-editor.js";
 import type { HeaderOptions } from "../../../shared/ui/ui-options.js";
 import { normalizeWidth } from "../../../shared/ui/layout.js";
@@ -11,7 +12,7 @@ export class ClaudeHeader implements Component {
   private readonly userName: string | undefined;
   private cached: {
     width: number;
-    theme: Theme;
+    palette: string;
     modelId: string;
     thinking: string;
     branch: string | null;
@@ -29,6 +30,7 @@ export class ClaudeHeader implements Component {
     if (safeWidth === 0) return [];
 
     const theme = this.options.getTheme();
+    const palette = getToolThemeFingerprint(theme);
     const modelId = this.options.getModelId() ?? "No model";
     const thinking = this.options.getThinkingLevel();
     const branch = this.options.getBranch?.() ?? null;
@@ -39,7 +41,7 @@ export class ClaudeHeader implements Component {
     if (
       cached
       && cached.width === safeWidth
-      && cached.theme === theme
+      && cached.palette === palette
       && cached.modelId === modelId
       && cached.thinking === thinking
       && cached.branch === branch
@@ -63,7 +65,7 @@ export class ClaudeHeader implements Component {
       thinkingKey,
       theme,
     });
-    this.cached = { width: safeWidth, theme, modelId, thinking, branch, expandKey, thinkingKey, lines };
+    this.cached = { width: safeWidth, palette, modelId, thinking, branch, expandKey, thinkingKey, lines };
     return lines;
   }
 

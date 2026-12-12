@@ -35,6 +35,8 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-ant
 
 继续串行运行[远程工具验收](../verify-pi-codex-ui/features/remote-tools.md#drive)中的三个 `antigravity-ui` 入口，以及 [Working 验收](features/working.md)。[行为索引](features/README.md)列出各入口对应的可观察结果。
 
+[共享渲染旅程](../verify-pi-codex-ui/features/rendering.md)覆盖已挂载组件与新建组件的等价性，通过真实 Bash 输出验证折叠、缩放及会话恢复。
+
 ## Evidence and cleanup
 
 在 `.tmp/test-results/antigravity-ui-cli-<mode>-<id>/` 核对 `pack.stdout`、`install.stdout`、`doctor-*.json`、`journey.json`、`events.json`、`terminal-*.ansi` 和归档的会话。用 `journey.json` 的按键记录、文本和逐列样式核对画面关联。失败时检查 `failure.txt` 和阶段快照。确认每个进程的 `stopped`、`groupStopped` 和本次 `scratchRemoved` 均为真。保留证据，重跑时使用新目录。

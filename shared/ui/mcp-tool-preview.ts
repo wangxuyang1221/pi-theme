@@ -1,5 +1,6 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, getImageDimensions, imageFallback } from "@earendil-works/pi-tui";
+import { detachPrefix } from "./text-prefix.js";
 import { record, type ResultCapture } from "./codemode-data.js";
 import type { CodemodeCall, ScriptStatus } from "./codemode-model.js";
 import { extractResultText, resolveExploreCallStatus } from "./explore-output.js";
@@ -196,6 +197,20 @@ export function parseRemoteIdentity(toolName: string, details?: unknown): Remote
     label: `${server}/${tool}`,
     authoritative: Boolean(detServer && detTool),
   };
+}
+
+/** Tool search displays a count and at most three names. Never retain the complete provider list. */
+export function loadedToolSummary(details: unknown): string | undefined {
+  const loaded = record(details)?.loaded;
+  if (!Array.isArray(loaded)) return undefined;
+  if (!loaded.length) return "No matching tools found";
+  const names = loaded.slice(0, 3).map(entry => {
+    const name = sanitizeInlineText(String(entry), 128);
+    const match = MCP_NAME_RE.exec(name);
+    return match ? `${match[1]}/${match[2]}` : name;
+  });
+  const more = loaded.length > 3 ? ` (+${loaded.length - 3})` : "";
+  return `Loaded ${loaded.length} ${loaded.length === 1 ? "tool" : "tools"} · ${names.join(", ")}${more}`;
 }
 
 export function formatRemoteDuration(ms: number | undefined): string {
@@ -419,7 +434,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   let availability = input.availability ?? "complete";
   if (body.length > MAX_PREVIEW_TEXT_CHARS) {
-    body = body.slice(0, MAX_PREVIEW_TEXT_CHARS);
+    body = detachPrefix(body, MAX_PREVIEW_TEXT_CHARS);
     availability = "limited";
   }
 
@@ -474,16 +489,8 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
 
   // Structured tool_search summary from authoritative details.loaded
   if (identity.kind === "tool-search") {
-    const hasLoadedArray = Array.isArray(det?.loaded);
-    if (hasLoadedArray) {
-      const loaded = (det.loaded as unknown[]).map((entry) => sanitizeInlineText(String(entry), 128));
-      const friendly = loaded.map((name) => {
-        const m = MCP_NAME_RE.exec(name);
-        return m ? `${m[1]}/${m[2]}` : name;
-      });
-      const summary = loaded.length === 0
-        ? "No matching tools found"
-        : `Loaded ${loaded.length} ${loaded.length === 1 ? "tool" : "tools"} · ${friendly.slice(0, 3).join(", ")}${friendly.length > 3 ? ` (+${friendly.length - 3})` : ""}`;
+    const summary = loadedToolSummary(det);
+    if (summary) {
       const items = sanitizedBody
         .split("\n")
         .slice(1)

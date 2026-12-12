@@ -94,10 +94,16 @@ def verify(journey):
     def welcome(columns):
         journey.resize(columns)
         journey.snap(f'welcome-{columns}')
-        rows = [row.strip() for row in journey.screen.display if row.strip()]
         if columns == 46:
-            observe(rows[0] == f'▴ Pi v{PI_VERSION} · antigravity-ui' and MODEL in rows[1]
-                    and f'⎇ {BRANCH}' in rows[1] and '─' in rows[2] and '▄▀▀▄' not in journey.view(),
+            prompt = input_row('Ask anything')
+            above_divider = journey.screen.display[:prompt - 1] if prompt is not None else []
+            rows = [row.strip() for row in above_divider if row.strip()]
+            trust_notice = ('This project is not trusted. Project .pi resources and packages are ignored. '
+                            'Use /trust to save a trust decision, then restart pi.')
+            observe(len(rows) >= 2 and rows[0] == f'▴ Pi v{PI_VERSION} · antigravity-ui'
+                    and rows[1].startswith(f'{MODEL} · ') and rows[1].endswith(f'⎇ {BRANCH}')
+                    and ' '.join(rows[2:]) in ('', trust_notice)
+                    and not re.search(r'[▄▀█▌▐]', journey.view()),
                     '46 columns displays a two-line emblem-free header with model and branch')
             return
 

@@ -85,6 +85,12 @@ export class CodemodePresentation {
     private readonly nestedExtras?: ReadonlyMap<string, NestedExtraRenderer>,
   ) {}
 
+  private inspectorRevision = 0;
+
+  clearInspector(): void {
+    this.inspectorRevision++;
+  }
+
   clear(): void {
     this.cache.clear();
     this.scope = this.cache.scope();
@@ -92,6 +98,10 @@ export class CodemodePresentation {
 
   stats() {
     return this.cache.stats();
+  }
+
+  rowThemeKey(theme: Theme, row: CodemodeRow, expanded: boolean): string {
+    return themeKey(theme, expanded, this.skin, this.extraThemeFingerprint(theme, row, expanded));
   }
 
   private extraThemeFingerprint(theme: Theme, row: CodemodeRow, expanded: boolean): string {
@@ -119,21 +129,18 @@ export class CodemodePresentation {
     hints: HostKeybindingHints = defaultHints,
     section: CodemodeTreeSection = "full",
   ): string[] {
-    // Result cache eviction can make an earlier child's body unavailable without changing its status.
     const hintKey = hintsKey(hints);
-    const extraFp = this.extraThemeFingerprint(theme, row, expanded);
     const key = [
       "tree",
       section,
       this.scope.identity(row),
       row.generation,
       row.revision,
-      expanded || row.failures.size > 0 ? this.store.results.version : 0,
       width,
       expanded,
       cwd,
       expandHint,
-      themeKey(theme, expanded, this.skin, extraFp),
+      this.rowThemeKey(theme, row, expanded),
       hintKey,
     ].join("\0");
     return this.scope.lines(key, () => renderCodemodeTree(row, {
@@ -170,6 +177,7 @@ export class CodemodePresentation {
     const key = [
       "child",
       this.scope.identity(call),
+      cwd,
       call.revision,
       captured?.revision ?? "missing",
       width,
@@ -352,7 +360,9 @@ export class CodemodePresentation {
       (state.tab === "Script" && Boolean(this.skin))
       || (state.tab === "Output" && Boolean(this.skin))
       || (state.tab === "Calls" && (
-        call?.name === "edit"
+        call?.name === "read"
+        || call?.name === "powershell"
+        || call?.name === "edit"
         || call?.name === "write"
         || call?.name === "bash"
         || (call ? isRemoteTool(call.name) : false)
@@ -360,6 +370,8 @@ export class CodemodePresentation {
     const hintKey = hintsKey(hints);
     const key = [
       "inspect",
+      this.inspectorRevision,
+      cwd,
       this.scope.identity(row),
       state.tab,
       state.tab === "Calls" ? `${call?.id}:${call?.revision}:${captured?.revision}` : row.revision,

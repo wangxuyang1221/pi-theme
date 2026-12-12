@@ -1,5 +1,6 @@
 import { sessionEntryToContextMessages, type ExtensionContext, type ReadToolDetails, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { RenderCacheScope, ToolRenderCache } from "./render-cache.js";
+import { displayBlockKeys } from "./explore-output.js";
+import { sameKeys, type RenderCacheScope, type ToolRenderCache } from "./render-cache.js";
 
 type RenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 type SourceMessage = { role: string; content?: unknown };
@@ -30,6 +31,7 @@ type ReadResult = { content?: ReadRow["content"]; details?: unknown };
 interface MutableMember extends ReadFields {
   group: { members: readonly ReadMember[]; version: number };
   origin: ResultOrigin;
+  resultKeys?: readonly unknown[];
   hasImage?: boolean;
 }
 // Source calls without execution/result facts stay standalone, even when a view exists.
@@ -218,7 +220,13 @@ export class ReadGroups {
     const status = partial ? "running" : error ? "failed" : "completed";
     const details = result.details && typeof result.details === "object" ? result.details as ReadToolDetails : undefined;
     // A higher-priority source may have edited the same payload in place.
-    if (member.origin === origin && member.content === result.content && member.details === details && member.status === status) return;
+    const keys = displayBlockKeys(result.content);
+    const truncation = details?.truncation;
+    keys.push(details?.imageUnsupportedByModel, truncation?.truncated, truncation?.content,
+      truncation?.firstLineExceedsLimit, truncation?.outputLines);
+    if (member.origin === origin && member.status === status && member.content === result.content &&
+        member.details === details && sameKeys(member.resultKeys, keys)) return;
+    member.resultKeys = keys;
     member.origin = origin;
     member.content = result.content; member.details = details; member.status = status;
     member.hasImage = result.content?.some(block => block.type === "image") ?? false;

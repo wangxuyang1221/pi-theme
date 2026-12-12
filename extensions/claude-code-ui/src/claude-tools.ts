@@ -7,8 +7,10 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 
+import { cachedReadSource, EMPTY_READ_SOURCE, readHead, readSourceKey } from "../../../shared/ui/read-source.js";
+import { activeStream, cleanShellBlocks, expandedShellRows, normalizeShellLines } from "../../../shared/ui/shell-output.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import {
   cleanInlineText,
@@ -29,6 +31,8 @@ import {
   paintFittedBackground,
   paintForeground,
   resolveOutputPad,
+  measureVisibleWidth,
+  wrapTextWithAnsiFast,
 } from "../../../shared/ui/layout.js";
 import type { ReadMember, ReadRow } from "../../../shared/ui/read-groups.js";
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
@@ -74,7 +78,7 @@ export function claudeCallHeading(
   const name = theme.bold(fgRgb(CLAUDE_RGB.brightWhite, toolLabel, theme, "text"));
   const prefix = `${dot} ${name}${theme.fg("dim", "(")}`;
   const close = `${theme.fg("dim", ")")}${suffix}`;
-  const room = Math.max(4, width - visibleWidth(prefix) - visibleWidth(close));
+  const room = Math.max(4, width - measureVisibleWidth(prefix) - measureVisibleWidth(close));
   return fitToWidth(
     `${prefix}${theme.fg("text", fitToWidth(argText, room, { ellipsis: "…" }))}${close}`,
     width,
@@ -86,41 +90,6 @@ export function claudeCallHeading(
 // Claude Code Read(path) / Read N files
 // ============================================================================
 
-function readSourceLines(member: ReadRow): { lines: string[]; notice: string; lineCount: number } {
-  const text = (member.content ?? []).filter(b => b.type === "text").map(b => b.text ?? "").join("\n");
-  if (member.status === "failed") {
-    return { lines: text ? text.split("\n") : [], notice: "", lineCount: 0 };
-  }
-  let body = text;
-  let notice = "";
-  let explicitCount: number | undefined;
-  const truncation = member.details?.truncation;
-  if (truncation?.truncated) {
-    if (truncation.firstLineExceedsLimit) {
-      return { lines: [], notice: text, lineCount: 0 };
-    }
-    if (typeof truncation.content === "string" && text.startsWith(`${truncation.content}\n\n[Showing lines `)) {
-      body = truncation.content;
-      notice = text.slice(truncation.content.length + 2);
-      explicitCount = truncation.outputLines;
-    }
-  } else {
-    const footer = text.lastIndexOf("\n\n[");
-    if (member.limit !== undefined && footer >= 0) {
-      const candidate = text.slice(footer + 2);
-      const match = candidate.match(/^\[\d+ more lines in file\. Use offset=(\d+) to continue\.\]$/u);
-      if (match && Number(match[1]) === (member.offset ?? 1) + member.limit) {
-        body = text.slice(0, footer);
-        notice = candidate;
-        explicitCount = member.limit;
-      }
-    }
-  }
-  const lines = body ? body.split("\n") : [];
-  if (lines.at(-1) === "") lines.pop();
-  return { lines, notice, lineCount: explicitCount ?? lines.length };
-}
-
 function readImageWarning(member: ReadRow): string {
   const raw = typeof member.details?.imageUnsupportedByModel === "string"
     ? clean(member.details.imageUnsupportedByModel).replace(/\n/gu, " ").trim()
@@ -129,46 +98,6 @@ function readImageWarning(member: ReadRow): string {
 }
 
 const READ_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "muted", "toolOutput"] as const;
-
-interface CachedReadSource {
-  readonly total: number;
-  readonly notice: string;
-  readonly lineCount: number;
-  first(): string | undefined;
-  head(count: number): string[];
-}
-
-/** Every field `readSourceLines` reads; the revision covers in-place record updates. */
-function readSourceKey(row: ReadRow): string {
-  const cache = row.cache;
-  return [
-    "claude-read-source",
-    cache.identity(row),
-    row.revision,
-    row.status,
-    row.offset,
-    row.limit,
-    row.content ? cache.identity(row.content) : -1,
-    row.details ? cache.identity(row.details) : -1,
-  ].join("\0");
-}
-
-function cachedReadSource(row: ReadRow, sourceKey: string): CachedReadSource {
-  // Packed as [notice, lineCount, ...lines] so one budgeted entry holds the whole split body.
-  const packed = row.cache.lines(sourceKey, () => {
-    const { lines, notice, lineCount } = readSourceLines(row);
-    return [notice, String(lineCount), ...lines];
-  });
-  return {
-    total: Math.max(0, packed.length - 2),
-    notice: packed[0] ?? "",
-    lineCount: Number(packed[1] ?? 0),
-    first: () => packed[2],
-    head: count => packed.slice(2, 2 + Math.max(0, count)),
-  };
-}
-
-const EMPTY_READ_SOURCE: CachedReadSource = { total: 0, notice: "", lineCount: 0, first: () => undefined, head: () => [] };
 
 function readThemeKey(theme: Theme): string {
   return [
@@ -223,7 +152,7 @@ function renderSingleRead(
     return out;
   }
   if (failed) {
-    const err = clean(source.first() ?? "Read failed");
+    const err = clean(readHead(source.text, 1)[0] ?? "Read failed");
     out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
     return out;
   }
@@ -234,8 +163,8 @@ function renderSingleRead(
   if (row.details?.truncation?.truncated) summary += " · truncated";
   out.push(fitToWidth(`${theme.fg("dim", CONNECTOR)}${theme.fg("muted", summary)}${expanded || image ? "" : hint}`, safeWidth));
 
-  if (expanded && source.total > 0) {
-    const shown = source.head(EXPANDED_READ_LINES);
+  if (expanded && source.text) {
+    const shown = readHead(source.text, EXPANDED_READ_LINES);
     const numW = String((row.offset ?? 1) + shown.length - 1).length;
     const language = getLanguageFromPath(path);
     const code = language
@@ -252,14 +181,14 @@ function renderSingleRead(
   }
   if (notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
     const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-    for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
+    for (const wrapped of wrapTextWithAnsiFast(clean(notice), contentWidth)) {
       out.push(fitToWidth(`${CONT_INDENT}${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
     }
   }
   const imageWarning = readImageWarning(row);
   if (imageWarning) {
     const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-    for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
+    for (const wrapped of wrapTextWithAnsiFast(imageWarning, contentWidth)) {
       out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
     }
   }
@@ -295,10 +224,10 @@ function renderGroupedRead(
   out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg("dim", dir)}${theme.fg("text", file)}${meta}`, safeWidth, { ellipsis: "…" }));
 
   if (failed) {
-    const err = clean(source.first() ?? "Read failed");
+    const err = clean(readHead(source.text, 1)[0] ?? "Read failed");
     out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg(toolStatusColor(status), err)}`, safeWidth, { ellipsis: "…" }));
-  } else if (expanded && !pending && source.total > 0) {
-    const shown = source.head(12);
+  } else if (expanded && !pending && source.text) {
+    const shown = readHead(source.text, 12);
     const numW = String((row.offset ?? 1) + shown.length - 1).length;
     shown.forEach((line, i) => {
       const num = String((row.offset ?? 1) + i).padStart(numW);
@@ -310,14 +239,14 @@ function renderGroupedRead(
   }
   if (!pending && !failed && notice && (expanded || row.details?.truncation?.firstLineExceedsLimit)) {
     const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
-    for (const wrapped of wrapTextWithAnsi(clean(notice), contentWidth)) {
+    for (const wrapped of wrapTextWithAnsiFast(clean(notice), contentWidth)) {
       out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("dim", wrapped)}`, safeWidth, { ellipsis: "…" }));
     }
   }
   const imageWarning = !pending && !failed ? readImageWarning(row) : "";
   if (imageWarning) {
     const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length - 2);
-    for (const wrapped of wrapTextWithAnsi(imageWarning, contentWidth)) {
+    for (const wrapped of wrapTextWithAnsiFast(imageWarning, contentWidth)) {
       out.push(fitToWidth(`${CONT_INDENT}  ${theme.fg("warning", wrapped)}`, safeWidth));
     }
   }
@@ -372,31 +301,14 @@ export function renderClaudeReadGroup(
 // Claude Code Bash(command)
 // ============================================================================
 
-function trimBlankEdges(lines: readonly string[]): readonly string[] {
-  let first = 0;
-  let last = lines.length;
-  while (first < last && !lines[first]!.trim()) first++;
-  while (last > first && !lines[last - 1]!.trim()) last--;
-  return lines.slice(first, last);
-}
-
-function collapseBlankRuns(lines: readonly string[]): string[] {
-  return lines.filter((line, index) => line.trim() || lines[index - 1]?.trim());
-}
-
-function dedent(lines: readonly string[]): string[] {
-  let shared = Infinity;
-  for (const line of lines) if (line.trim()) shared = Math.min(shared, line.length - line.trimStart().length);
-  return shared > 0 && Number.isFinite(shared) ? lines.map(line => line.slice(shared)) : [...lines];
-}
-
 /** Split a Bash result into body rows, the trailing status line and the truncation warning. */
 export function analyzeClaudeBash(member: BashMember): {
   body: string[];
   errorLine?: { text: string; color: "error" | "warning" };
   warning?: string;
 } {
-  const raw = (member.content ?? []).filter(b => b.type === "text").map(b => clean(b.text ?? "")).join("\n");
+  const blocks = (member.content ?? []).filter(b => b.type === "text").map(b => b.text ?? "");
+  const raw = cleanShellBlocks(blocks, activeStream(member));
   const lines = raw ? raw.split("\n") : [];
   let bodyEnd = lines.length;
   let errorLine: { text: string; color: "error" | "warning" } | undefined;
@@ -435,7 +347,7 @@ export function analyzeClaudeBash(member: BashMember): {
     sliced.pop();
   }
   const emptySentinel = !errorLine && member.status === "completed" && sliced.length === 1 && sliced[0] === "(no output)";
-  const body = emptySentinel ? [] : dedent(collapseBlankRuns(trimBlankEdges(sliced)));
+  const body = emptySentinel ? [] : normalizeShellLines(sliced, true);
   return { body, errorLine, warning };
 }
 
@@ -448,7 +360,7 @@ const BASH_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim
 type BashRowColor = "toolOutput" | "dim" | "error" | "warning";
 
 /**
- * Visual rows of one physical line, equal to `wrapTextWithAnsi(line, width)`.
+ * Visual rows of one physical line, equal to `wrapTextWithAnsiFast(line, width)`.
  * Non-space printable ASCII wider than `width` is hard-broken into exact `width`-column chunks,
  * so rows are addressed by index without wrapping the whole line.
  */
@@ -466,7 +378,7 @@ class WrappedLine {
       this.count = Math.ceil(line.length / width);
     } else {
       this.chunked = false;
-      this.wrapped = wrapTextWithAnsi(line, width);
+      this.wrapped = wrapTextWithAnsiFast(line, width);
       this.count = this.wrapped.length;
     }
   }
@@ -477,7 +389,7 @@ class WrappedLine {
   }
 }
 
-/** Collapsed rows chosen exactly as from `body.flatMap(l => wrapTextWithAnsi(l, width))`, without materializing hidden rows. */
+/** Collapsed rows chosen exactly as from `body.flatMap(l => wrapTextWithAnsiFast(l, width))`, without materializing hidden rows. */
 function collapsedBashRows(body: readonly string[], width: number, expandKeys: string): Array<{ text: string; color: BashRowColor }> {
   const lines = body.map(line => new WrappedLine(line, width));
   let total = 0;
@@ -520,24 +432,25 @@ function renderClaudeBashMember(
   out.push(claudeCallHeading(theme, status, "Bash", cmd, safeWidth));
 
   const contentWidth = Math.max(1, safeWidth - CONT_INDENT.length);
-  let rows: Array<{ text: string; color: BashRowColor }>;
-
+  const connector = theme.fg("dim", CONNECTOR);
+  const indent = theme.fg("dim", CONT_INDENT);
+  const paint = (text: string, color: BashRowColor, first: boolean) =>
+    fitToWidth((first ? connector : indent) + theme.fg(color, text), safeWidth, { ellipsis: "…" });
   if (!body.length) {
-    rows = [{ text: member.status === "running" ? "Running…" : "(No output)", color: "dim" }];
+    out.push(paint(member.status === "running" ? "Running…" : "(No output)", "dim", true));
   } else if (expanded) {
-    rows = body.flatMap(l => wrapTextWithAnsi(l, contentWidth)).map(text => ({ text, color: "toolOutput" }));
+    const style = connector + indent + theme.fg("toolOutput", "x");
+    const rows = expandedShellRows(activeStream(member), body, safeWidth, style,
+      (line, first) => wrapTextWithAnsiFast(line, contentWidth).map((text, i) => paint(text, "toolOutput", first && i === 0)));
+    for (const row of rows) out.push(row);
   } else {
-    rows = collapsedBashRows(body, contentWidth, expandKeys);
+    for (const row of collapsedBashRows(body, contentWidth, expandKeys)) {
+      out.push(paint(row.text, row.color, out.length === 1));
+    }
   }
-
-  if (errorLine) rows.push({ text: errorLine.text, color: errorLine.color });
-
-  rows.forEach((row, idx) => {
-    const lead = idx === 0 ? CONNECTOR : CONT_INDENT;
-    out.push(fitToWidth(`${theme.fg("dim", lead)}${theme.fg(row.color, row.text)}`, safeWidth, { ellipsis: "…" }));
-  });
+  if (errorLine) out.push(paint(errorLine.text, errorLine.color, false));
   if (warning) {
-    for (const wrapped of wrapTextWithAnsi(warning, contentWidth)) {
+    for (const wrapped of wrapTextWithAnsiFast(warning, contentWidth)) {
       out.push(fitToWidth(`${CONT_INDENT}${theme.fg("warning", wrapped)}`, safeWidth));
     }
   }
@@ -834,7 +747,7 @@ export function registerClaudeGenericToolRenderer(
           }
           const allNotices = parsed.notices.length > 0 ? parsed.notices : (detailWarning ? [detailWarning] : []);
           for (const notice of allNotices) {
-            for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
+            for (const wrapped of wrapTextWithAnsiFast(notice, contentWidth)) {
               out.push(fitToWidth(`${indent}${theme.fg("warning", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }

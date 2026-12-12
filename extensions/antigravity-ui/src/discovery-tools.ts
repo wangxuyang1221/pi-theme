@@ -5,7 +5,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { clearShellStream, expandedShellRows, type ShellStream } from "../../../shared/ui/shell-output.js";
 import type { ResultCapture } from "../../../shared/ui/codemode-data.js";
 import type { CodemodeCall } from "../../../shared/ui/codemode-model.js";
 import {
@@ -19,6 +19,7 @@ import {
 } from "../../../shared/ui/explore-output.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "../../../shared/ui/keybinding-hints.js";
 import {
+  wrapTextWithAnsiFast,
   normalizeOutputPad,
   normalizeWidth,
   padOutputLines,
@@ -32,7 +33,7 @@ import { parseBashOutput } from "./bash-layout.js";
 import { agPaint, fitText } from "./palette.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
 
-interface DiscoveryState {
+interface DiscoveryState extends ShellStream {
   summaryMeta?: string;
   settledStatus?: ToolStatus;
   callComponent?: ResponsiveLinesComponent;
@@ -227,7 +228,9 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
       const state = context.state as unknown as DiscoveryState;
       const content = result?.content as Array<{ type: string; text?: string }> | undefined;
       const rawText = extractResultText(content);
-      const parsed = parseBashOutput(rawText);
+      if (!isPartial) clearShellStream(state);
+      const stream = isPartial ? state : undefined;
+      const parsed = parseBashOutput(rawText, undefined, undefined, stream);
 
       let status: ToolStatus = isPartial ? "running" : "completed";
       if (!isPartial && context.isError) {
@@ -254,8 +257,8 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
           }
           return out;
         }
-        return parsed.lines.flatMap((line) =>
-          wrapTextWithAnsi(paint.fg("toolOutput", line), bodyRoom).map((chunk) =>
+        return expandedShellRows(stream, parsed.lines, inner, rail + paint.fg("toolOutput", "x"), (line) =>
+          wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map((chunk) =>
             fitText(`${rail}${chunk}`, inner, { ellipsis: "…" }),
           ),
         );

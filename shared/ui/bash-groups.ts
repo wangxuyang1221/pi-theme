@@ -1,11 +1,13 @@
 import { sessionEntryToContextMessages, type BashToolDetails, type ExtensionContext, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Component } from "@earendil-works/pi-tui";
-import type { RenderCacheScope, ToolRenderCache } from "./render-cache.js";
+import { displayBlockKeys } from "./explore-output.js";
+import { clearShellStream, type ShellStream } from "./shell-output.js";
+import { sameKeys, type RenderCacheScope, type ToolRenderCache } from "./render-cache.js";
 
 type ToolRenderContext = Parameters<NonNullable<ToolDefinition["renderCall"]>>[2];
 
 export type BashStatus = "pending" | "running" | "completed" | "failed";
-export interface BashMember {
+export interface BashMember extends ShellStream {
   id: string;
   cache: RenderCacheScope;
   group: BashGroup;
@@ -15,6 +17,7 @@ export interface BashMember {
   status: BashStatus;
   content?: Array<{ type: string; text?: string }>;
   details?: BashToolDetails;
+  blockKeys?: readonly unknown[];
   component?: Component;
   invalidate?: () => void;
 }
@@ -40,6 +43,7 @@ export class BashGroups {
     if (!preserveBound) {
       for (const member of this.members.values()) {
         member.invalidate = undefined;
+        clearShellStream(member);
       }
       this.members.clear();
     }
@@ -141,6 +145,7 @@ export class BashGroups {
     if (member.command !== command) { member.command = command; member.commandRevision++; changed = true; }
     const status: BashStatus = context.isError ? "failed" : !context.isPartial ? "completed"
       : context.executionStarted ? "running" : "pending";
+    if (status !== "running") clearShellStream(member);
     if (status !== member.status) {
       member.status = status;
       changed = true;
@@ -150,10 +155,20 @@ export class BashGroups {
 
   updateResult(member: BashMember, result: { content: BashMember["content"]; details?: BashToolDetails }): void {
     if (!member.cache.active) return;
-    const changed = member.content !== result.content || member.details !== result.details;
-    if (member.content !== result.content) { member.content = result.content; member.outputRevision++; }
-    member.details = result.details;
-    if (changed) this.changed(member);
+    const { content, details } = result;
+    const keys = displayBlockKeys(content);
+    const changed = member.content !== content || !sameKeys(member.blockKeys, keys);
+    if (changed) {
+      member.content = content;
+      member.blockKeys = keys;
+      member.outputRevision++;
+    } else if (member.details?.fullOutputPath === details?.fullOutputPath &&
+        member.details?.fullOutputError === details?.fullOutputError &&
+        member.details?.truncation?.truncated === details?.truncation?.truncated) {
+      return;
+    }
+    member.details = details && { ...details, truncation: details.truncation && { ...details.truncation } };
+    this.changed(member);
   }
 
   /** Incrementally merge a newly bound member with its immediate bound neighbors in the candidate run. */

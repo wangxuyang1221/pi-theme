@@ -6,7 +6,7 @@ import {
   type Theme,
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi, type Component } from "@earendil-works/pi-tui";
+import type { Component } from "@earendil-works/pi-tui";
 
 import { renderBashGroup } from "./bash-group-layout.js";
 import { codexToolMarker, diffBgAnsi } from "./codex-palette.js";
@@ -21,6 +21,9 @@ import {
 } from "../../../shared/ui/explore-output.js";
 import {
   fitToWidth,
+  fastVisibleWidth,
+  measureVisibleWidth,
+  wrapTextWithAnsiFast,
   normalizeOutputPad,
   normalizeWidth,
   padOutputLines,
@@ -60,14 +63,23 @@ const ANSI_DEFAULT_FOREGROUND = "\x1b[39m";
 const ANSI_DIM = "\x1b[2m";
 const ANSI_INTENSITY_RESET = "\x1b[22m";
 
-/**
- * Codex CLI v0.172.0 unified diff renderer (diff_render.rs:442-675, 884-983):
- * - 4-space outer indent + right-aligned line number + single space + sign (`+`/`-`/` `) + code (no space after sign)
- * - New files (`Added`) render with `+` and add background fill (no `│` special case)
- * - Deleted syntax is NOT dimmed (full syntax legibility over `#4a221d`)
- * - Long diff lines hard-wrap with full-width background fill and aligned continuation gutter
- * - Hunk separator `⋮` aligns directly under the sign column
- */
+interface PreparedRow {
+  kind: DisplayDiffLine["kind"];
+  number: number | undefined;
+  text: string;
+  prefix: string;
+  code: string;
+  cells: number;
+}
+
+// The syntax array belongs to the session's byte-budgeted cache. Its eviction
+// releases these derived rows even when the original patch is still mounted.
+const preparedDiffs = new WeakMap<readonly string[], {
+  style: string;
+  rows: Array<PreparedRow | undefined>;
+}>();
+
+/** A single gutter and color model for both unwrapped and continued diff lines. */
 export function renderDisplayDiff(
   lines: readonly DisplayDiffLine[],
   theme: Theme,
@@ -78,48 +90,51 @@ export function renderDisplayDiff(
 ): string[] {
   const safeWidth = normalizeWidth(width);
   if (safeWidth === 0) return [];
+  const numberWidth = lineNumberWidthOverride ?? getDisplayLineNumberWidth(lines);
+  const gutter = DIFF_INDENT.length + numberWidth + 2;
+  const room = Math.max(1, safeWidth - gutter);
+  const continuation = " ".repeat(gutter);
+  const foreground = theme.getFgAnsi("toolDiffContext");
+  const added = { background: diffBgAnsi(theme, "added"), sign: theme.fg("toolDiffAdded", "+") };
+  const removed = { background: diffBgAnsi(theme, "removed"), sign: theme.fg("toolDiffRemoved", "-") };
+  const context = { background: "", sign: " " };
+  const style = [numberWidth, foreground, added.sign, removed.sign].join("\0");
+  const previous = highlightedLines && preparedDiffs.get(highlightedLines);
+  const rows = previous?.style === style ? previous.rows : [];
+  if (highlightedLines && rows !== previous?.rows) preparedDiffs.set(highlightedLines, { style, rows });
 
-  const lineNumberWidth = lineNumberWidthOverride ?? getDisplayLineNumberWidth(lines);
   const language = getLanguageFromPath(path);
-  const codeForeground = theme.getFgAnsi("toolDiffContext");
-  const addBg = diffBgAnsi(theme, "added");
-  const delBg = diffBgAnsi(theme, "removed");
-  const gutterTotal = DIFF_INDENT.length + lineNumberWidth + 2; // "    " + lineNum + " " + sign
-  const codeRoom = Math.max(1, safeWidth - gutterTotal);
-  const continuationPrefix = `${DIFF_INDENT}${" ".repeat(lineNumberWidth + 2)}`;
-
   const out: string[] = [];
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index]!;
     if (line.kind === "hunk") {
-      out.push(fitToWidth(`${DIFF_INDENT}${" ".repeat(lineNumberWidth)} ${ANSI_DIM}⋮${ANSI_INTENSITY_RESET}`, safeWidth));
+      out.push(fitToWidth(`${DIFF_INDENT}${" ".repeat(numberWidth)} ${ANSI_DIM}⋮${ANSI_INTENSITY_RESET}`, safeWidth));
       continue;
     }
 
-    const lineNumber = line.lineNumber === undefined
-      ? " ".repeat(lineNumberWidth)
-      : String(line.lineNumber).padStart(lineNumberWidth);
-    const gutter = `${ANSI_DIM}${ANSI_DEFAULT_FOREGROUND}${lineNumber}${ANSI_INTENSITY_RESET}`;
-    const sign = line.kind === "added"
-      ? theme.fg("toolDiffAdded", "+")
-      : line.kind === "removed"
-        ? theme.fg("toolDiffRemoved", "-")
-        : " ";
-    const highlighted = highlightedLines?.[index] ?? line.highlightedText ?? (language
-      ? highlightDiffLine(line.text, language)
-      : line.text);
-    const code = paintForeground(highlighted, codeForeground);
-    const bg = line.kind === "added" ? addBg : line.kind === "removed" ? delBg : "";
-    const wrapped = wrapTextWithAnsi(code, codeRoom);
-    const chunks = wrapped.length > 0 ? wrapped : [""];
+    const { sign, background } = line.kind === "added" ? added : line.kind === "removed" ? removed : context;
+    const text = highlightedLines?.[index] ?? line.highlightedText ?? (language ? highlightDiffLine(line.text, language) : line.text);
+    let row = rows[index];
+    if (!row || row.kind !== line.kind || row.number !== line.lineNumber || row.text !== text) {
+      const number = String(line.lineNumber ?? "").padStart(numberWidth);
+      const prefix = `${DIFF_INDENT}${ANSI_DIM}${ANSI_DEFAULT_FOREGROUND}${number}${ANSI_INTENSITY_RESET} ${sign}`;
+      const code = paintForeground(text, foreground);
+      const cells = fastVisibleWidth(prefix) === gutter ? fastVisibleWidth(code) : -1;
+      row = { kind: line.kind, number: line.lineNumber, text, prefix, code, cells };
+      if (highlightedLines) rows[index] = row;
+    }
 
-    for (let partIndex = 0; partIndex < chunks.length; partIndex++) {
-      const prefix = partIndex === 0 ? `${DIFF_INDENT}${gutter} ${sign}` : continuationPrefix;
-      const fitted = fitToWidth(`${prefix}${chunks[partIndex]!}`, safeWidth, {
-        ellipsis: "…",
-        pad: Boolean(bg),
+    if (row.cells >= 0 && gutter + row.cells <= safeWidth) {
+      const full = row.prefix + row.code;
+      out.push(background ? paintFittedBackground(full + " ".repeat(safeWidth - gutter - row.cells), background) : full);
+      continue;
+    }
+    const parts = wrapTextWithAnsiFast(row.code, room);
+    for (let i = 0; i < parts.length; i++) {
+      const fitted = fitToWidth((i ? continuation : row.prefix) + parts[i]!, safeWidth, {
+        ellipsis: "…", pad: Boolean(background),
       });
-      out.push(bg ? paintFittedBackground(fitted, bg) : fitted);
+      out.push(background ? paintFittedBackground(fitted, background) : fitted);
     }
   }
   return out;
@@ -179,13 +194,13 @@ function classifyPrintableAscii(text: string): 0 | 1 | 2 {
   return hasSpace ? 1 : 2;
 }
 
-/** Visual rows `wrapTextWithAnsi(text, codeRoom)` would produce, without allocating segments when provably equal. */
+/** Visual rows `wrapTextWithAnsiFast(text, codeRoom)` would produce, without allocating segments when provably equal. */
 function countWrappedTextRows(text: string, codeRoom: number): number {
   const kind = classifyPrintableAscii(text);
   if (kind !== 0 && text.length <= codeRoom) return 1;
   // A single unbroken printable-ASCII token is hard-broken every `codeRoom` columns (one column per char).
   if (kind === 2) return Math.ceil(text.length / codeRoom);
-  const wrapped = wrapTextWithAnsi(text, codeRoom);
+  const wrapped = wrapTextWithAnsiFast(text, codeRoom);
   return wrapped.length > 0 ? wrapped.length : 1;
 }
 
@@ -341,7 +356,7 @@ function createExploreToolRenderer(
             out.push(fitToWidth(`${indent}${theme.fg("dim", summary)}`, inner, { ellipsis: "…" }));
           }
           for (const notice of parsed.notices) {
-            for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
+            for (const wrapped of wrapTextWithAnsiFast(notice, contentWidth)) {
               out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
             }
           }
@@ -351,7 +366,7 @@ function createExploreToolRenderer(
           fitToWidth(`${indent}${theme.fg("dim", segment)}`, inner, { ellipsis: "…" }),
         );
         for (const notice of parsed.notices) {
-          for (const wrapped of wrapTextWithAnsi(notice, contentWidth)) {
+          for (const wrapped of wrapTextWithAnsiFast(notice, contentWidth)) {
             out.push(fitToWidth(`${indent}${theme.fg("dim", wrapped)}`, inner, { ellipsis: "…" }));
           }
         }

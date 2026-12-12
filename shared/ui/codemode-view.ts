@@ -1,7 +1,7 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { inline } from "./codemode-data.js";
 import type { CodemodeCall, CodemodeRow } from "./codemode-model.js";
+import { fitToWidth, measureVisibleWidth, wrapTextWithAnsiFast } from "./layout.js";
 import {
   createToolPaint,
   formatCompactRemoteArgs,
@@ -22,6 +22,8 @@ const MAX_EXPANDED_NODES = 24;
 const MAX_EXPANDED_TREE_LINES = 120;
 const MIN_EXPANDED_CHILD_LINES = 8;
 const MAX_EXPANDED_CHILD_LINES = 40;
+
+const ELLIPSIS_OPTIONS = { ellipsis: "…" } as const;
 
 export const callLabel = (call: CodemodeCall): string => {
   if (call.model) {
@@ -118,7 +120,7 @@ function renderSkinnedCodemodeTree(
   if (section === "full" || section === "header" || section === "call_title") {
     lines.push(skin.scriptHeading(headingModel, paint, width, section === "call_title"));
     if (section === "header" || section === "call_title") {
-      return lines.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
+      return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
     }
   }
 
@@ -136,7 +138,7 @@ function renderSkinnedCodemodeTree(
     const isLast = index === visible.length - 1 && visible.length === row.calls.length;
     if (expanded && child) {
       const prefix = skin.formatCodemodeChildPrefix(call.depth, isLast, paint);
-      const prefixWidth = visibleWidth(prefix.first);
+      const prefixWidth = measureVisibleWidth(prefix.first);
       const contentWidth = Math.max(1, width - prefixWidth);
       const body = child(call, contentWidth, theme);
       if (body.length > 0) {
@@ -249,7 +251,7 @@ function renderSkinnedCodemodeTree(
     lines.push(skin.formatCodemodeNotice("dim", "/inspect · Calls / Script / Output", paint, width));
   }
 
-  return lines.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
+  return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
 }
 
 export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTreeOptions): string[] {
@@ -268,7 +270,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
       : `${expanded ? "▾" : "▸"} Codemode · ${scriptLabels[row.status]}${row.durationMs === undefined ? "" : ` · ${duration(row.durationMs)}`}`;
     lines.push(theme.fg(section === "call_title" ? "toolTitle" : color, theme.bold(label)));
     if (section === "header" || section === "call_title") {
-      return lines.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
+      return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
     }
   }
 
@@ -284,11 +286,13 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   for (const [index, call] of visible.entries()) {
     const indent = "  " + "  ".repeat(Math.min(call.depth, 6));
     const branch = `${indent}${index === visible.length - 1 && visible.length === row.calls.length ? "└─" : "├─"} `;
-    const contentWidth = Math.max(1, width - visibleWidth(branch));
+    const branchWidth = measureVisibleWidth(branch);
+    const contentWidth = Math.max(1, width - branchWidth);
     const body = expanded && child ? child(call, contentWidth, theme) : [];
     if (body.length) {
+      const contIndent = " ".repeat(branchWidth);
       for (const [n, text] of body.entries()) {
-        lines.push((n === 0 ? branch : " ".repeat(visibleWidth(branch))) + text);
+        lines.push((n === 0 ? branch : contIndent) + text);
       }
     } else {
       const costPart = call.cost ? ` · ${formatModelCost(call.cost)}` : "";
@@ -355,7 +359,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   if (expanded) {
     lines.push(theme.fg("dim", "  /inspect · Calls / Script / Output"));
   }
-  return lines.map((line) => truncateToWidth(line, Math.max(0, width), "…"));
+  return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
 }
 
 export type InspectorTab = "Calls" | "Script" | "Output";
@@ -371,7 +375,7 @@ export function renderInspector(
   detail: readonly string[],
   footer: readonly [string, string] = ["Tab: view · ↑↓: call · PgUp/PgDn: scroll", "Esc: close"],
 ): string[] {
-  const fit = (line: string) => truncateToWidth(line, Math.max(0, width), "…");
+  const fit = (line: string) => fitToWidth(line, width, ELLIPSIS_OPTIONS);
   const lines = [
     theme.bold(`Codemode inspector · ${scriptLabels[row.status]}`),
     (["Calls", "Script", "Output"] as const).map((tab) => (tab === state.tab ? `[${tab}]` : tab)).join("  "),
@@ -384,12 +388,12 @@ export function renderInspector(
     const start = Math.max(0, state.selected - bodyHeight + 1);
     for (let i = 0; i < Math.max(body.length, Math.min(bodyHeight, row.calls.length - start)); i++) {
       const call = row.calls[start + i];
-      const left = truncateToWidth(
+      const left = fitToWidth(
         call ? `${start + i === state.selected ? ">" : " "} ${callLabel(call)} · ${call.status}` : "",
         leftWidth,
-        "…",
+        ELLIPSIS_OPTIONS,
       );
-      lines.push(left + " ".repeat(Math.max(0, leftWidth - visibleWidth(left))) + " │ " + (body[i] ?? ""));
+      lines.push(left + " ".repeat(Math.max(0, leftWidth - measureVisibleWidth(left))) + " │ " + (body[i] ?? ""));
     }
   } else {
     lines.push(...body);
@@ -399,5 +403,5 @@ export function renderInspector(
 }
 
 export function wrapDetail(lines: readonly string[], width: number): string[] {
-  return lines.flatMap((line) => wrapTextWithAnsi(line, Math.max(1, width)));
+  return lines.flatMap((line) => wrapTextWithAnsiFast(line, Math.max(1, width)));
 }

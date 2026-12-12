@@ -20,7 +20,7 @@ import {
   executionDefinitionCache,
   type CodexExecutionOptions,
 } from "./execution-settings.js";
-import { getEditSyntaxFingerprint } from "./syntax-palette.js";
+import { getEditSyntaxFingerprint, paletteKey } from "./syntax-palette.js";
 import { isNoColor } from "./tool-preview-lines.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
 import { sanitizeDiffSource } from "./diff-source.js";
@@ -82,9 +82,8 @@ export interface EditState {
   path?: string;
   settledTitle?: string;
   callComponent?: ResponsiveLinesComponent;
-  preparedDetails?: MutationDiffDetails;
-  preparedPath?: string;
-  preparedTheme?: Theme;
+  preparedPatch?: string;
+  preparedText?: string;
   preparedDiff?: DisplayDiffLine[];
   preparedStats?: { added: number; removed: number };
 }
@@ -588,7 +587,7 @@ function renderMutationResult(
     });
   }
   state.cache ??= renderCache.scope();
-  const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details, path, theme) : undefined;
+  const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details) : undefined;
   updateHeading("completed", layout.successTitle?.(action, path, theme, diff ? state.preparedStats : undefined));
   if (tool === "write" && !diff) {
     return updateComponent(context.lastComponent, (width) => {
@@ -635,6 +634,8 @@ function formatToolPath(path: string, cwd: string): string {
 }
 
 function getEditResultThemeFingerprint(theme: Theme): string {
+  const palette = paletteKey(theme);
+  if (palette) return palette + (isNoColor() ? "-plain" : "");
   return [
     theme.fg("warning", "x"),
     theme.fg("error", "x"),
@@ -669,7 +670,7 @@ function getEditResultLayout(
   const cache = state.cache!;
   const syntaxFingerprint = getEditSyntaxFingerprint(theme);
   const key = ["edit-layout", cache.identity(diffLines), width, expanded,
-    path, tool, theme.name ?? "", cache.identity(theme), getEditResultThemeFingerprint(theme), syntaxFingerprint, expandKeys].join("\0");
+    path, tool, theme.name, theme.appearance, getEditResultThemeFingerprint(theme), syntaxFingerprint, expandKeys].join("\0");
   return cache.lines(key, () => renderEditResult(layout, diffLines, state.preparedStats!, expanded, path, theme, width, cache, syntaxFingerprint, expandKeys, tool));
 }
 
@@ -689,11 +690,18 @@ function renderEditResult(
   const pureAddition = diffLines.every(line => line.kind === "added" || line.kind === "hunk");
   const collapsedLimit = layout.collapsedLines(tool, pureAddition);
   const maximum = expanded ? diffLines.length : collapsedLimit;
-  const visible = diffLines.slice(0, maximum);
+  const visible = expanded ? diffLines : diffLines.slice(0, maximum);
   const language = getLanguageFromPath(path);
+  // Duplicate lines are common in generated patches. Limit deduplication to this pass.
+  const byText = new Map<string, string>();
   const highlighted = cache.prefix(["edit-syntax", cache.identity(diffLines), path, syntaxFingerprint].join("\0"), visible.length, (index) => {
     const line = visible[index]!;
-    return line.kind !== "hunk" && language ? highlightDiffLine(line.text, language) : line.text;
+    if (!language || line.kind === "hunk") return line.text;
+    const cached = byText.get(line.text);
+    if (cached !== undefined) return cached;
+    const result = highlightDiffLine(line.text, language);
+    byText.set(line.text, result);
+    return result;
   });
 
   return layout.diff({
@@ -717,22 +725,13 @@ function parseEditDiff(details: MutationDiffDetails): DisplayDiffLine[] {
 function getPreparedEditDiff(
   state: EditState,
   details: MutationDiffDetails,
-  path: string,
-  theme: Theme,
 ): DisplayDiffLine[] {
-  if (
-    state.preparedDiff
-    && state.preparedDetails === details
-    && state.preparedPath === path
-    && state.preparedTheme === theme
-  ) {
+  if (state.preparedDiff && state.preparedPatch === details.patch && state.preparedText === details.diff) {
     return state.preparedDiff;
   }
-
   const prepared = parseEditDiff(details);
-  state.preparedDetails = details;
-  state.preparedPath = path;
-  state.preparedTheme = theme;
+  state.preparedPatch = details.patch;
+  state.preparedText = details.diff;
   state.preparedDiff = prepared;
   state.preparedStats = countDiffStats(prepared);
   return prepared;

@@ -7,8 +7,10 @@ import {
   type ToolRenderers,
 } from "@earendil-works/pi-coding-agent";
 import { matchesKey, truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
+import { sameKeys } from "./render-cache.js";
+import { getThemeMemoToken, highlightGrammarEpoch } from "./syntax-palette.js";
 import { CodemodeStore, type CodemodeRow } from "./codemode-model.js";
-import { CodemodePresentation } from "./codemode-presentation.js";
+import { CodemodePresentation, hintsKey } from "./codemode-presentation.js";
 import { callLabel, renderInspector, type CodemodeTreeSection, type InspectorState } from "./codemode-view.js";
 import { record } from "./codemode-data.js";
 import { hostKeybindingHints, type HostKeybindingHints } from "./keybinding-hints.js";
@@ -19,7 +21,7 @@ import {
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
-import { paintOverlayBackground } from "./tool-preview-lines.js";
+import { isNoColor, paintOverlayBackground } from "./tool-preview-lines.js";
 
 type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 interface RowView extends Component {
@@ -130,11 +132,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
   ): RowView => {
     let hintContext = context;
     let hintKeys = services.getKeybindings?.();
-    // Steady frames reuse the padded array while the cached tree, width and pad are unchanged.
-    let paddedSource: readonly string[] | undefined;
-    let paddedWidth = 0;
-    let paddedPad = 0;
-    let padded: string[] = [];
+    let frame: { inputs: unknown[]; lines: string[] } | undefined;
     return {
       row,
       generation: store.generation,
@@ -146,7 +144,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
       hints: hostKeybindingHints(context as RenderContext & Partial<HostKeybindingHints>, hintKeys),
       section,
       invalidate() {
-        paddedSource = undefined;
+        frame = undefined;
       },
       render(width) {
         const keys = services.getKeybindings?.();
@@ -161,23 +159,20 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         const pad = resolveOutputPad(width, this.outputPad);
         const expandKey = this.hints.keyText("app.tools.expand");
         const expandHint = expandKey ? this.hints.keyHint("app.tools.expand", "to expand") : "";
+        const inputs = [
+          current, current.revision, effectiveSection, width, pad, this.expanded, this.cwd,
+          expandHint, hintsKey(this.hints), isNoColor(), this.theme.name, this.theme.appearance,
+          getThemeMemoToken(this.theme) ?? presentation.rowThemeKey(this.theme, current, this.expanded),
+          this.expanded ? highlightGrammarEpoch(this.theme) : "",
+        ];
+        if (frame && sameKeys(frame.inputs, inputs)) return frame.lines;
+
         const tree = presentation.tree(
-          current,
-          this.theme,
-          width - pad * 2,
-          this.expanded,
-          this.cwd,
-          expandHint,
-          this.hints,
-          effectiveSection,
+          current, this.theme, width - pad * 2, this.expanded, this.cwd, expandHint, this.hints, effectiveSection,
         );
-        if (tree !== paddedSource || width !== paddedWidth || pad !== paddedPad) {
-          padded = padOutputLines(tree, width, pad);
-          paddedSource = tree;
-          paddedWidth = width;
-          paddedPad = pad;
-        }
-        return padded;
+        const lines = padOutputLines(tree, width, pad);
+        frame = { inputs, lines };
+        return lines;
       },
     };
   };
@@ -369,7 +364,7 @@ export function registerCodemodeUi(pi: ExtensionAPI, services: CodemodeServices)
         store.listeners.add(update);
         return {
           invalidate() {
-            presentation.clear();
+            presentation.clearInspector();
           },
           dispose() {
             store.listeners.delete(update);
