@@ -11,7 +11,12 @@ import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { getSpeedIcon } from "../../../shared/ui/service-tier.js";
 import { withEnv } from "../../../test-support/env.js";
 import antigravityUiExtension, { ANTIGRAVITY_THEME_NAME } from "../src/index.js";
-import { composeDivider, contextLabelVariants, thinkingLabelVariants, topLeftLabelVariants } from "../src/divider.js";
+import {
+  composeDivider,
+  renderHorizonBottomDivider,
+  thinkingLabelVariants,
+  topLeftLabelVariants,
+} from "../src/divider.js";
 import { AntigravityEditor } from "../src/editor.js";
 import { AntigravityFooter, renderAntigravityFooter } from "../src/footer.js";
 import { AntigravityHeader } from "../src/header.js";
@@ -119,16 +124,20 @@ describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
       assert.ok(top.includes("!!"));
       assert.ok(top.includes("↑ 3"));
 
-      const bottom = composeDivider({
+      const bottom = renderHorizonBottomDivider({
         width: 46,
         left: [paint.fg("muted", "↓ 2 more")],
-        right: contextLabelVariants(paint, { tokens: 84_200, contextWindow: 200_000, percent: 42 }),
-        ruleStyle: "normal",
+        usage: { tokens: 84_200, contextWindow: 200_000, percent: 42 },
+        bashMode: false,
+        lastRowEnd: 0,
+        empty: true,
         paint,
       });
       assert.equal(visibleWidth(bottom), 46);
       assert.equal(SGR_RE.test(bottom), false);
-      assert.ok(bottom.includes("42%"));
+      assert.ok(bottom.includes("58%"));
+      assert.ok(bottom.includes("━"));
+      assert.ok(bottom.includes("─"));
     });
   });
 
@@ -171,7 +180,7 @@ describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
     assert.equal(visibleWidth(emptyLines[0]!), 100);
     assert.equal(visibleWidth(emptyLines[emptyLines.length - 1]!), 100);
     assert.ok(stripTerminalSequences(emptyLines[0]!).includes("thinking ▰▰▰▰▰▰ max"));
-    assert.ok(stripTerminalSequences(emptyLines[emptyLines.length - 1]!).includes("ctx 84.2k/200k · 42%"));
+    assert.ok(stripTerminalSequences(emptyLines[emptyLines.length - 1]!).includes("◑ 58% · 116k"));
     assert.ok(stripTerminalSequences(emptyLines[1]!).includes("Ask anything"));
 
     // Verify !! shell draft detection and amber divider badge.
@@ -187,6 +196,106 @@ describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
         assert.ok(visibleWidth(line) <= 80);
       }
     });
+  });
+
+  test("Yield-to-Text collapses top thinking, folds healthy bottom dial, retains low-context alerts, and hides footer hints without reflowing speed badges", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const tuiStub = {
+      requestRender() {},
+      getShowHardwareCursor: () => false,
+      terminal: { rows: 40, columns: 100 },
+    } as unknown as TUI;
+    const editorTheme: EditorTheme = {
+      borderColor: (s: string) => s,
+      selectList: {
+        selectedPrefix: (s: string) => s,
+        selectedText: (s: string) => s,
+        description: (s: string) => s,
+        scrollInfo: (s: string) => s,
+        noMatch: (s: string) => s,
+      },
+    };
+    const keybindingsStub = { matches: () => false, getKeys: () => [] } as unknown as KeybindingsManager;
+
+    let usage: { tokens: number | null; contextWindow: number; percent: number | null } = {
+      tokens: 84_320,
+      contextWindow: 272_000,
+      percent: 31,
+    };
+    const editor = new AntigravityEditor(
+      tuiStub,
+      editorTheme,
+      keybindingsStub,
+      () => theme,
+      undefined,
+      undefined,
+      {
+        getThinkingLevel: () => "xhigh",
+        getContextUsage: () => usage,
+      },
+    );
+
+    // Healthy long single-line draft yields top to meter, bottom to single dial, and footer hints while keeping ultrafast intact.
+    editor.setText("d".repeat(88));
+    const crowded = editor.render(100);
+    const crowdedTop = stripTerminalSequences(crowded[0]!);
+    const crowdedBottom = stripTerminalSequences(crowded[crowded.length - 1]!);
+    assert.ok(crowdedTop.includes("▰▰▰▰▰▱"));
+    assert.equal(crowdedTop.includes("thinking"), false);
+    assert.ok(crowdedBottom.includes("◕"));
+    assert.equal(crowdedBottom.includes("69%"), false);
+
+    const footerBase = {
+      width: 84,
+      modelId: "gpt-6.3-astra",
+      cwd: "/Users/demo/Code/pi-ext",
+      home: "/Users/demo",
+      branch: "main",
+      bashMode: false,
+      status: "",
+      speed: { tier: "ultrafast" as const, iconStyle: "unicode" as const },
+      thinkingKey: "shift+tab",
+      expandKey: "ctrl+o",
+      submitKey: "enter",
+      clearKey: "ctrl+c",
+      theme,
+    };
+    const idleFooter = stripTerminalSequences(renderAntigravityFooter({
+      ...footerBase,
+      composer: { width: 84, lastRowEnd: 0, empty: true },
+    }).join("\n"));
+    const yieldedFooter = stripTerminalSequences(renderAntigravityFooter({
+      ...footerBase,
+      composer: { width: 84, lastRowEnd: 80, empty: false },
+    }).join("\n"));
+    assert.ok(idleFooter.includes("shift+tab Thinking"));
+    assert.equal(yieldedFooter.includes("shift+tab"), false);
+    // At 84 cols, ultrafast compacts to `↯↯ ultra`; yielding hints must not expand it back to `ultrafast`.
+    assert.equal(yieldedFooter.trimEnd(), idleFooter.slice(0, idleFooter.indexOf("shift+tab")).trimEnd());
+    assert.ok(yieldedFooter.includes("↯↯ ultra"));
+    assert.equal(yieldedFooter.includes("ultrafast"), false);
+
+    // High remaining context (90% left at 100 cols) keeps the waterline bead visible outside the right label.
+    usage = { tokens: 20_000, contextWindow: 200_000, percent: 10 };
+    editor.setText("");
+    const highBottom = stripTerminalSequences(editor.render(100).at(-1)!);
+    assert.ok(highBottom.includes("● 90% · 180k"));
+    assert.ok(highBottom.includes("━"));
+
+    // Low remaining context (<=30%) retains dial + percent even while crowded.
+    usage = { tokens: 204_000, contextWindow: 272_000, percent: 75 };
+    editor.setText("d".repeat(88));
+    const lowCrowded = editor.render(100);
+    const lowBottom = stripTerminalSequences(lowCrowded[lowCrowded.length - 1]!);
+    assert.ok(lowBottom.includes("◔ 25%"));
+    assert.equal(lowBottom.includes("68k"), false);
+
+    // Post-compact unknown tokens show dashed rail and dotted dial.
+    usage = { tokens: null, contextWindow: 272_000, percent: null };
+    editor.setText("");
+    const compactBottom = stripTerminalSequences(editor.render(100).at(-1)!);
+    assert.ok(compactBottom.includes("◌ compacted · —"));
+    assert.ok(compactBottom.includes("╌"));
   });
 });
 

@@ -1,10 +1,13 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import { normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
 import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import {
+  YIELD_GAP,
+  compactThinkingMeter,
   composeDivider,
-  contextLabelVariants,
+  renderHorizonBottomDivider,
+  rightLabelStart,
   thinkingLabelVariants,
   topLeftLabelVariants,
   type RuleStyle,
@@ -13,6 +16,7 @@ import { agPaint, fitText, type AgPainter } from "./palette.js";
 
 const WIDE_PLACEHOLDER = "Ask anything · @ files · / commands · ! shell";
 const SHORT_PLACEHOLDER = "Ask anything";
+const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_BLANK = "\x1b_pi:fc\x07 \x1b_pi:/fc\x07";
 
 function draftStartsWithDoubleBang(lines: readonly string[]): boolean {
@@ -21,6 +25,15 @@ function draftStartsWithDoubleBang(lines: readonly string[]): boolean {
     if (trimmed.length > 0) return trimmed.startsWith("!!");
   }
   return false;
+}
+
+/** Rightmost occupied column (exclusive) of a rendered host text row, including the cursor cell. */
+function hostRowEnd(row: string): number {
+  const textEnd = visibleWidth(stripTerminalSequences(row).trimEnd());
+  const cursorIdx = row.indexOf(FAKE_CURSOR_START);
+  if (cursorIdx < 0) return textEnd;
+  const cursorEnd = visibleWidth(stripTerminalSequences(row.slice(0, cursorIdx))) + 1;
+  return Math.max(textEnd, cursorEnd);
 }
 
 function injectPromptAndPlaceholder(
@@ -91,17 +104,29 @@ export class AntigravityEditor extends ProfileEditor {
     const thinkingLevel = this.getThinkingLevel();
     const usage = this.getContextUsage();
 
+    const firstRowEnd = empty || bottomBorderIndex <= 1 ? 0 : reserved + hostRowEnd(lines[1] ?? "");
+    const lastRowEnd = empty || bottomBorderIndex <= 1 ? 0 : reserved + hostRowEnd(lines[bottomBorderIndex - 1] ?? "");
+    this.composerLayout = { width: safeWidth, lastRowEnd, empty };
+
+    const thinkFull = thinkingLabelVariants(paint, thinkingLevel);
+    const topCrowded = !empty && thinkFull.length > 0
+      && firstRowEnd > rightLabelStart(safeWidth, thinkFull[0]!) - YIELD_GAP;
+    let thinkRight = thinkFull;
+    if (topCrowded) {
+      const meter = compactThinkingMeter(paint, thinkingLevel);
+      thinkRight = meter ? [meter] : [];
+    }
+
     const topRuleStyle: RuleStyle = bashMode
       ? "bash"
       : thinkingLevel === "max" && !paint.noColor
         ? "prism"
         : "normal";
-    const bottomRuleStyle: RuleStyle = bashMode ? "bash" : "normal";
 
     const topDivider = composeDivider({
       width: safeWidth,
       left: topLeftLabelVariants(paint, { hiddenAbove, bashMode, noContextBash }),
-      right: thinkingLabelVariants(paint, thinkingLevel),
+      right: thinkRight,
       ruleStyle: topRuleStyle,
       paint,
     });
@@ -109,11 +134,13 @@ export class AntigravityEditor extends ProfileEditor {
     const bottomLeft = hiddenBelow > 0
       ? [paint.fg("muted", `↓ ${hiddenBelow} more`), paint.fg("muted", `↓ ${hiddenBelow}`)]
       : [];
-    const bottomDivider = composeDivider({
+    const bottomDivider = renderHorizonBottomDivider({
       width: safeWidth,
       left: bottomLeft,
-      right: contextLabelVariants(paint, usage),
-      ruleStyle: bottomRuleStyle,
+      usage,
+      bashMode,
+      lastRowEnd,
+      empty,
       paint,
     });
 

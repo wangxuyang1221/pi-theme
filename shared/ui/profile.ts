@@ -419,6 +419,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         },
         getRate: () => working?.activity.label(),
         isBashMode: () => activeEditor?.isBashDraft() ?? false,
+        getComposerLayout: () => activeEditor?.getComposerLayout(),
         getKeybindings: getSessionKeybindings,
         getTheme,
       });

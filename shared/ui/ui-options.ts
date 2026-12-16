@@ -13,6 +13,15 @@ export interface HeaderOptions {
   getTheme: () => Theme;
 }
 
+/** Per-frame geometry of the composer text rows, published by the editor for sibling chrome. */
+export interface ComposerLayout {
+  /** Total editor width the layout was measured at. */
+  readonly width: number;
+  /** Rightmost occupied column (exclusive) of the last visible text row. */
+  readonly lastRowEnd: number;
+  readonly empty: boolean;
+}
+
 export interface FooterOptions {
   getRate?: () => string | undefined;
   cwd: string;
@@ -24,6 +33,7 @@ export interface FooterOptions {
   getExtensionStatuses: () => ReadonlyMap<string, string>;
   getSpeed?: () => { tier: ActiveServiceTier; iconStyle: SpeedIconStyle } | undefined;
   isBashMode?: () => boolean;
+  getComposerLayout?: () => ComposerLayout | undefined;
   getKeybindings?: () => Pick<KeybindingsManager, "getKeys"> | undefined;
   getTheme: () => Theme;
 }
