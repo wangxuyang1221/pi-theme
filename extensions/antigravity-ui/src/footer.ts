@@ -11,7 +11,8 @@ import {
   type ActiveServiceTier,
   type SpeedIconStyle,
 } from "../../../shared/ui/service-tier.js";
-import type { FooterOptions } from "../../../shared/ui/ui-options.js";
+import type { ComposerLayout, FooterOptions } from "../../../shared/ui/ui-options.js";
+import { YIELD_GAP } from "./divider.js";
 import { joinFittingHints, type HintPair } from "./hints.js";
 import { agPaint, colorModeOf, fitText, isNoColor, type AgPainter } from "./palette.js";
 
@@ -50,12 +51,15 @@ export interface RenderAntigravityFooterInput {
   readonly expandKey: string;
   readonly submitKey: string;
   readonly clearKey: string;
+  readonly composer?: ComposerLayout;
   readonly theme: Theme;
 }
 
 /**
  * Pure badge-safe footer layout: evaluates discrete full candidates from richest to leanest
  * and picks the first candidate whose total width fits without ever slicing a speed badge.
+ * When `composer` is provided and the last draft row encroaches on the right hints, hints
+ * yield while keeping the left cluster layout stable (no speed-badge reflow while typing).
  */
 export function renderAntigravityFooter(input: RenderAntigravityFooterInput): string[] {
   const safeWidth = normalizeWidth(input.width);
@@ -105,23 +109,28 @@ export function renderAntigravityFooter(input: RenderAntigravityFooterInput): st
 
   let mainLines: string[] | undefined;
 
-  const candidates: Array<() => string | undefined> = [
-    () => tryLine([modelText, wideBadge, cwdAndBranch], fullHints),
-    () => tryLine([modelText, compactBadge, cwdAndBranch], fullHints),
-    () => tryLine([modelText, compactBadge, cwdAndBranch], firstHintOnly),
-    () => tryLine([modelText, compactBadge, branchText], fullHints),
-    () => tryLine([modelText, compactBadge, branchText], firstHintOnly),
-    () => tryLine([modelText, compactBadge, branchText], ""),
-    () => tryLine([modelText, narrowBadge, branchText], ""),
-    () => tryLine([modelText, narrowBadge], ""),
+  const candidates: Array<readonly [readonly string[], string]> = [
+    [[modelText, wideBadge, cwdAndBranch], fullHints],
+    [[modelText, compactBadge, cwdAndBranch], fullHints],
+    [[modelText, compactBadge, cwdAndBranch], firstHintOnly],
+    [[modelText, compactBadge, branchText], fullHints],
+    [[modelText, compactBadge, branchText], firstHintOnly],
+    [[modelText, compactBadge, branchText], ""],
+    [[modelText, narrowBadge, branchText], ""],
+    [[modelText, narrowBadge], ""],
   ];
 
-  for (const build of candidates) {
-    const row = build();
-    if (row !== undefined) {
-      mainLines = [row];
-      break;
-    }
+  const composer = input.composer;
+  for (const [left, right] of candidates) {
+    const row = tryLine(left, right);
+    if (row === undefined) continue;
+    const yields = Boolean(right)
+      && composer !== undefined
+      && !composer.empty
+      && composer.width === safeWidth
+      && composer.lastRowEnd > safeWidth - padRight - visibleWidth(right) - YIELD_GAP;
+    mainLines = [yields ? tryLine(left, "")! : row];
+    break;
   }
 
   if (!mainLines) {
@@ -161,6 +170,7 @@ type FooterInputs = readonly [
   expandKey: string,
   submitKey: string,
   clearKey: string,
+  composerKey: string,
   theme: Theme,
   themeKey: string,
 ];
@@ -192,6 +202,8 @@ export class AntigravityFooter implements Component {
     const branch = this.options.getBranch();
     const bashMode = this.options.isBashMode?.() ?? false;
     const rawStatus = this.options.getExtensionStatuses().get("status") ?? "";
+    const composer = this.options.getComposerLayout?.();
+    const composerKey = composer ? `${composer.width}:${composer.lastRowEnd}:${composer.empty}` : "";
 
     const inputs: FooterInputs = [
       safeWidth,
@@ -204,6 +216,7 @@ export class AntigravityFooter implements Component {
       expandKey,
       submitKey,
       clearKey,
+      composerKey,
       theme,
       footerThemeKey(theme),
     ];
@@ -224,6 +237,7 @@ export class AntigravityFooter implements Component {
       expandKey,
       submitKey,
       clearKey,
+      composer,
       theme,
     });
     this.cached = { inputs, lines };

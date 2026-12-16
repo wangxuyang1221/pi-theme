@@ -25,6 +25,8 @@ HEADER = rf'Welcome to Pi\s+v{re.escape(PI_VERSION)}'
 SHIFT_TAB = b'\x1b[Z'
 EXPAND = b'\x0f'
 TOGGLE_THINKING = b'\x14'
+HINTS = 'shift+tab Thinking · ctrl+o Expand'
+HIGH_METER = '▰▰▰▰▱▱'
 
 
 def tool(name, **arguments):
@@ -39,8 +41,13 @@ def context_label(usage):
             return f'{count / 1000:.1f}'.removesuffix('.0') + 'k'
         return f'{int(count / 1000 + 0.5)}k'
 
-    return (f"ctx {token_count(usage['tokens'])}/{token_count(usage['contextWindow'])}"
-            f" · {int(usage['percent'] + 0.5)}%")
+    if usage['tokens'] is None:
+        return '◌ compacted · —'
+    left = usage['contextWindow'] - usage['tokens']
+    percent = int(100 * left / usage['contextWindow'] + 0.5)
+    dial = next(glyph for threshold, glyph in [(88, '●'), (63, '◕'), (38, '◑'), (13, '◔'), (0, '○')]
+                if percent >= threshold)
+    return f'{dial} {percent}% · {token_count(left)}'
 
 
 def verify(journey):
@@ -48,7 +55,7 @@ def verify(journey):
     workspace = root / 'workspace'
     journey.save_settings({
         'quietStartup': True, 'defaultProjectTrust': 'never', 'theme': 'antigravity-pi',
-        'compaction': {'enabled': False}, 'retry': {'enabled': False}, 'cacheWarming': 'off',
+        'compaction': {'enabled': False, 'keepRecentTokens': 128}, 'retry': {'enabled': False}, 'cacheWarming': 'off',
     })
     journey.env['AUDIT_REASONING'] = '1'
     journey.cli = [
@@ -91,6 +98,75 @@ def verify(journey):
         journey.settle()
         journey.snap(label)
 
+    def composer():
+        rows = journey.screen.display
+        bottom = next(i for i, row in reversed(list(enumerate(rows))) if row.strip().startswith(MODEL))
+        first = next(i for i in range(bottom - 2, 0, -1) if rows[i].strip().startswith('▴ '))
+        return rows[first - 1], rows[first:bottom - 1], rows[bottom - 1], rows[bottom].rstrip()
+
+    def verify_yield(usage):
+        top, _, lower, full_footer = composer()
+        label = context_label(usage)
+        identity = full_footer.removesuffix(HINTS).rstrip()
+        journey.check(re.fullmatch(rf'─+ thinking {HIGH_METER} high ─+', top)
+                      and re.fullmatch(rf'─+ {re.escape(label)} ─+', lower)
+                      and full_footer.endswith(HINTS) and f'workspace ⎇ {BRANCH}' in identity,
+                      'The idle cockpit shows full thinking, context left, model, path, branch and keys')
+        drive(b'abc', 'Short draft')
+        short_top, draft, short_lower, short_footer = composer()
+        observe((short_top, short_lower, short_footer) == (top, lower, full_footer),
+                'A short draft keeps both full labels and the complete footer')
+        # Count the trailing software cursor as one cell beyond the ASCII draft.
+        start = draft[0].index('abc')
+        length = 3
+        for name, column in [('thinking', top.index('thinking')), ('context', lower.index(label))]:
+            for gap in (4, 3):
+                target = column - start - 1 - gap
+                drive(b'x' * (target - length), f'{name} gap {gap}')
+                length = target
+                current, draft, horizon, keys = composer()
+                compact_top = name == 'context' or gap == 3
+                compact_lower = name == 'context' and gap == 3
+                observe(len(draft) == 1 and draft[0].strip() == '▴ abc' + 'x' * (length - 3)
+                        and (re.fullmatch(rf'─+ {HIGH_METER} ─+', current) if compact_top else current == top)
+                        and (re.fullmatch(rf'─+ {label[0]} ─+', horizon) if compact_lower else horizon == lower)
+                        and keys == identity,
+                        f'At a {gap}-cell cursor gap to {name}, each divider yields independently and footer identity stays fixed')
+        drive(b'x' * 24, 'Soft wrap restores lower label and keys')
+        current, draft, horizon, keys = composer()
+        observe(len(draft) == 2 and ''.join(row.strip() for row in draft) == '▴ abc' + 'x' * (length - 3 + 24)
+                and re.fullmatch(rf'─+ {HIGH_METER} ─+', current) and horizon == lower and keys == full_footer,
+                'A soft wrap keeps the first line crowded but restores the full context and footer on the short last line')
+        drive(b'\x03', 'Clear wrapped draft')
+
+    def verify_horizon(usage, stage, *, shell=False):
+        lower = composer()[2]
+        label = context_label(usage)
+        width = journey.screen.columns
+        lit = int(width * (1 - usage['percent'] / 100) + 0.5)
+        y = journey.screen.display.index(lower)
+        cells = journey.screen.buffer[y]
+        observe(re.fullmatch(rf'─+━─+ {re.escape(label)} ─+', lower) and lower.index('━') == lit - 1
+                and all(cells[x].fg != tone('borderMuted') for x in range(lit))
+                and all(cells[x].fg == tone('borderMuted') for x in range(lit, width) if lower[x] == '─')
+                and (all(cells[x].fg == tone('bashMode') for x in range(lit)) if shell
+                     else cells[lit - 1].fg != cells[lit - 2].fg),
+                f'{stage} shows {label} with a highlighted horizon boundary and muted remainder')
+
+    def verify_crowded_context(usage, stage):
+        label = context_label(usage)
+        short = label.partition(' · ')[0] if usage['tokens'] is not None else '◌'
+        identity = composer()[3].removesuffix(HINTS).rstrip()
+        drive(b'x' * 110, f'{stage} crowded draft')
+        top, draft, lower, keys = composer()
+        rule = '╌' if short == '◌' else '[─━]'
+        observe(len(draft) == 1 and draft[0].strip() == '▴ ' + 'x' * 110
+                and re.fullmatch(rf'─+ {HIGH_METER} ─+', top)
+                and re.fullmatch(rf'{rule}+ {re.escape(short)} {rule}+', lower) and keys == identity,
+                f'{stage} keeps {short} and the same footer identity when the last line crowds the readout')
+        drive(b'\x03', f'Clear {stage} draft')
+        observe(label in composer()[2] and footer().endswith(HINTS), f'{stage} restores the full readout and hints')
+
     def welcome(columns):
         journey.resize(columns)
         journey.snap(f'welcome-{columns}')
@@ -131,8 +207,12 @@ def verify(journey):
 
     drive(SHIFT_TAB, 'Shift+Tab cycles medium to high')
     observe(line_matching(r'^─+.*thinking ▰▰▰▰▱▱ high.*─+$') and f'⎇ {BRANCH}' in footer()
-            and 'shift+tab Thinking · ctrl+o Expand' in footer(),
+            and HINTS in footer(),
             'The top divider tracks real Shift+Tab changes and the footer displays identity and keys')
+    empty_usage = context_observation(journey)['usage']
+    journey.settle()
+    journey.snap('Idle cockpit')
+    verify_yield(empty_usage)
     drive(b'!printf shell', 'Single-bang draft')
     for prefix, badge in [('!', '! shell'), ('!!', '!! shell · no context')]:
         if prefix == '!!':
@@ -162,21 +242,65 @@ def verify(journey):
     observe(thought in journey.view(), 'Ctrl+T shows the original thinking text again')
 
     usage_before = context_observation(journey)['usage']
-    (workspace / 'context.txt').write_text('shell-context-proof ' * 1800 + '\n')
-    for prefix in ('!!', '!'):
-        offset = len(journey.raw)
-        journey.command(prefix + 'cat context.txt; printf "CONTEXT-FINISHED\\n"')
-        journey.wait(lambda: b'CONTEXT-FINISHED' in journey.raw[offset:], f'{prefix} executes real user Bash')
+    journey.settle()
+    journey.snap('Before Bash context accounting')
+    observe(context_label(usage_before) in composer()[2], 'The pre-Bash readout matches the host context left')
+    # Each included Bash result adds about 12k tokens to the 128k offline model.
+    payload = 'shell-context-proof ' * 2400
+    for step in range(11):
+        prefix = '!!' if step == 0 else '!'
+        # Fullscreen can reuse unchanged rows without re-emitting their bytes.
+        marker = f'CONTEXT-FINISHED-{step:02}'
+        (workspace / 'context.txt').write_text(f'{payload}\n{marker}\n')
+        journey.command(prefix + 'cat context.txt')
+        journey.wait(lambda: marker in journey.view(), f'{prefix} executes real user Bash {step}')
         journey.settle()
         observed = context_observation(journey)
         usage = observed['usage']
         journey.settle()
-        journey.snap(f'{prefix} context accounting')
-        observe(observed['bash'][-1]['excluded'] == (prefix == '!!') and (
+        journey.snap(f'{prefix} context accounting {step}')
+        observe(len(observed['bash']) == step + 1 and observed['bash'][-1]['length'] >= len(payload)
+                and observed['bash'][-1]['excluded'] == (prefix == '!!') and (
             usage['tokens'] == usage_before['tokens'] if prefix == '!!'
             else usage['tokens'] > usage_before['tokens']
-        ) and line_matching(r'^─+.*' + re.escape(context_label(usage)) + r'.*─+$'),
-                f'{prefix} shows the same used context as Pi reports and has the expected context effect')
+        ) and context_label(usage) in composer()[2],
+                f'{prefix} Bash {step} reports {context_label(usage)} and matches Pi inclusion and token accounting')
+        usage_before = usage
+        if step in (2, 5, 8, 10):
+            verify_horizon(usage, f'Bash result {step}')
+        if step == 5:
+            drive(b'!echo', 'Shell horizon at partial usage')
+            verify_horizon(usage, 'Amber shell', shell=True)
+            drive(b'\x03', 'Clear partial-usage shell draft')
+        if step in (8, 10):
+            left = 100 - usage['percent']
+            journey.check(10 < left <= 30 if step == 8 else 0 < left <= 10,
+                          f'Bash result {step} reaches the expected low or critical context range')
+            verify_crowded_context(usage, 'Low context' if step == 8 else 'Critical context')
+
+    session = observed['sessionFile']
+    journey.stop()
+    journey.env['NO_COLOR'] = '1'
+    journey.start(['--session', session])
+    journey.resize(120)
+    journey.snap('NO_COLOR horizon')
+    lower = composer()[2]
+    lit = int(journey.screen.columns * (1 - usage['percent'] / 100) + 0.5)
+    observe(re.fullmatch(rf'━{{{lit}}}─+ {re.escape(context_label(usage))} ─+', lower)
+            and lower.encode() in journey.raw and colors(journey.screen.display.index(lower), '.') == {'default'},
+            'NO_COLOR uses thick and thin strokes at the same boundary with an uninterrupted SGR-free readout')
+    journey.stop()
+    del journey.env['NO_COLOR']
+    journey.start(['--session', session])
+    journey.resize(120)
+    journey.command('/compact')
+    journey.wait(lambda: 'Compacted from' in journey.view(), 'Native context compaction')
+    compacted = context_observation(journey)['usage']
+    journey.settle()
+    journey.snap('Unknown usage after compaction')
+    observe(compacted['tokens'] is None and re.fullmatch(r'╌+ ◌ compacted · — ╌+', composer()[2]),
+            'Unknown usage after /compact displays a dashed horizon and no numeric estimate')
+    verify_crowded_context(compacted, 'Compacted context')
 
     # Keep transcript assertions local to the active scenarios after the large Bash output.
     before = len(journey.records())
@@ -257,7 +381,7 @@ def verify(journey):
     observe(old_meter and new_meter and old_meter != new_meter, 'Rebound F5 changes the cockpit thinking meter')
     journey.stop()
     journey.save_keybindings({})
-    verify_pi_host(journey, f'Welcome to Pi  v{PI_VERSION}', prompt='▴', context_marker='ctx ', interrupt_hint='esc Interrupt')
+    verify_pi_host(journey, f'Welcome to Pi  v{PI_VERSION}', prompt='▴', context_marker='% · ', interrupt_hint='esc Interrupt')
 
 
 def main():

@@ -81,14 +81,14 @@ describe("antigravity-ui performance cache and parity contracts", () => {
 
     usage = { tokens: 150_000, contextWindow: 200_000, percent: 75 };
     const usageLines = editor.render(100);
-    assert.ok(stripTerminalSequences(usageLines[usageLines.length - 1]!).includes("75%"));
+    assert.ok(stripTerminalSequences(usageLines[usageLines.length - 1]!).includes("◔ 25% · 50k"));
 
     editor.setText("line one\nline two");
     const draftLines = editor.render(100);
     assert.ok(stripTerminalSequences(draftLines.join("\n")).includes("line two"));
 
     const origFg = theme.fg.bind(theme);
-    theme.fg = ((token, text) => (token === "border" ? `\x1b[38;2;4;5;6m${text}\x1b[39m` : origFg(token, text))) as Theme["fg"];
+    theme.fg = ((token, text) => (token === "borderMuted" ? `\x1b[38;2;4;5;6m${text}\x1b[39m` : origFg(token, text))) as Theme["fg"];
     const patchedLines = editor.render(100);
     assert.ok(patchedLines[patchedLines.length - 1]!.includes("38;2;4;5;6"));
 

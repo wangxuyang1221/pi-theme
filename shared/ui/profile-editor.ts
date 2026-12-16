@@ -9,6 +9,7 @@ import {
   type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import { sameKeys } from "./render-cache.js";
+import type { ComposerLayout } from "./ui-options.js";
 import {
   paintEditorFrameMentions,
   resolveMentionPaintSequences,
@@ -109,6 +110,13 @@ export abstract class ProfileEditor extends CustomEditor {
 
   isBashDraft(): boolean {
     return this.bashDraft;
+  }
+
+  /** Geometry of the last rendered text rows; undefined when the skin does not publish it. */
+  protected composerLayout: ComposerLayout | undefined;
+
+  getComposerLayout(): ComposerLayout | undefined {
+    return this.composerLayout;
   }
 
   override setText(text: string): void {
