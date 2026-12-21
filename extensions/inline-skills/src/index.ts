@@ -55,6 +55,15 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
     activeTui?.requestRender();
   };
 
+  const getSkin = (themeName: string | undefined): InlineSkillsSkin | undefined =>
+    themeName ? skins.get(themeName) : undefined;
+
+  const runtime = registerInlineSkillsRuntime(pi, catalog, {
+    onSkillActivated: (name) => autocomplete.recordRecentUse(name),
+    onUserMessageStarted: () => autocomplete.clearEscapeSuppression(),
+  });
+  const formatUserMarkdown = registerInlineSkillsTranscript(pi, catalog, getSkin, runtime, () => getActiveThemeName?.());
+
   const handle: InlineSkillsHandle = {
     protocol: 1,
     version: EXTENSION_VERSION,
@@ -74,6 +83,7 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
         if (skins.get(skin.themeName) === skin) skins.delete(skin.themeName);
       };
     },
+    formatUserMarkdown,
   };
 
   pi.events.on(INLINE_SKILLS_PROBE, (payload) => {
@@ -82,15 +92,6 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
       probe.handle = handle;
     }
   });
-
-  const getSkin = (themeName: string | undefined): InlineSkillsSkin | undefined =>
-    themeName ? skins.get(themeName) : undefined;
-
-  const runtime = registerInlineSkillsRuntime(pi, catalog, {
-    onSkillActivated: (name) => autocomplete.recordRecentUse(name),
-    onUserMessageStarted: () => autocomplete.clearEscapeSuppression(),
-  });
-  registerInlineSkillsTranscript(pi, catalog, getSkin, runtime, () => getActiveThemeName?.());
 
   pi.on("resources_discover", () => {
     catalog.invalidate();

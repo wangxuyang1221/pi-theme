@@ -87,6 +87,8 @@ export interface InlineSkillsHandle {
   getStyle(): ComposerStyle;
   onStyleChange(listener: () => void): () => void;
   registerSkin(skin: InlineSkillsSkin): () => void;
+  /** Optional idempotent user-message mention formatter so theme-first layouts wrap post-formatted mentions. */
+  formatUserMarkdown?(markdown: string, messageId?: string): string;
 }
 
 export interface InlineSkillsProbePayload {

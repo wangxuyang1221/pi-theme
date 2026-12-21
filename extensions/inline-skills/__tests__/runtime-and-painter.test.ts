@@ -510,7 +510,7 @@ describe("composer zero-width mention painter", () => {
     expect(painted).toContain("\x1b[3mtest\x1b[23m");
   });
 
-  test("formatUserMention compensates trailing Razor Strip background width when skin removes $ sigil", () => {
+  test("formatUserMarkdown applies skin.formatUserMention idempotently across theme-first and inline-first passes", () => {
     const transformers: Array<(md: string, ctx: { messageId?: string }) => string> = [];
     const stubPi = {
       registerEntryRenderer: () => {},
@@ -530,7 +530,7 @@ describe("composer zero-width mention painter", () => {
       formatUserMention: ({ name }: { rawText: string; name: string; manualOnly: boolean }) =>
         `\`\x1b[3m${name}\x1b[23m\``,
     };
-    registerInlineSkillsTranscript(
+    const formatUserMarkdown = registerInlineSkillsTranscript(
       stubPi,
       catalog,
       (name) => (name === "antigravity-pi" ? skin : undefined),
@@ -542,13 +542,9 @@ describe("composer zero-width mention painter", () => {
     );
 
     expect(transformers.length).toBe(1);
-    const bgOpen = "\x1b[48;2;35;41;52m";
-    const prePaddedRow = `${bgOpen}▎ > $verify-aside 检查 **加粗**   \x1b[49m`;
-    const out = transformers[0]!(prePaddedRow, { availableWidth: 40 } as any);
-    expect(out).toContain("`\x1b[3mverify-aside\x1b[23m`");
-    // Rendered width matches target availableWidth=40 even after removing `$` and bold `**`.
-    const plain = stripTerminalSequences(out.replace(/`/g, "").replace(/\*\*/g, ""));
-    expect(visibleWidth(plain)).toBe(40);
-    expect(out.endsWith("\x1b[49m")).toBe(true);
+    const firstPass = formatUserMarkdown("Run $verify-aside and keep $unknown literal.");
+    expect(firstPass).toBe("Run `\x1b[3mverify-aside\x1b[23m` and keep $unknown literal.");
+    // Running the registered transformer second (theme-first order) is a strict no-op.
+    expect(transformers[0]!(firstPass, {})).toBe(firstPass);
   });
 });

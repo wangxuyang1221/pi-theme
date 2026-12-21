@@ -75,12 +75,13 @@ export function resolveAntigravityMentionSpans(ctx: MentionSpanContext): readonl
   const bgClose = chipBg ? "\x1b[49m" : "";
   const spans: PaintSpan[] = [];
 
+  const sigilWidth = Math.max(1, visibleWidth(rawText[0]!));
   spans.push({
     start: 0,
     end: 1,
     open: chipBg ? `\x1b[39m${chipBg}` : "\x1b[39m",
     close: `\x1b[39m${bgClose}`,
-    replaceText: " ",
+    replaceText: " ".repeat(sigilWidth),
   });
 
   const ulColor = underlineColorSeq(EDITOR_GRAY_UL, mode);
@@ -171,11 +172,11 @@ function parseSkillItem(item: AutocompleteItem): ParsedSkillItem {
   }
 
   while (true) {
-    const tagMatch = /^(?:·\s*)?(manual|\(in use\))\s*(.*)$/.exec(rest);
+    const tagMatch = /^·\s*(manual|\(in use\))(?:\s+(.*)|$)/.exec(rest);
     if (!tagMatch) break;
     if (tagMatch[1] === "manual") manual = true;
     else inUse = true;
-    rest = tagMatch[2]!;
+    rest = tagMatch[2] ?? "";
   }
 
   return { bareName, scope, manual, inUse, description: rest };
@@ -183,7 +184,6 @@ function parseSkillItem(item: AutocompleteItem): ParsedSkillItem {
 
 export interface RenderedSkillMenu {
   readonly lines: string[];
-  readonly headerRows: number;
   readonly itemCount: number;
 }
 
@@ -276,7 +276,7 @@ export function renderAntigravitySkillDropdown(
       : "";
   lines.push(fitText(`   ${countText}${hints}`, safeWidth, { ellipsis: "…", pad: true }));
 
-  return { lines, headerRows: 0, itemCount: items.length };
+  return { lines, itemCount: items.length };
 }
 
 /** Render the quiet, subdued `◦ will load` bar below the editor. */

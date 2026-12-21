@@ -78,7 +78,6 @@ function injectPromptAndPlaceholder(
 }
 
 export class AntigravityEditor extends ProfileEditor {
-  private lastMenuHeaderRows = 0;
   private lastMenuItemCount = 0;
 
   constructor(
@@ -97,15 +96,15 @@ export class AntigravityEditor extends ProfileEditor {
   }
 
   override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.y > this.lastBottomBorderIndex && (this.lastMenuHeaderRows > 0 || this.lastMenuItemCount > 0)) {
+    if (event.y > this.lastBottomBorderIndex && this.lastMenuItemCount > 0) {
       const relY = event.y - (this.lastBottomBorderIndex + 1);
       if (event.type === "wheel") {
         return super.handleMouse({ ...event, y: this.lastBottomBorderIndex + 1 });
       }
-      if (relY < this.lastMenuHeaderRows || relY >= this.lastMenuHeaderRows + this.lastMenuItemCount) {
+      if (relY >= this.lastMenuItemCount) {
         return { handled: true, focus: true };
       }
-      return super.handleMouse({ ...event, y: event.y - this.lastMenuHeaderRows });
+      return super.handleMouse(event);
     }
     return super.handleMouse(event);
   }
@@ -200,13 +199,11 @@ export class AntigravityEditor extends ProfileEditor {
     const acView = this.getGuardedAutocompleteView();
     const customMenu = acView ? renderAntigravitySkillDropdown(acView, safeWidth, theme) : undefined;
     if (customMenu) {
-      this.lastMenuHeaderRows = customMenu.headerRows;
       this.lastMenuItemCount = customMenu.itemCount;
       for (const line of customMenu.lines) {
         out.push(line);
       }
     } else {
-      this.lastMenuHeaderRows = 0;
       this.lastMenuItemCount = 0;
       // Autocomplete menu rows remain unshifted so ProfileEditor.handleMouse aligns cleanly.
       for (let i = bottomBorderIndex + 1; i < lines.length; i++) {

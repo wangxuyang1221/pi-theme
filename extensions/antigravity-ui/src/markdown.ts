@@ -66,46 +66,82 @@ function measureInlineRenderedWidth(segment: string, linkRefPrefix = ""): number
   return Math.max(0, visibleWidth(stripTerminalSequences(first).trimEnd()) - 2);
 }
 
-/** Split an overlong plain string or single-backtick code span into width-bounded pieces. */
+const TRAILING_SGR_RE = /(?:\x1b\[[0-9;]*m)+$/;
+const CSI_SEQ_RE = /^\x1b\[[0-9;?]*[ -/]*[@-~]/;
+const RESET_SGR_RE = /^\x1b\[(?:0|2[234789]|39|49|59)m$/;
+
+/** Split an overlong plain string or single-backtick code span into width-bounded pieces without breaking ANSI CSI sequences. */
 function splitOverlongToken(
   token: string,
   firstBudget: number,
   contBudget: number,
 ): string[] {
-  const isCodeSpan = token.length >= 3 && token.startsWith("`") && token.endsWith("`") && !token.slice(1, -1).includes("`");
-  const raw = isCodeSpan ? token.slice(1, -1) : token;
+  const trailingMatch = TRAILING_SGR_RE.exec(token);
+  const trailingSgr = trailingMatch ? trailingMatch[0] : "";
+  const core = trailingSgr ? token.slice(0, token.length - trailingSgr.length) : token;
+  const isCodeSpan = core.length >= 3 && core.startsWith("`") && core.endsWith("`") && !core.slice(1, -1).includes("`");
+  const raw = isCodeSpan ? core.slice(1, -1) : core;
   const pieces: string[] = [];
   let buf = "";
   let bufW = 0;
+  let pendingAnsi = "";
   let limit = Math.max(1, firstBudget);
 
-  for (const ch of Array.from(raw)) {
+  const wrapPiece = (content: string, isLast: boolean): string => {
+    if (isCodeSpan) return `\`${content}\`${trailingSgr}`;
+    return isLast ? `${content}${trailingSgr}` : content;
+  };
+
+  for (let i = 0; i < raw.length; ) {
+    if (raw.charCodeAt(i) === 0x1b) {
+      const csi = CSI_SEQ_RE.exec(raw.slice(i));
+      if (csi) {
+        const seq = csi[0];
+        if (bufW > 0 && RESET_SGR_RE.test(seq)) {
+          buf += seq;
+        } else {
+          pendingAnsi += seq;
+        }
+        i += seq.length;
+        continue;
+      }
+    }
+    const cp = raw.codePointAt(i)!;
+    const ch = String.fromCodePoint(cp);
+    i += ch.length;
     const chW = visibleWidth(ch);
-    if (buf.length > 0 && bufW + chW > limit) {
-      pieces.push(isCodeSpan ? `\`${buf}\`` : buf);
-      buf = ch;
+    if (bufW > 0 && bufW + chW > limit) {
+      pieces.push(wrapPiece(buf, false));
+      buf = `${pendingAnsi}${ch}`;
       bufW = chW;
+      pendingAnsi = "";
       limit = Math.max(1, contBudget);
     } else {
-      buf += ch;
+      buf += `${pendingAnsi}${ch}`;
       bufW += chW;
+      pendingAnsi = "";
     }
   }
+  if (pendingAnsi) {
+    buf += pendingAnsi;
+  }
   if (buf.length > 0) {
-    pieces.push(isCodeSpan ? `\`${buf}\`` : buf);
+    pieces.push(wrapPiece(buf, true));
   }
   return pieces;
 }
 
 /**
  * Wrap a logical user-message line to fit inside the Razor Strip while keeping short inline
- * Markdown spans atomic and splitting overlong tokens (paths, URLs, long inline code) cleanly.
+ * Markdown spans (and any trailing SGR foreground restore) atomic and splitting overlong tokens cleanly.
  */
 function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: number, linkRefPrefix = ""): string[] {
   const normalized = line.replace(/\t/g, "   ");
   if (measureInlineRenderedWidth(normalized, linkRefPrefix) <= firstMaxWidth) return [normalized];
 
-  const tokens = normalized.match(/`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]|[^\s[\]`*_~]+|[ \t]+|./gu) ?? [normalized];
+  const tokens = normalized.match(
+    /`[^`]+`(?:\x1b\[[0-9;]*m)*|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]|\x1b\[[0-9;]*m|[^\s[\]`*_~\x1b]+|[ \t]+|./gu,
+  ) ?? [normalized];
   const chunks: string[] = [];
   let current = "";
   let currentW = 0;

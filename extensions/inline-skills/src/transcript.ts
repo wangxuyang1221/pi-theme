@@ -1,5 +1,5 @@
 import type { CustomEntry, EntryRenderOptions, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Markdown, Text, stripTerminalSequences, visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
+import { Box, Container, Text } from "@earendil-works/pi-tui";
 import type { InlineSkillsSkin } from "../../../shared/ui/skill-mentions.js";
 import type { SkillCatalog, SkillRecord } from "./catalog.js";
 import { findMentions, hasMentionSigil, wrapMentionsAsInlineCode } from "./grammar.js";
@@ -23,90 +23,26 @@ function formatSkillStatus(skill: ActivationSkillSnapshot, theme: Theme): string
   return theme.fg("dim", formatBytes(skill.bytes));
 }
 
-const IDENTITY_MD = (text: string): string => text;
-const MEASURE_MD_THEME: MarkdownTheme = {
-  heading: IDENTITY_MD,
-  link: IDENTITY_MD,
-  linkUrl: IDENTITY_MD,
-  code: IDENTITY_MD,
-  codeBlock: IDENTITY_MD,
-  codeBlockBorder: IDENTITY_MD,
-  quote: IDENTITY_MD,
-  quoteBorder: IDENTITY_MD,
-  hr: IDENTITY_MD,
-  listBullet: IDENTITY_MD,
-  bold: IDENTITY_MD,
-  italic: IDENTITY_MD,
-  strikethrough: IDENTITY_MD,
-  underline: IDENTITY_MD,
-};
-
-function measureRenderedRowWidth(row: string): number {
-  const rendered = new Markdown(row, 0, 0, MEASURE_MD_THEME, undefined, {
-    preserveOrderedListMarkers: true,
-    preserveBackslashEscapes: true,
-  }).render(100_000);
-  const first = rendered.find((line) => stripTerminalSequences(line).trim().length > 0);
-  return first ? visibleWidth(stripTerminalSequences(first).trimEnd()) : visibleWidth(row);
-}
-
 function formatMentionsWithSkin(
   markdown: string,
   catalog: ReadonlyMap<string, SkillRecord>,
   formatUserMention: NonNullable<InlineSkillsSkin["formatUserMention"]>,
-  availableWidth?: number,
 ): string {
   const spans = findMentions(markdown, catalog);
   if (spans.length === 0) return markdown;
 
   let out = "";
   let cursor = 0;
-  const touchedLines = new Set<number>();
-  let lineIndex = 0;
-  const countNewlines = (text: string): number => {
-    let count = 0;
-    for (let i = 0; i < text.length; i++) {
-      if (text.charCodeAt(i) === 0x0a) count++;
-    }
-    return count;
-  };
-
   for (const s of spans) {
     if (s.start < cursor) continue;
-    const prefix = markdown.slice(cursor, s.start);
-    lineIndex += countNewlines(prefix);
     const rawText = markdown.slice(s.start, s.end);
     const replacement = formatUserMention({ rawText, name: s.name, manualOnly: s.manualOnly });
-    out += prefix;
+    out += markdown.slice(cursor, s.start);
     out += replacement !== undefined ? replacement : `\`${rawText}\``;
-    touchedLines.add(lineIndex);
-    lineIndex += countNewlines(rawText);
     cursor = s.end;
   }
   out += markdown.slice(cursor);
-
-  if (touchedLines.size === 0 || !out.includes("\x1b[49m")) {
-    return out;
-  }
-
-  // Re-pad pre-painted Razor Strip rows when the theme transformer ran before inline-skills,
-  // because unescaped `$skill` spans may have changed width or triggered LaTeX during theme layout.
-  const lines = out.split("\n");
-  for (const idx of touchedLines) {
-    const line = lines[idx];
-    if (!line || !line.startsWith("\x1b[48;")) continue;
-    const bgResetIdx = line.lastIndexOf("\x1b[49m");
-    if (bgResetIdx === -1) continue;
-    const suffix = line.slice(bgResetIdx);
-    const contentBeforeReset = line.slice(0, bgResetIdx).replace(/ +$/, "");
-    const targetWidth = availableWidth && availableWidth > 0
-      ? availableWidth
-      : measureRenderedRowWidth(line.slice(0, bgResetIdx)) + 1;
-    const renderedWidth = measureRenderedRowWidth(contentBeforeReset);
-    const pad = Math.max(0, targetWidth - renderedWidth);
-    lines[idx] = `${contentBeforeReset}${" ".repeat(pad)}${suffix}`;
-  }
-  return lines.join("\n");
+  return out;
 }
 
 export function registerInlineSkillsTranscript(
@@ -115,7 +51,7 @@ export function registerInlineSkillsTranscript(
   getSkin: (themeName: string | undefined) => InlineSkillsSkin | undefined,
   runtime: InlineSkillsRuntimeBridge,
   getActiveThemeName?: () => string | undefined,
-): void {
+): (markdown: string, messageId?: string) => string {
   pi.registerEntryRenderer<ActivationEntryV1>(ACTIVATION_ENTRY_TYPE, (entry: CustomEntry<ActivationEntryV1>, options, theme) => {
     const data = entry.data;
     if (!data || data.v !== 1 || !Array.isArray(data.skills) || data.skills.length === 0) return undefined;
@@ -236,19 +172,23 @@ export function registerInlineSkillsTranscript(
     return box;
   });
 
+  const formatUserMarkdown = (markdown: string, messageId?: string): string => {
+    if (!hasMentionSigil(markdown)) return markdown;
+    const effectiveCatalog = messageId
+      ? runtime.getPersistedCatalogForMessageId(messageId)
+      : catalog.snapshot();
+    if (!effectiveCatalog || effectiveCatalog.size === 0) return markdown;
+    const skin = getSkin(getActiveThemeName?.());
+    if (skin?.formatUserMention) {
+      return formatMentionsWithSkin(markdown, effectiveCatalog, skin.formatUserMention);
+    }
+    return wrapMentionsAsInlineCode(markdown, effectiveCatalog);
+  };
+
   pi.registerMarkdownTransformer(
-    (markdown, context) => {
-      if (!hasMentionSigil(markdown)) return markdown;
-      const effectiveCatalog = context.messageId
-        ? runtime.getPersistedCatalogForMessageId(context.messageId)
-        : catalog.snapshot();
-      if (!effectiveCatalog || effectiveCatalog.size === 0) return markdown;
-      const skin = getSkin(getActiveThemeName?.());
-      if (skin?.formatUserMention) {
-        return formatMentionsWithSkin(markdown, effectiveCatalog, skin.formatUserMention, context.availableWidth);
-      }
-      return wrapMentionsAsInlineCode(markdown, effectiveCatalog);
-    },
+    (markdown, context) => formatUserMarkdown(markdown, context.messageId),
     { messageTypes: ["user"] },
   );
+
+  return formatUserMarkdown;
 }

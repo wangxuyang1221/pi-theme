@@ -764,7 +764,6 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
 
     const menu = renderAntigravitySkillDropdown(view, 92, theme);
     assert.ok(menu);
-    assert.equal(menu.headerRows, 0);
     assert.equal(menu.itemCount, 3);
     assert.equal(menu.lines.length, 4); // 3 items + footer
 
@@ -787,6 +786,23 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
 
     // Non-skill prefixes fall back to host SelectList rendering.
     assert.equal(renderAntigravitySkillDropdown({ ...view, prefix: "/" }, 92, theme), undefined);
+
+    // Ordinary descriptions beginning with "manually..." are not misparsed as a `manual` tag.
+    const manualDescMenu = renderAntigravitySkillDropdown(
+      {
+        prefix: "$",
+        items: [{ value: "$audit", label: "$audit", description: "[user] manually review a release" }],
+        selectedIndex: 0,
+        maxVisible: 5,
+        startIndex: 0,
+        endIndex: 1,
+      },
+      92,
+      theme,
+    );
+    assert.ok(manualDescMenu);
+    const manualDescPlain = stripTerminalSequences(manualDescMenu.lines[0]!);
+    assert.ok(manualDescPlain.includes(" user · manually review a release"));
 
     withEnv({ NO_COLOR: "1" }, () => {
       const ncMenu = renderAntigravitySkillDropdown(view, 80, theme);
@@ -823,6 +839,19 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
     const withCursorOnSigil = "\x1b_pi:fc\x07$\x1b_pi:/fc\x07verify-aside";
     const renderedWithCursor = paintLineSpans(withCursorOnSigil, fgSpans);
     assert.ok(renderedWithCursor.startsWith("\x1b_pi:fc\x07$\x1b_pi:/fc\x07"));
+
+    // Full-width sigils (`＄`, `￥`) preserve their 2-cell width when visually hidden.
+    const fullWidthSpans = resolveAntigravityMentionSpans({
+      theme,
+      style: { paint: "fg", cjkAutoTrigger: true, showBar: true },
+      rawText: "＄foo",
+      name: "foo",
+      manualOnly: false,
+    });
+    assert.ok(fullWidthSpans && fullWidthSpans[0]!.replaceText === "  ");
+    const renderedFullWidth = paintLineSpans("＄foo ok", fullWidthSpans);
+    assert.equal(stripTerminalSequences(renderedFullWidth), "  foo ok");
+    assert.equal(visibleWidth(renderedFullWidth), visibleWidth("＄foo ok"));
 
     // Chip mode adds selectedBg and restores `\x1b[49m`.
     const chipSpans = resolveAntigravityMentionSpans({
@@ -956,5 +985,69 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
         assert.equal(SGR_RE.test(line), false);
       }
     });
+  });
+
+  test("wrapped Razor Strip keeps styled skill mentions atomic and preserves link-ref width across long messages", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const mdTheme = {
+      heading: (t: string) => theme.fg("mdHeading", t),
+      link: (t: string) => theme.fg("mdLink", t),
+      linkUrl: (t: string) => theme.fg("mdLinkUrl", t),
+      code: (t: string) => theme.fg("mdCode", t),
+      codeBlock: (t: string) => theme.fg("mdCodeBlock", t),
+      codeBlockBorder: (t: string) => theme.fg("mdCodeBlockBorder", t),
+      quote: (t: string) => theme.fg("mdQuote", t),
+      quoteBorder: (t: string) => theme.fg("mdQuoteBorder", t),
+      hr: (t: string) => theme.fg("mdHr", t),
+      listBullet: (t: string) => theme.fg("mdListBullet", t),
+      bold: (t: string) => theme.bold(t),
+      italic: (t: string) => theme.italic(t),
+      strikethrough: (t: string) => theme.strikethrough(t),
+      underline: (t: string) => theme.underline(t),
+    };
+    const fmt = (name: string): string =>
+      formatAntigravitySentUserMention({ rawText: `$${name}`, name, manualOnly: false }, theme)!;
+
+    // Long CJK message with two mentions wraps at 78 cols without leaking SGR fragments or splitting mentions.
+    const longPreFormatted = `先用${fmt("log-analyzer")}分析最近七天的错误日志，找出最常出现的三类问题，再用${fmt("report-gen")}生成一份详细的报告。`;
+    const longStrip = formatAntigravityMarkdown(longPreFormatted, { messageType: "user", availableWidth: 78 }, theme);
+    const longRows = new Markdown(longStrip, 1, 1, mdTheme).render(80).slice(1, -1);
+    assert.equal(longRows.length, 2);
+    for (const row of longRows) {
+      const plain = stripTerminalSequences(row);
+      assert.equal(plain.includes("38;2;"), false, `leaked SGR fragment in row: ${JSON.stringify(plain)}`);
+      assert.equal(plain.includes("$"), false, `unexpected sigil in row: ${JSON.stringify(plain)}`);
+      assert.equal(visibleWidth(row), 80);
+      assert.ok(row.includes("\x1b[48;2;35;41;52m"));
+      const bgEnd = row.indexOf("\x1b[49m", 5);
+      assert.equal(visibleWidth(stripTerminalSequences(row.slice(0, bgEnd))), 79);
+    }
+    const joinedLong = longRows.map(stripTerminalSequences).join("");
+    assert.ok(joinedLong.includes("log-analyzer") && joinedLong.includes("report-gen"));
+
+    // Reference-style links keep full Razor Strip width on one row without wrapping onto a second line.
+    const refPreFormatted = `Use ${fmt("log-analyzer")} to read [docs].\n\n[docs]: https://pi.dev`;
+    const refStrip = formatAntigravityMarkdown(refPreFormatted, { messageType: "user", availableWidth: 78 }, theme);
+    const refContentRows = new Markdown(refStrip, 1, 1, mdTheme)
+      .render(80)
+      .filter((row) => stripTerminalSequences(row).trim().length > 0);
+    assert.equal(refContentRows.length, 1);
+    const refBgEnd = refContentRows[0]!.indexOf("\x1b[49m", 5);
+    assert.equal(visibleWidth(stripTerminalSequences(refContentRows[0]!.slice(0, refBgEnd))), 79);
+    assert.ok(stripTerminalSequences(refContentRows[0]!).includes("Use log-analyzer to read docs (https://pi.dev)."));
+
+    // Overlong styled mention in a narrow strip splits cleanly on visible characters without leaking CSI fragments.
+    const narrowStrip = formatAntigravityMarkdown(
+      `Use ${fmt("very-long-antigravity-skill-name")}`,
+      { messageType: "user", availableWidth: 24 },
+      theme,
+    );
+    const narrowRows = new Markdown(narrowStrip, 1, 1, mdTheme).render(26).slice(1, -1);
+    assert.ok(narrowRows.length >= 2);
+    for (const row of narrowRows) {
+      const plain = stripTerminalSequences(row);
+      assert.equal(plain.includes("38;2;"), false, `leaked CSI in narrow wrap: ${JSON.stringify(plain)}`);
+      assert.equal(plain.includes("58;2;"), false, `leaked underline CSI in narrow wrap: ${JSON.stringify(plain)}`);
+    }
   });
 });
