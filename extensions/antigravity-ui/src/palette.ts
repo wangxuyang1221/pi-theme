@@ -1,5 +1,5 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
+import { backgroundAnsi, foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
 import { fitToWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
 import { isNoColorEnv } from "../../../shared/ui/service-tier.js";
 
@@ -7,6 +7,9 @@ export type RgbTuple = readonly [number, number, number];
 export type ColorMode = "truecolor" | "256color";
 
 const SGR_RE = /\x1b\[[0-9;]*m/g;
+
+/** Neutral-cool slate surface used by the compact 1-row user message Razor Strip (`#232934`). */
+export const USER_STRIP_SURFACE_RGB: RgbTuple = [35, 41, 52];
 
 /** Observed Antigravity CLI (agy 1.5.28) prism palette stops. */
 export const AG_PRISM = {
@@ -52,6 +55,11 @@ export function rgbFg(rgb: RgbTuple, text: string, mode: ColorMode, noColor = is
   if (!text || noColor) return text;
   const seq = foregroundAnsi(rgbColor(rgb[0], rgb[1], rgb[2]), mode);
   return seq ? `${seq}${text}\x1b[39m` : text;
+}
+
+export function rgbBgAnsi(rgb: RgbTuple, mode: ColorMode, noColor = isNoColor()): string {
+  if (noColor) return "";
+  return backgroundAnsi(rgbColor(rgb[0], rgb[1], rgb[2]), mode);
 }
 
 export interface AgPainter {

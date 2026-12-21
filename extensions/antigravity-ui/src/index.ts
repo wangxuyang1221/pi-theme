@@ -1,10 +1,10 @@
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { registerProfile, type UiOptions } from "../../../shared/ui/profile.js";
 import { createAntigravityNestedExtraRenderers, registerAntigravityToolRenderers } from "./discovery-tools.js";
 import { AntigravityEditor } from "./editor.js";
 import { AntigravityFooter } from "./footer.js";
 import { AntigravityHeader } from "./header.js";
-import { formatAntigravityMarkdown } from "./markdown.js";
+import { createAntigravityMarkdownTransformer } from "./markdown.js";
 import { antigravityToolPresentation } from "./remote-tools.js";
 import { antigravityTools } from "./tools.js";
 import { Working, workingFrameKey } from "./working.js";
@@ -13,6 +13,14 @@ export const ANTIGRAVITY_THEME_NAME = "antigravity-pi";
 export type { UiOptions as AntigravityUiOptions };
 
 export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOptions = {}): void {
+  let getActiveTheme: (() => Theme | undefined) | undefined;
+  pi.on("session_start", (_event, ctx) => {
+    getActiveTheme = ctx.mode === "tui" ? () => ctx.ui.theme : undefined;
+  });
+  pi.on("session_shutdown", () => {
+    getActiveTheme = undefined;
+  });
+
   registerProfile(pi, {
     themeName: ANTIGRAVITY_THEME_NAME,
     Header: AntigravityHeader,
@@ -27,7 +35,7 @@ export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOpti
       frameKey: workingFrameKey,
     },
     registerToolRenderers: registerAntigravityToolRenderers,
-    transformMarkdown: formatAntigravityMarkdown,
+    transformMarkdown: createAntigravityMarkdownTransformer(() => getActiveTheme?.()),
     hiddenThinkingLabel: (key) => (key ? `✧ Thinking · ${key} to show` : "✧ Thinking"),
     inlineSkillsSkin: {
       themeName: ANTIGRAVITY_THEME_NAME,
