@@ -1,5 +1,5 @@
 import type { CustomEntry, EntryRenderOptions, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
-import { Box, Container, Text, visibleWidth } from "@earendil-works/pi-tui";
+import { Box, Container, Markdown, Text, stripTerminalSequences, visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
 import type { InlineSkillsSkin } from "../../../shared/ui/skill-mentions.js";
 import type { SkillCatalog, SkillRecord } from "./catalog.js";
 import { findMentions, hasMentionSigil, wrapMentionsAsInlineCode } from "./grammar.js";
@@ -23,67 +23,88 @@ function formatSkillStatus(skill: ActivationSkillSnapshot, theme: Theme): string
   return theme.fg("dim", formatBytes(skill.bytes));
 }
 
+const IDENTITY_MD = (text: string): string => text;
+const MEASURE_MD_THEME: MarkdownTheme = {
+  heading: IDENTITY_MD,
+  link: IDENTITY_MD,
+  linkUrl: IDENTITY_MD,
+  code: IDENTITY_MD,
+  codeBlock: IDENTITY_MD,
+  codeBlockBorder: IDENTITY_MD,
+  quote: IDENTITY_MD,
+  quoteBorder: IDENTITY_MD,
+  hr: IDENTITY_MD,
+  listBullet: IDENTITY_MD,
+  bold: IDENTITY_MD,
+  italic: IDENTITY_MD,
+  strikethrough: IDENTITY_MD,
+  underline: IDENTITY_MD,
+};
+
+function measureRenderedRowWidth(row: string): number {
+  const rendered = new Markdown(row, 0, 0, MEASURE_MD_THEME, undefined, {
+    preserveOrderedListMarkers: true,
+    preserveBackslashEscapes: true,
+  }).render(100_000);
+  const first = rendered.find((line) => stripTerminalSequences(line).trim().length > 0);
+  return first ? visibleWidth(stripTerminalSequences(first).trimEnd()) : visibleWidth(row);
+}
+
 function formatMentionsWithSkin(
   markdown: string,
   catalog: ReadonlyMap<string, SkillRecord>,
   formatUserMention: NonNullable<InlineSkillsSkin["formatUserMention"]>,
+  availableWidth?: number,
 ): string {
   const spans = findMentions(markdown, catalog);
   if (spans.length === 0) return markdown;
 
-  // Apply per-line so any pre-padded Razor Strip row ending in `\x1b[49m` keeps exact right-edge width
-  // when a skin omits the leading `$` sigil (reducing rendered width by 1 column per mention).
   let out = "";
   let cursor = 0;
-  const lineDeltas: Array<{ lineEnd: number; shrinkCols: number }> = [];
+  const touchedLines = new Set<number>();
+  let lineIndex = 0;
+  const countNewlines = (text: string): number => {
+    let count = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 0x0a) count++;
+    }
+    return count;
+  };
+
   for (const s of spans) {
     if (s.start < cursor) continue;
+    const prefix = markdown.slice(cursor, s.start);
+    lineIndex += countNewlines(prefix);
     const rawText = markdown.slice(s.start, s.end);
     const replacement = formatUserMention({ rawText, name: s.name, manualOnly: s.manualOnly });
-    out += markdown.slice(cursor, s.start);
-    if (replacement !== undefined) {
-      out += replacement;
-      const renderedReplacement =
-        replacement.startsWith("`") && replacement.includes("`", 1)
-          ? replacement.replace(/`/g, "")
-          : replacement;
-      const shrink = visibleWidth(rawText) - visibleWidth(renderedReplacement);
-      if (shrink > 0) {
-        lineDeltas.push({ lineEnd: out.length, shrinkCols: shrink });
-      }
-    } else {
-      out += `\`${rawText}\``;
-    }
+    out += prefix;
+    out += replacement !== undefined ? replacement : `\`${rawText}\``;
+    touchedLines.add(lineIndex);
+    lineIndex += countNewlines(rawText);
     cursor = s.end;
   }
   out += markdown.slice(cursor);
 
-  if (lineDeltas.length === 0 || !out.includes("\x1b[49m")) {
+  if (touchedLines.size === 0 || !out.includes("\x1b[49m")) {
     return out;
   }
 
-  // Compensate Razor Strip right-edge padding when the theme transformer ran before inline-skills.
+  // Re-pad pre-painted Razor Strip rows when the theme transformer ran before inline-skills,
+  // because unescaped `$skill` spans may have changed width or triggered LaTeX during theme layout.
   const lines = out.split("\n");
-  let offset = 0;
-  let deltaIdx = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    const lineStart = offset;
-    const lineEnd = lineStart + line.length;
-    let lineShrink = 0;
-    while (deltaIdx < lineDeltas.length && lineDeltas[deltaIdx]!.lineEnd <= lineEnd) {
-      if (lineDeltas[deltaIdx]!.lineEnd >= lineStart) {
-        lineShrink += lineDeltas[deltaIdx]!.shrinkCols;
-      }
-      deltaIdx++;
-    }
-    if (lineShrink > 0) {
-      const bgResetIdx = line.lastIndexOf("\x1b[49m");
-      if (bgResetIdx !== -1) {
-        lines[i] = `${line.slice(0, bgResetIdx)}${" ".repeat(lineShrink)}${line.slice(bgResetIdx)}`;
-      }
-    }
-    offset = lineEnd + 1;
+  for (const idx of touchedLines) {
+    const line = lines[idx];
+    if (!line || !line.startsWith("\x1b[48;")) continue;
+    const bgResetIdx = line.lastIndexOf("\x1b[49m");
+    if (bgResetIdx === -1) continue;
+    const suffix = line.slice(bgResetIdx);
+    const contentBeforeReset = line.slice(0, bgResetIdx).replace(/ +$/, "");
+    const targetWidth = availableWidth && availableWidth > 0
+      ? availableWidth
+      : measureRenderedRowWidth(line.slice(0, bgResetIdx)) + 1;
+    const renderedWidth = measureRenderedRowWidth(contentBeforeReset);
+    const pad = Math.max(0, targetWidth - renderedWidth);
+    lines[idx] = `${contentBeforeReset}${" ".repeat(pad)}${suffix}`;
   }
   return lines.join("\n");
 }
@@ -224,7 +245,7 @@ export function registerInlineSkillsTranscript(
       if (!effectiveCatalog || effectiveCatalog.size === 0) return markdown;
       const skin = getSkin(getActiveThemeName?.());
       if (skin?.formatUserMention) {
-        return formatMentionsWithSkin(markdown, effectiveCatalog, skin.formatUserMention);
+        return formatMentionsWithSkin(markdown, effectiveCatalog, skin.formatUserMention, context.availableWidth);
       }
       return wrapMentionsAsInlineCode(markdown, effectiveCatalog);
     },

@@ -543,12 +543,12 @@ describe("composer zero-width mention painter", () => {
 
     expect(transformers.length).toBe(1);
     const bgOpen = "\x1b[48;2;35;41;52m";
-    const prePaddedRow = `${bgOpen}▎ > $verify-aside ok   \x1b[49m`;
-    const beforeWidth = visibleWidth(prePaddedRow);
-    const out = transformers[0]!(prePaddedRow, {});
+    const prePaddedRow = `${bgOpen}▎ > $verify-aside 检查 **加粗**   \x1b[49m`;
+    const out = transformers[0]!(prePaddedRow, { availableWidth: 40 } as any);
     expect(out).toContain("`\x1b[3mverify-aside\x1b[23m`");
-    // Rendered width (excluding Markdown backticks) matches original Razor Strip width.
-    expect(visibleWidth(out.replace(/`/g, ""))).toBe(beforeWidth);
-    expect(out.endsWith("    \x1b[49m")).toBe(true);
+    // Rendered width matches target availableWidth=40 even after removing `$` and bold `**`.
+    const plain = stripTerminalSequences(out.replace(/`/g, "").replace(/\*\*/g, ""));
+    expect(visibleWidth(plain)).toBe(40);
+    expect(out.endsWith("\x1b[49m")).toBe(true);
   });
 });
