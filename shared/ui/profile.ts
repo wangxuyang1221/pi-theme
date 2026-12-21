@@ -221,7 +221,13 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   };
 
   profile.registerToolRenderers?.(pi, () => currentKeybindings);
-  pi.registerMarkdownTransformer(profile.transformMarkdown);
+  pi.registerMarkdownTransformer((markdown, context) => {
+    const prepared =
+      context.messageType === "user" && inlineSkillsHandle?.formatUserMarkdown
+        ? inlineSkillsHandle.formatUserMarkdown(markdown, context.messageId)
+        : markdown;
+    return profile.transformMarkdown(prepared, context);
+  });
 
   pi.on("model_select", (event) => {
     currentModelId = event.model.id;

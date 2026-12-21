@@ -1,5 +1,5 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
 
 export const INLINE_SKILLS_PROBE = "pi-ext/inline-skills/probe";
 export const INLINE_SKILLS_ANNOUNCE = "pi-ext/inline-skills/announce";
@@ -10,6 +10,40 @@ export interface MentionSpan {
   end: number;
   name: string;
   manualOnly: boolean;
+}
+
+export interface ActiveTriggerSpan {
+  /** UTF-16 offsets into the full logical draft text (lines joined by "\n"). */
+  start: number;
+  sigilEnd: number;
+  end: number;
+}
+
+export interface AnsiSeqPair {
+  open: string;
+  close: string;
+}
+
+export interface MentionPaintSpec {
+  sigil: AnsiSeqPair;
+  name: AnsiSeqPair;
+}
+
+export interface MentionSpanContext {
+  readonly theme: Theme;
+  readonly style: ComposerStyle;
+  /** Exact raw mention text including sigil, e.g. `$verify-aside`. */
+  readonly rawText: string;
+  readonly name: string;
+  readonly manualOnly: boolean;
+}
+
+export interface TranscriptSkillSummary {
+  readonly name: string;
+  readonly location: string;
+  readonly bytes: number;
+  readonly status: "loaded" | "unreadable" | "omitted";
+  readonly manualOnly: boolean;
 }
 
 export type InlineSkillsPaintMode = "fg" | "chip" | "none";
@@ -27,6 +61,21 @@ export interface InlineSkillsSkin {
   restoreBg?: (theme: Theme) => string;
   barPrefix: string;
   card: "codex" | "claude" | "native";
+  resolveMentionPaint?: (theme: Theme, style: ComposerStyle) => MentionPaintSpec | undefined;
+  /** Optional rich per-subrange painter returning local offsets `[start, end)` within `rawText`. */
+  resolveMentionSpans?: (ctx: MentionSpanContext) => readonly PaintSpan[] | undefined;
+  resolveActiveTriggerPaint?: (theme: Theme, style: ComposerStyle) => MentionPaintSpec | undefined;
+  /** Optional formatter for resolved mentions in submitted user-message Markdown. */
+  formatUserMention?: (mention: { rawText: string; name: string; manualOnly: boolean }) => string | undefined;
+  renderBar?: (options: { theme: Theme; width: number; mentions: readonly MentionSpan[] }) => string[];
+  renderTranscriptCard?: (options: {
+    theme: Theme;
+    skills: readonly TranscriptSkillSummary[];
+    expanded: boolean;
+    expandHintText: string;
+    totalBytes: number;
+    formatBytes: (bytes: number) => string;
+  }) => Component;
 }
 
 export interface InlineSkillsHandle {
@@ -38,6 +87,8 @@ export interface InlineSkillsHandle {
   getStyle(): ComposerStyle;
   onStyleChange(listener: () => void): () => void;
   registerSkin(skin: InlineSkillsSkin): () => void;
+  /** Optional idempotent user-message mention formatter so theme-first layouts wrap post-formatted mentions. */
+  formatUserMarkdown?(markdown: string, messageId?: string): string;
 }
 
 export interface InlineSkillsProbePayload {
@@ -56,6 +107,8 @@ export interface PaintSpan {
   end: number;
   open: string;
   close: string;
+  /** Optional same-width (1:1 cell) visual substitution applied only outside cursor markers. */
+  replaceText?: string;
 }
 
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
@@ -189,7 +242,14 @@ export function paintLineSpans(line: string, spans: readonly PaintSpan[]): strin
       const span = activeSpanAt(globalPos);
       if (span) {
         const endInChunk = Math.min(text.length, span.end - visOffset);
-        out += `${span.open}${text.slice(idx, endInChunk)}${span.close}`;
+        const slice = text.slice(idx, endInChunk);
+        const display =
+          span.replaceText !== undefined
+          && globalPos === span.start
+          && endInChunk - idx === span.end - span.start
+            ? span.replaceText
+            : slice;
+        out += `${span.open}${display}${span.close}`;
         idx = endInChunk;
       } else {
         let nextBoundary = text.length;
@@ -208,6 +268,19 @@ export function paintLineSpans(line: string, spans: readonly PaintSpan[]): strin
   return out;
 }
 
+export function resolveMentionPaintSpec(
+  theme: Theme,
+  style: ComposerStyle,
+  skin?: InlineSkillsSkin,
+): MentionPaintSpec | undefined {
+  if (isNoColorEnv() || style.paint === "none") return undefined;
+  if (skin?.resolveMentionPaint) {
+    return skin.resolveMentionPaint(theme, style);
+  }
+  const single = resolveMentionPaintSequences(theme, style, skin);
+  return single ? { sigil: single, name: single } : undefined;
+}
+
 /**
  * Project logical MentionSpans onto rendered text rows `lines[1 .. bottomBorderIndex - 1]`.
  * Verifies every visual slice against stripped visible text before painting; skips on mismatch.
@@ -221,9 +294,29 @@ export function paintEditorFrameMentions(options: {
   visualLines: readonly VisualLineSlice[] | undefined;
   mentions: readonly MentionSpan[];
   paintSeq: { open: string; close: string } | undefined;
+  mentionPaint?: MentionPaintSpec | undefined;
+  resolveMentionSubSpans?: ((mention: MentionSpan, rawText: string) => readonly PaintSpan[] | undefined) | undefined;
+  activeTrigger?: ActiveTriggerSpan | undefined;
+  activeTriggerPaint?: MentionPaintSpec | undefined;
 }): string[] {
-  const { lines, bottomBorderIndex, hiddenAbove, paddingX, logicalLines, visualLines, mentions, paintSeq } = options;
-  if (!visualLines || mentions.length === 0 || !paintSeq) {
+  const {
+    lines,
+    bottomBorderIndex,
+    hiddenAbove,
+    paddingX,
+    logicalLines,
+    visualLines,
+    mentions,
+    paintSeq,
+    mentionPaint,
+    resolveMentionSubSpans,
+    activeTrigger,
+    activeTriggerPaint,
+  } = options;
+  const resolvedMention = mentionPaint ?? (paintSeq ? { sigil: paintSeq, name: paintSeq } : undefined);
+  const hasMentions = mentions.length > 0 && Boolean(resolvedMention || resolveMentionSubSpans);
+  const hasTrigger = Boolean(activeTrigger && activeTriggerPaint);
+  if (!visualLines || (!hasMentions && !hasTrigger)) {
     return [...lines];
   }
 
@@ -233,6 +326,7 @@ export function paintEditorFrameMentions(options: {
     lineOffsets.push(offset);
     offset += l.length + 1;
   }
+  const fullDraft = resolveMentionSubSpans ? logicalLines.join("\n") : "";
 
   const out = [...lines];
   for (let row = 1; row < bottomBorderIndex; row++) {
@@ -244,20 +338,79 @@ export function paintEditorFrameMentions(options: {
     const sliceStart = lineBase + vl.startCol;
     const sliceEnd = sliceStart + vl.length;
 
+    const pushSplitSpan = (
+      rowSpans: PaintSpan[],
+      start: number,
+      sigilEnd: number,
+      end: number,
+      spec: MentionPaintSpec,
+    ): void => {
+      if (spec.sigil.open === spec.name.open && spec.sigil.close === spec.name.close) {
+        const cStart = Math.max(sliceStart, start);
+        const cEnd = Math.min(sliceEnd, end);
+        if (cEnd > cStart && spec.sigil.open) {
+          rowSpans.push({
+            start: paddingX + (cStart - sliceStart),
+            end: paddingX + (cEnd - sliceStart),
+            open: spec.sigil.open,
+            close: spec.sigil.close,
+          });
+        }
+        return;
+      }
+      const sStart = Math.max(sliceStart, start);
+      const sEnd = Math.min(sliceEnd, sigilEnd);
+      if (sEnd > sStart && spec.sigil.open) {
+        rowSpans.push({
+          start: paddingX + (sStart - sliceStart),
+          end: paddingX + (sEnd - sliceStart),
+          open: spec.sigil.open,
+          close: spec.sigil.close,
+        });
+      }
+      const nStart = Math.max(sliceStart, sigilEnd);
+      const nEnd = Math.min(sliceEnd, end);
+      if (nEnd > nStart && spec.name.open) {
+        rowSpans.push({
+          start: paddingX + (nStart - sliceStart),
+          end: paddingX + (nEnd - sliceStart),
+          open: spec.name.open,
+          close: spec.name.close,
+        });
+      }
+    };
+
     // Resolve intersecting spans before any string work so rows without mentions stay byte-identical
     // and skip the strip/verify pass entirely.
     const rowSpans: PaintSpan[] = [];
     for (const m of mentions) {
       if (m.end <= sliceStart || m.start >= sliceEnd) continue;
-      const localStart = Math.max(0, m.start - sliceStart);
-      const localEnd = Math.min(vl.length, m.end - sliceStart);
-      if (localEnd <= localStart) continue;
-      rowSpans.push({
-        start: paddingX + localStart,
-        end: paddingX + localEnd,
-        open: paintSeq.open,
-        close: paintSeq.close,
-      });
+      const custom = resolveMentionSubSpans?.(m, fullDraft.slice(m.start, m.end));
+      if (custom && custom.length > 0) {
+        for (const sub of custom) {
+          const absStart = m.start + sub.start;
+          const absEnd = m.start + sub.end;
+          const cStart = Math.max(sliceStart, absStart);
+          const cEnd = Math.min(sliceEnd, absEnd);
+          if (cEnd > cStart && sub.open) {
+            rowSpans.push({
+              start: paddingX + (cStart - sliceStart),
+              end: paddingX + (cEnd - sliceStart),
+              open: sub.open,
+              close: sub.close,
+              replaceText: cStart === absStart && cEnd === absEnd ? sub.replaceText : undefined,
+            });
+          }
+        }
+      } else if (resolvedMention) {
+        pushSplitSpan(rowSpans, m.start, Math.min(m.end, m.start + 1), m.end, resolvedMention);
+      }
+    }
+    if (activeTrigger && activeTriggerPaint && activeTrigger.end > sliceStart && activeTrigger.start < sliceEnd) {
+      const overlapsCommitted = mentions.some((m) => m.start < activeTrigger.end && m.end > activeTrigger.start);
+      if (!overlapsCommitted) {
+        pushSplitSpan(rowSpans, activeTrigger.start, activeTrigger.sigilEnd, activeTrigger.end, activeTriggerPaint);
+      }
     }
     if (rowSpans.length === 0) continue;
 

@@ -1,13 +1,13 @@
 ---
 name: verify-pi-inline-skills
-description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.10.0 alone and with codex-ui / claude-code-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or the theme-editor bridge in shared/ui/profile*.ts."
+description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.10.0 alone and with codex-ui / claude-code-ui / antigravity-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or theme-specific skill rendering and editor bridges."
 ---
 
 # Verify Pi Inline Skills
 
 ## Launch
 
-在仓库根目录安装依赖并构建全部插件；inline-skills 与两个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。运行 `stock` 时，Pi 的 `@-` 文件补全还需要 PATH 中的 `fd`（或 `fdfind`）。不需要任何 API key：模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代。
+在仓库根目录安装依赖并构建全部插件。inline-skills 与三个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。运行 `stock` 时，Pi 的 `@-` 文件补全还需要 PATH 中的 `fd`（或 `fdfind`）。模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代，无需 API key。
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
@@ -19,16 +19,17 @@ Pi 是短生命周期 TUI，没有常驻服务。每个 case 在 `.tmp/verify-pi
 ## Doctor
 
 ```bash
-conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(['inline-skills', 'codex-ui', 'claude-code-ui']), indent=2))"
+conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(j.PACKAGES), indent=2))"
 ```
 
-只读检查：Pi 宿主四个包版本一致且等于锁定的 `1.10.0`，三个插件的 `dist/index.js` 已构建，manifest 中扩展与主题入口符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把同样的结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
+只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.10.0`、四个插件的 `dist/index.js` 是否已构建，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode regular --case stock
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode regular --case antigravity-theme-first --case antigravity-inline-first
 ```
 
 默认在 `regular` 与 `fullscreen` 两种模式下运行全部 case；`--mode` 选择单一模式，`--case` 可重复以挑选 case：
@@ -40,8 +41,11 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 | `duplicate` | inline-skills + `-e` 第二份副本 | 单一所有者与一次警告 |
 | `codex-theme-first` / `codex-inline-first` | codex-ui 与 inline-skills 两种顺序 | Codex 桥接 |
 | `claude-theme-first` / `claude-inline-first` | claude-code-ui 与 inline-skills 两种顺序 | Claude 桥接 |
+| `antigravity-theme-first` / `antigravity-inline-first` | antigravity-ui 与 inline-skills 两种顺序 | [Quiet Swiss 菜单、草稿和技能栏、满宽 Razor Strip、激活卡片](features/theme-bridge.md#antigravity) |
 
-每个 case 都把插件 `pnpm pack` 成 tarball、解包后用原生 `pi install` 注册，并核对 `settings.json` 的 `packages` 顺序；测试 Skill 写入隔离的 `<agent>/skills/<name>/SKILL.md`（`log-analyzer`、`report-gen`、`release-check`（`disable-model-invocation: true`）、`temp-guide`）。所有交互都是真实按键：`$`/`＄`/`￥` 输入、方向键、Enter/Tab/Esc/Backspace、bracketed paste、Alt+Enter、Ctrl+O、`/inline-skills ...`、`--continue`、`--fork`。断言与用户承诺的对应关系见 [Feature map](features/README.md)。
+每个 case 都把插件 `pnpm pack` 成 tarball、解包后用原生 `pi install` 注册，并核对 `settings.json` 的 `packages` 顺序。测试 Skill 默认写入隔离的 `<agent>/skills/<name>/SKILL.md`（`log-analyzer`、`report-gen`、`release-check`（`disable-model-invocation: true`）、`temp-guide`）。两个 Antigravity case 在隔离的配置中信任临时工作区，将 `temp-guide` 放在 `workspace/.pi/skills/` 下以验证 `project` 标签。
+
+所有交互都通过真实按键和 CLI 参数完成，覆盖 `$`/`＄`/`￥` 输入、方向键、Enter/Tab/Esc/Backspace、bracketed paste、Alt+Enter、Ctrl+O、`/inline-skills ...`、`--continue`、`--fork`。断言与用户承诺的对应关系见 [Feature map](features/README.md)。
 
 ## Evidence
 

@@ -494,4 +494,57 @@ describe("composer zero-width mention painter", () => {
 
     session.dispose();
   });
+
+  test("paintLineSpans applies 1:1 replaceText outside fake-cursor markers while revealing literal text under cursor", () => {
+    const spans = [
+      { start: 0, end: 1, open: "\x1b[39m", close: "\x1b[39m", replaceText: " " },
+      { start: 1, end: 5, open: "\x1b[3m", close: "\x1b[23m" },
+    ];
+    const atRest = paintLineSpans("$test ok", spans);
+    expect(stripTerminalSequences(atRest)).toBe(" test ok");
+    expect(visibleWidth(atRest)).toBe(visibleWidth("$test ok"));
+
+    const cursorOnSigil = "\x1b_pi:fc\x07$\x1b_pi:/fc\x07test ok";
+    const painted = paintLineSpans(cursorOnSigil, spans);
+    expect(painted.startsWith("\x1b_pi:fc\x07$\x1b_pi:/fc\x07")).toBe(true);
+    expect(painted).toContain("\x1b[3mtest\x1b[23m");
+  });
+
+  test("formatUserMarkdown applies skin.formatUserMention idempotently across theme-first and inline-first passes", () => {
+    const transformers: Array<(md: string, ctx: { messageId?: string }) => string> = [];
+    const stubPi = {
+      registerEntryRenderer: () => {},
+      registerMarkdownTransformer: (fn: (md: string, ctx: { messageId?: string }) => string) => {
+        transformers.push(fn);
+      },
+    } as any;
+    const catalog = new SkillCatalog(() => [
+      { name: "skill:verify-aside", description: "Verify", source: "skill", sourceInfo: { path: "/tmp/verify-aside/SKILL.md", scope: "project" } } as any,
+    ]);
+    const skin = {
+      themeName: "antigravity-pi",
+      mentionFg: "mdCode" as const,
+      chipBg: "selectedBg" as const,
+      barPrefix: "▸",
+      card: "codex" as const,
+      formatUserMention: ({ name }: { rawText: string; name: string; manualOnly: boolean }) =>
+        `\`\x1b[3m${name}\x1b[23m\``,
+    };
+    const formatUserMarkdown = registerInlineSkillsTranscript(
+      stubPi,
+      catalog,
+      (name) => (name === "antigravity-pi" ? skin : undefined),
+      {
+        hasMatchingUserMessage: () => true,
+        getPersistedCatalogForMessageId: () => catalog.snapshot(),
+      } as any,
+      () => "antigravity-pi",
+    );
+
+    expect(transformers.length).toBe(1);
+    const firstPass = formatUserMarkdown("Run $verify-aside and keep $unknown literal.");
+    expect(firstPass).toBe("Run `\x1b[3mverify-aside\x1b[23m` and keep $unknown literal.");
+    // Running the registered transformer second (theme-first order) is a strict no-op.
+    expect(transformers[0]!(firstPass, {})).toBe(firstPass);
+  });
 });

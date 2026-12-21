@@ -1,8 +1,8 @@
 import type { CustomEntry, EntryRenderOptions, ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { Box, Container, Text } from "@earendil-works/pi-tui";
 import type { InlineSkillsSkin } from "../../../shared/ui/skill-mentions.js";
-import type { SkillCatalog } from "./catalog.js";
-import { hasMentionSigil, wrapMentionsAsInlineCode } from "./grammar.js";
+import type { SkillCatalog, SkillRecord } from "./catalog.js";
+import { findMentions, hasMentionSigil, wrapMentionsAsInlineCode } from "./grammar.js";
 import {
   ACTIVATION_ENTRY_TYPE,
   formatBytes,
@@ -23,12 +23,35 @@ function formatSkillStatus(skill: ActivationSkillSnapshot, theme: Theme): string
   return theme.fg("dim", formatBytes(skill.bytes));
 }
 
+function formatMentionsWithSkin(
+  markdown: string,
+  catalog: ReadonlyMap<string, SkillRecord>,
+  formatUserMention: NonNullable<InlineSkillsSkin["formatUserMention"]>,
+): string {
+  const spans = findMentions(markdown, catalog);
+  if (spans.length === 0) return markdown;
+
+  let out = "";
+  let cursor = 0;
+  for (const s of spans) {
+    if (s.start < cursor) continue;
+    const rawText = markdown.slice(s.start, s.end);
+    const replacement = formatUserMention({ rawText, name: s.name, manualOnly: s.manualOnly });
+    out += markdown.slice(cursor, s.start);
+    out += replacement !== undefined ? replacement : `\`${rawText}\``;
+    cursor = s.end;
+  }
+  out += markdown.slice(cursor);
+  return out;
+}
+
 export function registerInlineSkillsTranscript(
   pi: ExtensionAPI,
   catalog: SkillCatalog,
   getSkin: (themeName: string | undefined) => InlineSkillsSkin | undefined,
   runtime: InlineSkillsRuntimeBridge,
-): void {
+  getActiveThemeName?: () => string | undefined,
+): (markdown: string, messageId?: string) => string {
   pi.registerEntryRenderer<ActivationEntryV1>(ACTIVATION_ENTRY_TYPE, (entry: CustomEntry<ActivationEntryV1>, options, theme) => {
     const data = entry.data;
     if (!data || data.v !== 1 || !Array.isArray(data.skills) || data.skills.length === 0) return undefined;
@@ -41,6 +64,17 @@ export function registerInlineSkillsTranscript(
     const expandSuffix = expandHintText ? theme.fg("dim", ` ${expandHintText}`) : "";
     const expandWideSuffix = expandHintText ? `  ${theme.fg("dim", expandHintText)}` : "";
     const totalBytes = data.skills.reduce((sum, s) => sum + s.bytes, 0);
+
+    if (skin?.renderTranscriptCard) {
+      return skin.renderTranscriptCard({
+        theme,
+        skills: data.skills,
+        expanded: Boolean(options.expanded),
+        expandHintText,
+        totalBytes,
+        formatBytes,
+      });
+    }
 
     if (cardStyle === "native") {
       const container = new Container();
@@ -138,15 +172,23 @@ export function registerInlineSkillsTranscript(
     return box;
   });
 
+  const formatUserMarkdown = (markdown: string, messageId?: string): string => {
+    if (!hasMentionSigil(markdown)) return markdown;
+    const effectiveCatalog = messageId
+      ? runtime.getPersistedCatalogForMessageId(messageId)
+      : catalog.snapshot();
+    if (!effectiveCatalog || effectiveCatalog.size === 0) return markdown;
+    const skin = getSkin(getActiveThemeName?.());
+    if (skin?.formatUserMention) {
+      return formatMentionsWithSkin(markdown, effectiveCatalog, skin.formatUserMention);
+    }
+    return wrapMentionsAsInlineCode(markdown, effectiveCatalog);
+  };
+
   pi.registerMarkdownTransformer(
-    (markdown, context) => {
-      if (!hasMentionSigil(markdown)) return markdown;
-      const effectiveCatalog = context.messageId
-        ? runtime.getPersistedCatalogForMessageId(context.messageId)
-        : catalog.snapshot();
-      if (!effectiveCatalog || effectiveCatalog.size === 0) return markdown;
-      return wrapMentionsAsInlineCode(markdown, effectiveCatalog);
-    },
+    (markdown, context) => formatUserMarkdown(markdown, context.messageId),
     { messageTypes: ["user"] },
   );
+
+  return formatUserMarkdown;
 }

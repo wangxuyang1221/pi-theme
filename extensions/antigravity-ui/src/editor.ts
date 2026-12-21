@@ -1,5 +1,12 @@
 import type { KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import {
+  stripTerminalSequences,
+  visibleWidth,
+  type EditorTheme,
+  type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+} from "@earendil-works/pi-tui";
 import { normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
 import { ProfileEditor, type ProfileEditorOptions, tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import {
@@ -13,6 +20,7 @@ import {
   type RuleStyle,
 } from "./divider.js";
 import { agPaint, fitText, type AgPainter } from "./palette.js";
+import { renderAntigravitySkillDropdown } from "./skill-ui.js";
 
 const WIDE_PLACEHOLDER = "Ask anything · @ files · / commands · ! shell";
 const SHORT_PLACEHOLDER = "Ask anything";
@@ -70,6 +78,8 @@ function injectPromptAndPlaceholder(
 }
 
 export class AntigravityEditor extends ProfileEditor {
+  private lastMenuItemCount = 0;
+
   constructor(
     tui: TUI,
     editorTheme: EditorTheme,
@@ -83,6 +93,20 @@ export class AntigravityEditor extends ProfileEditor {
       ...editorOptions,
       paddingX: editorOptions?.paddingX ?? 1,
     });
+  }
+
+  override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.y > this.lastBottomBorderIndex && this.lastMenuItemCount > 0) {
+      const relY = event.y - (this.lastBottomBorderIndex + 1);
+      if (event.type === "wheel") {
+        return super.handleMouse({ ...event, y: this.lastBottomBorderIndex + 1 });
+      }
+      if (relY >= this.lastMenuItemCount) {
+        return { handled: true, focus: true };
+      }
+      return super.handleMouse(event);
+    }
+    return super.handleMouse(event);
   }
 
   render(width: number): string[] {
@@ -172,9 +196,19 @@ export class AntigravityEditor extends ProfileEditor {
 
     out.push(bottomDivider);
 
-    // Autocomplete menu rows remain unshifted so ProfileEditor.handleMouse aligns cleanly.
-    for (let i = bottomBorderIndex + 1; i < lines.length; i++) {
-      out.push(fitText(lines[i] ?? "", safeWidth, { pad: true }));
+    const acView = this.getGuardedAutocompleteView();
+    const customMenu = acView ? renderAntigravitySkillDropdown(acView, safeWidth, theme) : undefined;
+    if (customMenu) {
+      this.lastMenuItemCount = customMenu.itemCount;
+      for (const line of customMenu.lines) {
+        out.push(line);
+      }
+    } else {
+      this.lastMenuItemCount = 0;
+      // Autocomplete menu rows remain unshifted so ProfileEditor.handleMouse aligns cleanly.
+      for (let i = bottomBorderIndex + 1; i < lines.length; i++) {
+        out.push(fitText(lines[i] ?? "", safeWidth, { pad: true }));
+      }
     }
 
     return out;
