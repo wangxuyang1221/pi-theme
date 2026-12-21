@@ -7,7 +7,9 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
+import pyte
 from wcwidth import wcwidth
 
 BASE = Path(__file__).resolve().parent
@@ -18,10 +20,10 @@ from pty_journey import PtyJourney  # noqa: E402
 EVIDENCE_ROOT = REPO / '.tmp/verify-pi-inline-skills'
 HOST = ['node', str(REPO / 'node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js')]
 MODEL_PROVIDER = REPO / 'test-support/terminal/model-provider.ts'
-PACKAGES = {name: REPO / 'extensions' / name for name in ('inline-skills', 'codex-ui', 'claude-code-ui')}
-THEME_OF = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}
+THEME_OF = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code', 'antigravity-ui': 'antigravity-pi'}
+PACKAGES = {name: REPO / 'extensions' / name for name in ('inline-skills', *THEME_OF)}
 
-# Fixture skills live in the isolated user skill directory (<agent>/skills/<name>/SKILL.md).
+# Fixtures are user skills except for the Antigravity menu's project-scoped temp-guide.
 SKILLS = {
     'log-analyzer': ('Analyze application logs for anomalies.', 'LOG-ANALYZER-BODY: scan every log line.', False),
     'report-gen': ('Generate a structured report from findings.', 'REPORT-GEN-BODY: write the final report.', False),
@@ -57,8 +59,16 @@ def doctor_payload(packages):
             raise ValueError(f'Unexpected themes in {name}: {resources.get("themes")}')
         manifests[name] = {'resources': resources, 'distBytes': (package / 'dist/index.js').stat().st_size,
                            'distMtime': (package / 'dist/index.js').stat().st_mtime}
-    import pyte
     return {'host': json.loads(host.stdout), 'packages': manifests, 'pyte': pyte.__file__}
+
+
+class UnderlineScreen(pyte.Screen):
+    def select_graphic_rendition(self, *attrs):
+        # pyte 0.8.2 treats the RGB channels in standalone SGR 58 as separate styles.
+        # Ignore only the underline colour, keeping SGR 4/24, text colours and raw PTY bytes intact.
+        if attrs[:2] == (58, 2) and len(attrs) == 5:
+            return
+        super().select_graphic_rendition(*attrs)
 
 
 class InlineJourney(PtyJourney):
@@ -81,7 +91,9 @@ class InlineJourney(PtyJourney):
         self.env = {key: value.replace(str(old_root), str(self.root)) for key, value in self.env.items()}
         self.case_name = case_name
         self.features = []
-        settings = dict(quietStartup=True, defaultProjectTrust='never', retry={'enabled': False},
+        self.project_skill = 'temp-guide' if 'antigravity-ui' in self.package_names else None
+        settings = dict(quietStartup=True, defaultProjectTrust='always' if self.project_skill else 'never',
+                        retry={'enabled': False},
                         cacheWarming='off', doubleEscapeAction='none',
                         compaction={'enabled': False, 'keepRecentTokens': 128})
         (self.root / 'agent/settings.json').write_text(json.dumps(settings))
@@ -99,6 +111,8 @@ class InlineJourney(PtyJourney):
 
     # ----- fixtures -----
     def skill_path(self, name):
+        if name == self.project_skill:
+            return self.root / 'workspace/.pi/skills' / name / 'SKILL.md'
         return self.root / 'agent/skills' / name / 'SKILL.md'
 
     def write_skills(self):
@@ -148,6 +162,11 @@ class InlineJourney(PtyJourney):
         return target / 'package'
 
     # ----- observation helpers -----
+    def start_antigravity(self):
+        # PtyJourney creates the screen and binds its SGR handler at startup.
+        with patch.object(pyte, 'Screen', UnderlineScreen):
+            self.start()
+
     def observe(self, feature, condition, description):
         self.assertions.append({'feature': feature, 'assertion': description, 'passed': bool(condition)})
         status = 'PASS' if condition else 'FAIL'
@@ -301,6 +320,8 @@ class InlineJourney(PtyJourney):
         return any(item in row and '[user]' in row for row in self.rows())
 
     def has_pending_menu(self):
+        if 'antigravity-ui' in self.package_names:
+            return bool(self.find_rows(r'^   \d+ of \d+\b'))
         return any('[user]' in row for row in self.rows())
 
     def editor_line(self, marker):

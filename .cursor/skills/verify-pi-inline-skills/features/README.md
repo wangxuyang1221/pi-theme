@@ -4,10 +4,10 @@
 
 | Feature | Feature IDs | Cases |
 | --- | --- | --- |
-| [Composer and autocomplete](composer.md) | `inline-autocomplete`、`inline-composer`、`inline-cjk`、`inline-false-positive` | `stock` |
-| [Runtime injection](runtime.md) | `inline-runtime` | `stock`、`duplicate`、四个主题组合 |
-| [Transcript and card](transcript.md) | `inline-transcript` | `stock`、四个主题组合 |
-| [Configuration command](configuration.md) | `inline-config` | `stock`、`nocolor` |
-| [Theme bridge and duplicates](theme-bridge.md) | `inline-theme-bridge`、`inline-duplicate`、`inline-lifecycle` | `codex-theme-first`、`codex-inline-first`、`claude-theme-first`、`claude-inline-first`、`duplicate` |
+| [Composer and autocomplete](composer.md) | `inline-autocomplete`、`inline-composer`、`inline-cjk`、`inline-false-positive` | `stock`、主题组合的草稿样式、[Antigravity 菜单和中文触发](theme-bridge.md#antigravity) |
+| [Runtime injection](runtime.md) | `inline-runtime` | `stock`、`duplicate`、六个主题组合 |
+| [Transcript and card](transcript.md) | `inline-transcript` | `stock`、六个主题组合 |
+| [Configuration command](configuration.md) | `inline-config` | `stock`、`nocolor`、[Antigravity 样式切换](theme-bridge.md#antigravity) |
+| [Theme bridge and duplicates](theme-bridge.md) | `inline-theme-bridge`、`inline-duplicate`、`inline-lifecycle` | `codex-theme-first`、`codex-inline-first`、`claude-theme-first`、`claude-inline-first`、`antigravity-theme-first`、`antigravity-inline-first`、`duplicate`、`stock` |
 
 所有 case 默认在普通（regular）与全屏（fullscreen）两种 TUI 模式各跑一次，运行方式见 [Drive](../SKILL.md#drive)。

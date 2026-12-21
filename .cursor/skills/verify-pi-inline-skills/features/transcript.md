@@ -1,6 +1,6 @@
 # Transcript and card
 
-提交后，转录区在用户消息正上方显示可折叠的激活卡片；用户消息中的 `$skill` 保持原样显示，不被 `pi-tui` 的行内 LaTeX 解析吞掉，后续的 `**加粗**` 照常加粗。
+提交后，转录区在用户消息正上方显示可折叠的激活卡片。原版 Pi、Codex 和 Claude 保留 `$skill` 的前缀，Antigravity 仅显示已解析的技能名。各主题的会话原文都保留 `$`，后续的 `**加粗**` 照常加粗。
 
 ## Sub-features
 
@@ -14,10 +14,10 @@
 
 ## Driving it with PTY
 
-`stock` case 与四个主题 case 都调用 `submit_multi_and_check_injection`、`card_above_bubble`、`check_multi_render`、`check_bold_message`。主题下的卡片外观见 [Theme bridge and duplicates](theme-bridge.md)。
+`stock` 与六个主题组合共用 `submit_multi_and_check_injection` 和 `card_above_bubble`。原版 Pi、Codex 与 Claude 通过 `check_multi_render` 和 `check_bold_message` 核对转录。Antigravity 通过 `antigravity_strip` 和 `antigravity_card` 核对[条带与卡片](theme-bridge.md#antigravity)。
 
 ## Gotchas
 
-- 展开后的路径会按终端宽度折行，断言先去掉所有空白再查找绝对路径。
+- 原版 Pi 展开后的路径会按终端宽度折行，断言先去掉所有空白再查找绝对路径。Antigravity 的路径和字节数必须与技能名同处一行。
 - 全屏模式下转录区在备用屏中滚动；需要定位卡片的消息总是最近提交的那条，恢复场景的 `temp-guide` 消息是退出前最后一条消息。
 - 卡片提示必须只有一个空格（`ctrl+o to expand`）；双空格属于产品缺陷，不要放宽断言。
