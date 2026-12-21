@@ -516,15 +516,57 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
       }
     }
 
-    // Fenced code blocks, GFM tables, and link reference definitions stay intact inside user messages.
+    // Fenced code blocks, GFM tables, link refs (single & wrapped), indented code, blockquotes, and overlong paths stay intact.
     const fenced = renderUser("Check:\n\n```ts\nconst x = 1;\n```", 60, theme).map(stripTerminalSequences).join("\n");
     assert.ok(fenced.includes("▎ > Check:"));
     assert.ok(fenced.includes("const x = 1;"));
     const tableOut = renderUser("a | b\n--- | ---\n1 | 2", 60, theme).map(stripTerminalSequences).join("\n");
     assert.ok(tableOut.includes("┌") && tableOut.includes("▎ >"));
-    const refOut = renderUser("[docs]: https://pi.dev\n\nSee [docs].", 60, theme).map(stripTerminalSequences).join("\n");
-    assert.equal(refOut.includes("[docs]: https://pi.dev"), false);
-    assert.ok(refOut.includes("▎ > See docs"));
+    const refRows = renderUser("[docs]:\n  https://pi.dev\n\nSee [docs].", 60, theme);
+    const refOut = refRows.map(stripTerminalSequences).join("\n");
+    assert.equal(refOut.includes("[docs]:"), false);
+    const refContentRow = refRows.find((row) => stripTerminalSequences(row).includes("▎ > See docs"));
+    assert.ok(refContentRow);
+    const refBgEnd = refContentRow.indexOf("\x1b[49m", 5);
+    assert.equal(visibleWidth(stripTerminalSequences(refContentRow.slice(0, refBgEnd))), 59);
+
+    // Overlong inline-code file path splits cleanly across rows with continuous rail and exact full-width strip.
+    const longPathRows = renderUser(
+      "Check `extensions/antigravity-ui/__tests__/antigravity-ui.test.ts` please",
+      48,
+      theme,
+    ).slice(1, -1);
+    assert.equal(longPathRows.length, 2);
+    for (const row of longPathRows) {
+      assert.equal(visibleWidth(row), 48);
+      assert.ok(stripTerminalSequences(row).startsWith(" ▎"));
+      assert.ok(row.includes("\x1b[48;2;35;41;52m"));
+      const bgEnd = row.indexOf("\x1b[49m", 5);
+      assert.equal(visibleWidth(stripTerminalSequences(row.slice(0, bgEnd))), 47);
+    }
+    assert.ok(stripTerminalSequences(longPathRows[0]!).includes("▎ > Check extensions/"));
+
+    // Inline code containing `__tests__` and leading underscore emphasis both fill the full 47-col strip.
+    for (const sample of ["Check `src/__tests__/index.ts` please", "_important_ change", "__important__ change"]) {
+      const sampleRows = renderUser(sample, 48, theme).slice(1, -1);
+      assert.equal(sampleRows.length, 1);
+      const sampleBgEnd = sampleRows[0]!.indexOf("\x1b[49m", 5);
+      assert.equal(visibleWidth(stripTerminalSequences(sampleRows[0]!.slice(0, sampleBgEnd))), 47);
+    }
+
+    // Consecutive indented code lines and consecutive blockquote lines keep their original grouping without injected blank lines.
+    const indentedRows = renderUser("    line1\n    line2", 60, theme).map((r) => stripTerminalSequences(r).trim());
+    const idx1 = indentedRows.indexOf("line1");
+    assert.ok(idx1 >= 0 && indentedRows[idx1 + 1] === "line2");
+    const quoteRows = renderUser("> q1\n> q2", 60, theme).map((r) => stripTerminalSequences(r).trim());
+    const qIdx = quoteRows.findIndex((r) => r.includes("q1"));
+    assert.ok(qIdx >= 0 && quoteRows[qIdx + 1]!.includes("q2"));
+
+    // Star-bullet lists keep both markers (never turned into cross-line italic) and keep `>` on the opening item.
+    const starList = renderUser("* first\n* second", 48, theme).slice(1, -1).map(stripTerminalSequences);
+    assert.equal(starList.length, 2);
+    assert.ok(starList[0]!.startsWith(" ▎ > - first"));
+    assert.ok(starList[1]!.startsWith(" ▎   - second"));
 
     // 256color theme uses indexed 48;5 background instead of truecolor 48;2.
     const theme256 = themeModule.loadThemeFromPath(THEME_PATH, "256color");

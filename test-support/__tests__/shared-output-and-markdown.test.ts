@@ -84,6 +84,24 @@ test("both plugins preserve CommonMark link definitions, tables, and indented bl
     const hr = plugin.format("---", { messageType: "user" });
     assert.ok(hr.startsWith(`${plugin.rawUserMarker}\n\n`), `${plugin.name}: expected separate line for thematic break`);
   }
+
+  // Themed Razor Strip path for antigravity-ui must preserve wrapped link definitions, tables, and indented blocks too.
+  const agTheme = loadTheme("extensions/antigravity-ui/themes/antigravity-pi.json");
+  const themedRef = renderMarkdownPlain(
+    formatAntigravityMarkdown("[docs]:\n  https://pi.dev\n\nSee [docs].", { messageType: "user", availableWidth: 58 }, agTheme),
+  ).join("\n");
+  assert.ok(!themedRef.includes("[docs]:") && themedRef.includes("▎ > See docs"));
+  const themedTable = renderMarkdownPlain(
+    formatAntigravityMarkdown("a | b\n--- | ---\n1 | 2", { messageType: "user", availableWidth: 58 }, agTheme),
+  );
+  const themedBorder = themedTable.findIndex((line) => line.startsWith("┌"));
+  const themedMarker = themedTable.findIndex((line) => line.trim() === "▎ >");
+  assert.ok(themedBorder > 0 && themedMarker >= 0 && themedMarker < themedBorder);
+  const themedIndented = renderMarkdownPlain(
+    formatAntigravityMarkdown("    a\n    b", { messageType: "user", availableWidth: 58 }, agTheme),
+  ).map((line) => line.trim());
+  const aRow = themedIndented.indexOf("a");
+  assert.ok(aRow >= 0 && themedIndented[aRow + 1] === "b");
 });
 
 test("both plugins parse explore outputs without filename regex guesses and never truncate expanded errors or long lines", () => {

@@ -1,5 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { Markdown, stripTerminalSequences, visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
 import {
   leadingIndent,
   prefixMarkdown,
@@ -17,56 +17,152 @@ const TRAILING_BLANK_LINES = /(?:\r?\n[ \t]*)+$/u;
 const MIN_STRIP_WIDTH = 10;
 
 const FENCE_START_RE = /^ {0,3}(`{3,}|~{3,})/;
-const BULLET_LIST_RE = /^([ \t]*)([-+*])[ \t]+(.*)$/;
-const ORDERED_LIST_RE = /^([ \t]*)(\d{1,9}[.)])[ \t]+(.*)$/;
-const HEADING_OR_QUOTE_RE = /^[ \t]*(?:#{1,6}(?:[ \t]|$)|>)/;
+const LIST_ITEM_RE = /^([ \t]*)([-+*]|\d{1,9}[.)])[ \t]+(.*)$/;
+const ATX_HEADING_RE = /^[ \t]*#{1,6}(?:[ \t]|$)/;
+const BLOCKQUOTE_RE = /^[ \t]*>/;
 const THEMATIC_BREAK_RE = /^[ \t]*([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const TABLE_DELIMITER_RE = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
-const LINK_REF_DEF_RE = /^ {0,3}\[(?:\\[\s\S]|[^\\\]])+\]:[ \t]*(?:<[^<>\r\n]*>|\S+)/;
+const LINK_REF_INLINE_RE = /^ {0,3}\[(?:\\[\s\S]|[^\\\]])+\]:[ \t]*(?:<[^<>\r\n]*>|\S+)/;
+const LINK_REF_HEADER_RE = /^ {0,3}\[(?:\\[\s\S]|[^\\\]])+\]:[ \t]*$/;
+const LINK_REF_TARGET_RE = /^[ \t]*(?:<[^<>\r\n]*>|\S+)/;
 const SETEXT_UNDERLINE_RE = /^[ \t]*(?:=+|-+)[ \t]*$/;
+const INLINE_MD_CHARS_RE = /[`*_~[\]\\$<>]/;
+
+const identity = (text: string): string => text;
+const MEASURE_MD_THEME: MarkdownTheme = {
+  heading: identity,
+  link: identity,
+  linkUrl: identity,
+  code: identity,
+  codeBlock: identity,
+  codeBlockBorder: identity,
+  quote: identity,
+  quoteBorder: identity,
+  hr: identity,
+  listBullet: identity,
+  bold: identity,
+  italic: identity,
+  strikethrough: identity,
+  underline: identity,
+};
 
 /**
- * Estimate the rendered visible width of a single inline-Markdown line without under-counting,
- * so right-edge strip padding never overflows `availableWidth` into an extra wrapped row.
+ * Measure the exact rendered visible width of a single inline-Markdown segment using Pi's
+ * own Markdown renderer so inline code, emphasis, links, and escapes match runtime output.
  */
-function approxInlineRenderedWidth(line: string): number {
-  const normalized = line.replace(/\t/g, "   ");
-  const stripped = normalized
-    .replace(/`([^`\r\n]+)`/g, "$1")
-    .replace(/\*\*([^*\r\n]+)\*\*/g, "$1")
-    .replace(/__([^_\r\n]+)__/g, "$1")
-    .replace(/~~([^~\r\n]+)~~/g, "$1");
-  return visibleWidth(stripped);
+function measureInlineRenderedWidth(segment: string, linkRefPrefix = ""): number {
+  const normalized = segment.replace(/\t/g, "   ");
+  if (!normalized) return 0;
+  if (!INLINE_MD_CHARS_RE.test(normalized)) return visibleWidth(normalized);
+  // Prepend a 2-column sentinel (`x `) so leading block characters stay inline while
+  // leading underscore emphasis (`_em_`, `__strong__`) still sits at a word boundary.
+  const source = linkRefPrefix ? `${linkRefPrefix}\n\nx ${normalized}` : `x ${normalized}`;
+  const rendered = new Markdown(source, 0, 0, MEASURE_MD_THEME, undefined, {
+    preserveOrderedListMarkers: true,
+    preserveBackslashEscapes: true,
+  }).render(100_000);
+  const first = rendered.find((line) => stripTerminalSequences(line).trim().length > 0);
+  if (!first) return visibleWidth(normalized);
+  return Math.max(0, visibleWidth(stripTerminalSequences(first).trimEnd()) - 2);
+}
+
+/** Split an overlong plain string or single-backtick code span into width-bounded pieces. */
+function splitOverlongToken(
+  token: string,
+  firstBudget: number,
+  contBudget: number,
+): string[] {
+  const isCodeSpan = token.length >= 3 && token.startsWith("`") && token.endsWith("`") && !token.slice(1, -1).includes("`");
+  const raw = isCodeSpan ? token.slice(1, -1) : token;
+  const pieces: string[] = [];
+  let buf = "";
+  let bufW = 0;
+  let limit = Math.max(1, firstBudget);
+
+  for (const ch of Array.from(raw)) {
+    const chW = visibleWidth(ch);
+    if (buf.length > 0 && bufW + chW > limit) {
+      pieces.push(isCodeSpan ? `\`${buf}\`` : buf);
+      buf = ch;
+      bufW = chW;
+      limit = Math.max(1, contBudget);
+    } else {
+      buf += ch;
+      bufW += chW;
+    }
+  }
+  if (buf.length > 0) {
+    pieces.push(isCodeSpan ? `\`${buf}\`` : buf);
+  }
+  return pieces;
 }
 
 /**
- * Wrap a logical user-message line to fit inside the Razor Strip while keeping inline
- * `` `code` ``, `**bold**`, `__bold__`, and `~~del~~` spans atomic for outer Markdown parsing.
+ * Wrap a logical user-message line to fit inside the Razor Strip while keeping short inline
+ * Markdown spans atomic and splitting overlong tokens (paths, URLs, long inline code) cleanly.
  */
-function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: number): string[] {
+function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: number, linkRefPrefix = ""): string[] {
   const normalized = line.replace(/\t/g, "   ");
-  if (firstMaxWidth < 6 || contMaxWidth < 6) return [normalized];
-  if (approxInlineRenderedWidth(normalized) <= firstMaxWidth) return [normalized];
+  if (measureInlineRenderedWidth(normalized, linkRefPrefix) <= firstMaxWidth) return [normalized];
 
-  const tokens = normalized.match(/`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|[A-Za-z0-9_./:-]+|[ \t]+|./gu) ?? [normalized];
+  const tokens = normalized.match(/`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]|[^\s[\]`*_~]+|[ \t]+|./gu) ?? [normalized];
   const chunks: string[] = [];
   let current = "";
   let currentW = 0;
   let limit = firstMaxWidth;
 
   for (const tok of tokens) {
-    const tokW = approxInlineRenderedWidth(tok);
     if (current.length === 0 && /^[ \t]+$/.test(tok)) continue;
-    if (current.length > 0 && currentW + tokW > limit) {
+    const tokW = measureInlineRenderedWidth(tok, linkRefPrefix);
+
+    if (currentW + tokW <= limit) {
+      current += tok;
+      currentW += tokW;
+      continue;
+    }
+
+    // Token fits cleanly on a fresh continuation line: break before it.
+    if (current.length > 0 && tokW <= contMaxWidth) {
       chunks.push(current.trimEnd());
       current = /^[ \t]+$/.test(tok) ? "" : tok;
       currentW = current ? tokW : 0;
       limit = contMaxWidth;
-    } else {
-      current += tok;
-      currentW += tokW;
+      continue;
+    }
+
+    // Overlong token (e.g. long file path, URL, or inline code): split across lines without leaving an empty lead row.
+    const remaining = limit - currentW;
+    const startInline = current.length === 0 || remaining >= 4;
+    if (!startInline) {
+      chunks.push(current.trimEnd());
+      current = "";
+      currentW = 0;
+      limit = contMaxWidth;
+    }
+    const firstBudget = startInline ? Math.max(1, limit - currentW) : contMaxWidth;
+    const pieces = splitOverlongToken(tok, firstBudget, contMaxWidth);
+    for (let p = 0; p < pieces.length; p++) {
+      const piece = pieces[p]!;
+      if (p === 0 && startInline) {
+        current += piece;
+        currentW += measureInlineRenderedWidth(piece, linkRefPrefix);
+        if (pieces.length > 1) {
+          chunks.push(current.trimEnd());
+          current = "";
+          currentW = 0;
+          limit = contMaxWidth;
+        }
+      } else if (p < pieces.length - 1) {
+        chunks.push(piece);
+        limit = contMaxWidth;
+      } else {
+        current = piece;
+        currentW = measureInlineRenderedWidth(piece, linkRefPrefix);
+        limit = contMaxWidth;
+      }
     }
   }
+
   if (current.length > 0 || chunks.length === 0) {
     chunks.push(current.trimEnd());
   }
@@ -97,21 +193,35 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
 
   const userTextFg = theme.getFgAnsi("userMessageText");
   const rail = paint.fg("borderAccent", "▎");
-  const firstLead = `${rail} ${paint.bold(paint.fg("accent", ">"))}${userTextFg} `;
+  const promptGlyph = paint.bold(paint.fg("accent", ">"));
+  const firstLead = `${rail} ${promptGlyph}${userTextFg} `;
   const firstLeadW = 4;
   const contLead = `${rail}${userTextFg}   `;
   const contLeadW = 4;
 
+  const rawLines = trimmed.split(/\r?\n/u);
+  const linkRefDefs: string[] = [];
+  for (let idx = 0; idx < rawLines.length; idx++) {
+    const line = rawLines[idx]!;
+    if (LINK_REF_INLINE_RE.test(line)) {
+      linkRefDefs.push(line);
+    } else if (LINK_REF_HEADER_RE.test(line) && idx + 1 < rawLines.length && LINK_REF_TARGET_RE.test(rawLines[idx + 1]!)) {
+      linkRefDefs.push(`${line}\n${rawLines[idx + 1]!}`);
+      idx += 1;
+    }
+  }
+  const linkRefPrefix = linkRefDefs.join("\n");
+
   const paintRow = (lead: string, leadW: number, body: string): string => {
-    const bodyW = approxInlineRenderedWidth(body);
+    const bodyW = measureInlineRenderedWidth(body, linkRefPrefix);
     const pad = Math.max(0, availableWidth - leadW - bodyW);
     return `${bgOpen}${lead}${body}${" ".repeat(pad)}${BG_RESET}`;
   };
 
-  const rawLines = trimmed.split(/\r?\n/u);
   const blocks: string[] = [];
   let stripRows: Array<{ readonly text: string; readonly blank: boolean }> = [];
   let emittedFirst = false;
+  let listStartedMessage = false;
 
   const flushStrip = (): void => {
     while (stripRows.length > 0 && stripRows[stripRows.length - 1]!.blank) {
@@ -151,9 +261,14 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
       continue;
     }
 
-    // Link reference definitions must remain raw top-level lines so references resolve.
-    if (LINK_REF_DEF_RE.test(rawLine)) {
+    // Link reference definitions (single-line or wrapped onto the next line) stay raw top-level blocks.
+    if (LINK_REF_INLINE_RE.test(rawLine)) {
       emitNativeBlock(rawLine, false);
+      continue;
+    }
+    if (LINK_REF_HEADER_RE.test(rawLine) && i + 1 < rawLines.length && LINK_REF_TARGET_RE.test(rawLines[i + 1]!)) {
+      emitNativeBlock(`${rawLine}\n${rawLines[i + 1]!}`, false);
+      i += 1;
       continue;
     }
 
@@ -184,40 +299,69 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
       continue;
     }
 
-    // Indented code blocks (>= 4 cols), thematic breaks, ATX headings, and blockquotes stay native.
-    if (leadingIndent(rawLine) >= 4 || THEMATIC_BREAK_RE.test(rawLine) || HEADING_OR_QUOTE_RE.test(rawLine)) {
+    // Consecutive indented code lines (>= 4 cols, including internal blank lines) stay intact as one block.
+    if (leadingIndent(rawLine) >= 4) {
+      const codeLines = [rawLine];
+      while (i + 1 < rawLines.length) {
+        const next = rawLines[i + 1]!;
+        if (leadingIndent(next) >= 4) {
+          i += 1;
+          codeLines.push(next);
+          continue;
+        }
+        if (next.trim() === "") {
+          let look = i + 2;
+          while (look < rawLines.length && rawLines[look]!.trim() === "") look += 1;
+          if (look < rawLines.length && leadingIndent(rawLines[look]!) >= 4) {
+            i += 1;
+            codeLines.push(next);
+            continue;
+          }
+        }
+        break;
+      }
+      emitNativeBlock(codeLines.join("\n"), true);
+      continue;
+    }
+
+    // Consecutive blockquote lines (including nested fences inside quotes) stay intact as one block.
+    if (BLOCKQUOTE_RE.test(rawLine)) {
+      const quoteLines = [rawLine];
+      while (i + 1 < rawLines.length && BLOCKQUOTE_RE.test(rawLines[i + 1]!)) {
+        i += 1;
+        quoteLines.push(rawLines[i]!);
+      }
+      emitNativeBlock(quoteLines.join("\n"), true);
+      continue;
+    }
+
+    // Thematic breaks and ATX headings stay native.
+    if (THEMATIC_BREAK_RE.test(rawLine) || ATX_HEADING_RE.test(rawLine)) {
       emitNativeBlock(rawLine, true);
       continue;
     }
 
-    // Bullet list items (`- `, `* `, `+ `) stay inside the continuous strip with themed bullets.
-    const bulletMatch = BULLET_LIST_RE.exec(rawLine);
-    if (bulletMatch) {
-      const indent = bulletMatch[1]!.replace(/\t/g, "   ");
-      const marker = paint.fg("mdListBullet", bulletMatch[2]!);
-      const body = bulletMatch[3]!;
-      const itemLead = `${rail} ${indent}${marker}${userTextFg} `;
-      const itemLeadW = 2 + indent.length + 2;
-      const itemContLead = `${rail} ${indent}${userTextFg}  `;
-      const wrapped = wrapLineForStrip(body, Math.max(6, availableWidth - itemLeadW), Math.max(6, availableWidth - itemLeadW));
-      wrapped.forEach((chunk, idx) => {
-        stripRows.push({ text: paintRow(idx === 0 ? itemLead : itemContLead, itemLeadW, chunk), blank: false });
-      });
-      emittedFirst = true;
-      continue;
-    }
-
-    // Ordered list items (`1. `, `2) `) stay inside the continuous strip with themed numbers.
-    const orderedMatch = ORDERED_LIST_RE.exec(rawLine);
-    if (orderedMatch) {
-      const indent = orderedMatch[1]!.replace(/\t/g, "   ");
-      const marker = paint.fg("mdListBullet", orderedMatch[2]!);
-      const markerW = orderedMatch[2]!.length;
-      const body = orderedMatch[3]!;
-      const itemLead = `${rail} ${indent}${marker}${userTextFg} `;
-      const itemLeadW = 2 + indent.length + markerW + 1;
-      const itemContLead = `${rail} ${indent}${userTextFg}${" ".repeat(markerW + 1)}`;
-      const wrapped = wrapLineForStrip(body, Math.max(6, availableWidth - itemLeadW), Math.max(6, availableWidth - itemLeadW));
+    // Unordered (`-`, `*`, `+`) and ordered (`1.`, `2)`) list items stay inside the continuous strip.
+    // Normalize `*` bullets to `-` so adjacent items never trigger cross-line Markdown emphasis.
+    const listMatch = LIST_ITEM_RE.exec(rawLine);
+    if (listMatch) {
+      const indent = listMatch[1]!.replace(/\t/g, "   ");
+      const rawMarker = listMatch[2]!;
+      const displayMarker = rawMarker === "*" ? "-" : rawMarker;
+      const styledMarker = paint.fg("mdListBullet", displayMarker);
+      const body = listMatch[3]!;
+      const usePrompt = !emittedFirst;
+      if (usePrompt) listStartedMessage = true;
+      const leadPrefix = usePrompt
+        ? `${rail} ${promptGlyph}${userTextFg} `
+        : listStartedMessage
+          ? `${rail}${userTextFg}   `
+          : `${rail} `;
+      const leadPrefixW = usePrompt || listStartedMessage ? 4 : 2;
+      const itemLead = `${leadPrefix}${indent}${styledMarker}${userTextFg} `;
+      const itemLeadW = leadPrefixW + indent.length + displayMarker.length + 1;
+      const itemContLead = `${rail} ${" ".repeat(leadPrefixW - 2 + indent.length + displayMarker.length + 1)}${userTextFg}`;
+      const wrapped = wrapLineForStrip(body, Math.max(6, availableWidth - itemLeadW), Math.max(6, availableWidth - itemLeadW), linkRefPrefix);
       wrapped.forEach((chunk, idx) => {
         stripRows.push({ text: paintRow(idx === 0 ? itemLead : itemContLead, itemLeadW, chunk), blank: false });
       });
@@ -227,7 +371,7 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
 
     const lead = emittedFirst ? contLead : firstLead;
     const leadW = emittedFirst ? contLeadW : firstLeadW;
-    const wrapped = wrapLineForStrip(rawLine, Math.max(6, availableWidth - leadW), Math.max(6, availableWidth - contLeadW));
+    const wrapped = wrapLineForStrip(rawLine, Math.max(6, availableWidth - leadW), Math.max(6, availableWidth - contLeadW), linkRefPrefix);
     wrapped.forEach((chunk, idx) => {
       stripRows.push({ text: paintRow(idx === 0 ? lead : contLead, idx === 0 ? leadW : contLeadW, chunk), blank: false });
     });
