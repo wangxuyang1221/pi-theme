@@ -48,7 +48,7 @@ function injectPromptAndPlaceholder(
   },
 ): string {
   const { paint, bashMode, showPlaceholder, paddingX } = options;
-  const glyph = paint.bold(paint.fg(bashMode ? "bashMode" : "accent", "▴"));
+  const glyph = paint.bold(paint.fg(bashMode ? "bashMode" : "accent", ">"));
   const prefix = paddingX === 0 ? ` ${glyph} ` : ` ${glyph}`;
   const baseLine = `${prefix}${hostLine}`;
 

@@ -114,7 +114,7 @@ def working_slots(lines, columns, *, fullscreen, input_dialog=False, claude=Fals
         # The journey uses a single-line composer with an auxiliary row below it.
         editor_row = footer_row - 2
         if antigravity:
-            if not lines[editor_row].lstrip().startswith("▴") or not lines[editor_row - 1].startswith("─"):
+            if not lines[editor_row].lstrip().startswith("> ") or not lines[editor_row - 1].startswith("─"):
                 return None
         elif claude:
             if not lines[editor_row].startswith(" ❯") or lines[editor_row - 1].strip() != "─" * (columns - 2):

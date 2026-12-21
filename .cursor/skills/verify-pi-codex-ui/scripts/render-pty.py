@@ -24,7 +24,7 @@ FINAL = 'CAPTURE-FINAL-ROW'
 UI_MARKERS = {
     'codex-ui': ('>_ pi', '›'),
     'claude-code-ui': ('Claude Code v', '❯'),
-    'antigravity-ui': ('Welcome to Pi', '▴'),
+    'antigravity-ui': ('Welcome to Pi', '>'),
 }
 
 

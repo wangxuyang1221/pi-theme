@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, test } from "vitest";
 import type { ExtensionAPI, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import { Markdown, stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 
 import { registerTools } from "../../../shared/ui/native-tools.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
@@ -20,7 +20,7 @@ import {
 import { AntigravityEditor } from "../src/editor.js";
 import { AntigravityFooter, renderAntigravityFooter } from "../src/footer.js";
 import { AntigravityHeader } from "../src/header.js";
-import { formatAntigravityMarkdown } from "../src/markdown.js";
+import { createAntigravityMarkdownTransformer, formatAntigravityMarkdown } from "../src/markdown.js";
 import { agPaint } from "../src/palette.js";
 import { renderAntigravityReadGroup } from "../src/read-layout.js";
 import { antigravityTools } from "../src/tools.js";
@@ -45,16 +45,25 @@ afterAll(() => {
 
 describe("antigravity-ui theme and header", () => {
   test("theme JSON declares all 56 color tokens and loads in truecolor and 256color", () => {
-    const raw = JSON.parse(readFileSync(THEME_PATH, "utf8")) as { name: string; colors: Record<string, string> };
+    const raw = JSON.parse(readFileSync(THEME_PATH, "utf8")) as {
+      name: string;
+      vars: Record<string, string>;
+      colors: Record<string, string>;
+      export: Record<string, string>;
+    };
     const ref = JSON.parse(readFileSync(resolve("extensions/codex-ui/themes/codex-pi.json"), "utf8")) as {
       colors: Record<string, string>;
     };
     assert.equal(raw.name, ANTIGRAVITY_THEME_NAME);
     assert.deepEqual(Object.keys(raw.colors).sort(), Object.keys(ref.colors).sort());
+    assert.equal(raw.colors.userMessageBg, "");
+    assert.equal(raw.vars.userBg, "#232934");
+    assert.equal(raw.export.cardBg, "userBg");
 
     for (const mode of ["truecolor", "256color"] as const) {
       const loaded = themeModule.loadThemeFromPath(THEME_PATH, mode);
       assert.equal(loaded.name, ANTIGRAVITY_THEME_NAME);
+      assert.equal(loaded.getBgAnsi("userMessageBg"), "\x1b[49m");
     }
   });
 
@@ -181,12 +190,14 @@ describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
     assert.equal(visibleWidth(emptyLines[emptyLines.length - 1]!), 100);
     assert.ok(stripTerminalSequences(emptyLines[0]!).includes("thinking ▰▰▰▰▰▰ max"));
     assert.ok(stripTerminalSequences(emptyLines[emptyLines.length - 1]!).includes("◑ 58% · 116k"));
-    assert.ok(stripTerminalSequences(emptyLines[1]!).includes("Ask anything"));
+    assert.ok(stripTerminalSequences(emptyLines[1]!).includes("> Ask anything"));
 
-    // Verify !! shell draft detection and amber divider badge.
+    // Verify !! shell draft detection and amber divider badge + amber `>` prompt.
     editor.setText("!!git status");
     const bangLines = editor.render(100);
     assert.ok(stripTerminalSequences(bangLines[0]!).includes("!! shell · no context"));
+    assert.ok(stripTerminalSequences(bangLines[1]!).includes("> !!git status"));
+    assert.ok(bangLines[1]!.includes(theme.fg("bashMode", ">")));
 
     // Verify NO_COLOR emits zero SGR across all editor rows.
     withEnv({ NO_COLOR: "1" }, () => {
@@ -430,8 +441,8 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
     });
   });
 
-  test("markdown prefixes, nested PowerShell syntax fingerprint, and extension registration", () => {
-    assert.equal(formatAntigravityMarkdown("hello", { messageType: "user" }), "▴ hello");
+  test("markdown prefixes, user Razor Strip layout, nested PowerShell syntax fingerprint, and extension registration", () => {
+    assert.equal(formatAntigravityMarkdown("hello", { messageType: "user" }), "**>** hello");
     assert.equal(formatAntigravityMarkdown("world", { messageType: "assistant" }), "✦ world");
     assert.equal(formatAntigravityMarkdown("hmm", { messageType: "assistant-thinking" }), "✧ hmm");
 
@@ -441,6 +452,114 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
       nested.get("powershell")!.themeFingerprint(theme),
       nested.get("grep")!.themeFingerprint(theme),
     );
+
+    const mdTheme = {
+      heading: (t: string) => theme.fg("mdHeading", t),
+      link: (t: string) => theme.fg("mdLink", t),
+      linkUrl: (t: string) => theme.fg("mdLinkUrl", t),
+      code: (t: string) => theme.fg("mdCode", t),
+      codeBlock: (t: string) => theme.fg("mdCodeBlock", t),
+      codeBlockBorder: (t: string) => theme.fg("mdCodeBlockBorder", t),
+      quote: (t: string) => theme.fg("mdQuote", t),
+      quoteBorder: (t: string) => theme.fg("mdQuoteBorder", t),
+      hr: (t: string) => theme.fg("mdHr", t),
+      listBullet: (t: string) => theme.fg("mdListBullet", t),
+      bold: (t: string) => theme.bold(t),
+      italic: (t: string) => theme.italic(t),
+      strikethrough: (t: string) => theme.strikethrough(t),
+      underline: (t: string) => theme.underline(t),
+    };
+    const renderUser = (source: string, width: number, activeTheme: Theme) => {
+      const md = new Markdown(
+        source,
+        1,
+        1,
+        mdTheme,
+        {
+          color: (content) => activeTheme.fg("userMessageText", content),
+          bgColor: (content) => activeTheme.bg("userMessageBg", content),
+        },
+        {
+          preserveOrderedListMarkers: true,
+          preserveBackslashEscapes: true,
+          transform: (text, availableWidth) => formatAntigravityMarkdown(text, { messageType: "user", availableWidth }, activeTheme),
+        },
+      );
+      return md.render(width);
+    };
+
+    // Single-line user message renders a compact 1-row `#232934` Razor Strip with transparent paddingY rows.
+    const single = renderUser("同意", 60, theme);
+    assert.equal(single.length, 3);
+    assert.equal(single[0]!.includes("48;2;35;41;52"), false);
+    assert.equal(single[2]!.includes("48;2;35;41;52"), false);
+    assert.ok(single[1]!.includes("\x1b[48;2;35;41;52m"));
+    assert.ok(stripTerminalSequences(single[1]!).startsWith(" ▎ > 同意"));
+    assert.equal(visibleWidth(single[1]!), 60);
+
+    // Multiline + inline code + blank line + bullet/ordered lists stay flush to right edge even when wrapped at 48 cols.
+    const multiSample = [
+      "帮我顺便检查下多行历史消息和 Markdown 渲染效果：",
+      "第二行保持清晰可读，行内代码 `userMessageBg` 也不发糊。",
+      "",
+      "- 列表项 1：验证块级 Markdown 不被破坏",
+      "1. 编号项：验证窄屏折行对齐",
+    ].join("\n");
+    for (const width of [80, 48]) {
+      const rows = renderUser(multiSample, width, theme);
+      const bodyRows = rows.slice(1, -1);
+      assert.ok(bodyRows.length >= 5);
+      for (const row of bodyRows) {
+        assert.equal(visibleWidth(row), width);
+        assert.ok(row.includes("\x1b[48;2;35;41;52m"), `missing strip bg at width=${width}: ${JSON.stringify(row)}`);
+        assert.ok(stripTerminalSequences(row).startsWith(" ▎"), `missing left rail at width=${width}: ${JSON.stringify(row)}`);
+      }
+    }
+
+    // Fenced code blocks, GFM tables, and link reference definitions stay intact inside user messages.
+    const fenced = renderUser("Check:\n\n```ts\nconst x = 1;\n```", 60, theme).map(stripTerminalSequences).join("\n");
+    assert.ok(fenced.includes("▎ > Check:"));
+    assert.ok(fenced.includes("const x = 1;"));
+    const tableOut = renderUser("a | b\n--- | ---\n1 | 2", 60, theme).map(stripTerminalSequences).join("\n");
+    assert.ok(tableOut.includes("┌") && tableOut.includes("▎ >"));
+    const refOut = renderUser("[docs]: https://pi.dev\n\nSee [docs].", 60, theme).map(stripTerminalSequences).join("\n");
+    assert.equal(refOut.includes("[docs]: https://pi.dev"), false);
+    assert.ok(refOut.includes("▎ > See docs"));
+
+    // 256color theme uses indexed 48;5 background instead of truecolor 48;2.
+    const theme256 = themeModule.loadThemeFromPath(THEME_PATH, "256color");
+    const strip256 = formatAntigravityMarkdown("hello", { messageType: "user", availableWidth: 40 }, theme256);
+    assert.ok(strip256.includes("\x1b[48;5;"));
+    assert.equal(strip256.includes("\x1b[48;2;"), false);
+
+    // NO_COLOR=1 emits zero ANSI and renders literal `> ` rather than a blockquote.
+    withEnv({ NO_COLOR: "1" }, () => {
+      const ncFormatted = createAntigravityMarkdownTransformer(() => theme)("同意", { messageType: "user", availableWidth: 50 });
+      assert.equal(SGR_RE.test(ncFormatted), false);
+      assert.equal(ncFormatted, "**>** 同意");
+      const ncRendered = new Markdown(
+        ncFormatted,
+        1,
+        1,
+        {
+          heading: (t) => t,
+          link: (t) => t,
+          linkUrl: (t) => t,
+          code: (t) => t,
+          codeBlock: (t) => t,
+          codeBlockBorder: (t) => t,
+          quote: (t) => t,
+          quoteBorder: (t) => `│ ${t}`,
+          hr: (t) => t,
+          listBullet: (t) => t,
+          bold: (t) => t,
+          italic: (t) => t,
+          strikethrough: (t) => t,
+          underline: (t) => t,
+        },
+      ).render(50);
+      assert.equal(ncRendered[1]!.trim(), "> 同意");
+    });
 
     const registeredTools: string[] = [];
     const piStub = {

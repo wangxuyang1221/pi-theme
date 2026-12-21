@@ -47,9 +47,9 @@ function renderMarkdownPlain(markdown: string, width = 60): string[] {
 
 test("both plugins preserve CommonMark link definitions, tables, and indented blocks when rendered by real pi-tui Markdown", () => {
   const plugins = [
-    { name: "codex-ui", format: formatCodexMarkdown, userMarker: "›", assistantMarker: "•" },
-    { name: "claude-code-ui", format: formatClaudeMarkdown, userMarker: "❯", assistantMarker: "●" },
-    { name: "antigravity-ui", format: formatAntigravityMarkdown, userMarker: "▴", assistantMarker: "✦" },
+    { name: "codex-ui", format: formatCodexMarkdown, userMarker: "›", rawUserMarker: "›", assistantMarker: "•" },
+    { name: "claude-code-ui", format: formatClaudeMarkdown, userMarker: "❯", rawUserMarker: "❯", assistantMarker: "●" },
+    { name: "antigravity-ui", format: formatAntigravityMarkdown, userMarker: ">", rawUserMarker: "**>**", assistantMarker: "✦" },
   ] as const;
 
   for (const plugin of plugins) {
@@ -80,9 +80,9 @@ test("both plugins preserve CommonMark link definitions, tables, and indented bl
 
     // Space + tab indented code block (4 cols in Pi) and thematic break keep block structure.
     const indented = plugin.format(" \techo ok", { messageType: "user" });
-    assert.ok(indented.startsWith(`${plugin.userMarker}\n\n`), `${plugin.name}: expected separate line for space+tab code`);
+    assert.ok(indented.startsWith(`${plugin.rawUserMarker}\n\n`), `${plugin.name}: expected separate line for space+tab code`);
     const hr = plugin.format("---", { messageType: "user" });
-    assert.ok(hr.startsWith(`${plugin.userMarker}\n\n`), `${plugin.name}: expected separate line for thematic break`);
+    assert.ok(hr.startsWith(`${plugin.rawUserMarker}\n\n`), `${plugin.name}: expected separate line for thematic break`);
   }
 });
 

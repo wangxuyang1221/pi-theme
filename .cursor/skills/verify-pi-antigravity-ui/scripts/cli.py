@@ -29,6 +29,15 @@ HINTS = 'shift+tab Thinking · ctrl+o Expand'
 HIGH_METER = '▰▰▰▰▱▱'
 
 
+class AntigravityJourney(PtyJourney):
+    def wait(self, predicate, label, seconds=30):
+        # A synchronized redraw may deliver the usage notice and footer in separate PTY reads.
+        def presented():
+            return self.raw.rfind(b'\x1b[?2026h') <= self.raw.rfind(b'\x1b[?2026l') and predicate()
+
+        return super().wait(presented, label, seconds)
+
+
 def tool(name, **arguments):
     return {'name': name, 'arguments': arguments}
 
@@ -86,7 +95,7 @@ def verify(journey):
         return {journey.screen.buffer[y][x].fg for x, glyph in enumerate(row) if re.fullmatch(pattern, glyph)}
 
     def input_row(draft):
-        pattern = rf'^\s*▴\s+{re.escape(draft)}\s*$'
+        pattern = rf'^\s*> {re.escape(draft)}\s*$'
         return next((y for y, line in enumerate(journey.screen.display)
                      if re.search(pattern, line) and y > 0 and '─' in journey.screen.display[y - 1]), None)
 
@@ -101,8 +110,73 @@ def verify(journey):
     def composer():
         rows = journey.screen.display
         bottom = next(i for i, row in reversed(list(enumerate(rows))) if row.strip().startswith(MODEL))
-        first = next(i for i in range(bottom - 2, 0, -1) if rows[i].strip().startswith('▴ '))
+        first = next(i for i in range(bottom - 2, 0, -1) if rows[i].strip().startswith('> '))
         return rows[first - 1], rows[first:bottom - 1], rows[bottom - 1], rows[bottom].rstrip()
+
+    def default_background(y):
+        return all(journey.screen.buffer[y][x].bg == 'default' for x in range(journey.screen.columns))
+
+    def verify_single_message(prompt, *, plain=False):
+        rows = journey.screen.display
+        prefix = '> ' if plain else '▎ > '
+        y = next((i for i, row in enumerate(rows) if row.strip() == prefix + prompt), None)
+        stage = 'NO_COLOR' if plain else 'Single-line Razor Strip'
+        observe(y is not None, f'{stage} shows the literal {prefix}{prompt} in user history')
+        if y is None:
+            return
+        observe(0 < y < len(rows) - 1 and all(not rows[i].strip() and default_background(i) for i in (y - 1, y + 1)),
+                f'{stage} has transparent blank rows immediately above and below')
+        if plain:
+            # Stock Pi still applies userMessageText and Markdown bold to the literal prompt.
+            observe(default_background(y), 'NO_COLOR leaves the entire user row on the default background')
+        else:
+            observe(strip_row(y) and colors(y, '>') == {tone('accent')},
+                    'Only the content row has a full-width #232934 surface, Google Blue rail and accent >')
+
+    def strip_row(y):
+        # Stock Pi reserves one column of output padding on each side of the Markdown content.
+        cells = journey.screen.buffer[y]
+        return (cells[1].data == '▎' and cells[1].fg == tone('borderAccent')
+                and all(cells[x].bg == tone('userBg') for x in range(1, journey.screen.columns - 1)))
+
+    def verify_multiline_strip():
+        bullet = '- The bullet should wrap to a second row inside the blue rail'
+        ordered = '1. Keep the ordered item inside the same strip through its last word'
+        code = 'const x = "**literal**";'
+        markdown = f'Review the strip\nKeep `userBg` readable\n\n{bullet}\n{ordered}\n\n```ts\n{code}\n```'
+        (root / 'plan.json').write_text(json.dumps({'reply': 'STRIP-DONE'}))
+        before = len(journey.records())
+        journey.keys(b'\x1b[200~' + markdown.encode() + b'\x1b[201~\r', 'Paste and submit multiline Markdown')
+        journey.wait(lambda: any(e['type'] == 'agent_settled' for e in journey.records()[before:]),
+                     'Multiline Markdown settled')
+        journey.settle()
+        for width in (120, 48):
+            if journey.screen.columns != width:
+                journey.resize(width)
+            stage = f'Razor Strip at {width} columns'
+            journey.snap(stage)
+            rows = [row.rstrip() for row in journey.screen.display]
+            start = next((i for i, row in enumerate(rows) if row == ' ▎ > Review the strip'), None)
+            end = next((i for i, row in enumerate(rows) if row.endswith('last word')), None)
+            observe(start is not None and end is not None and start < end, f'{stage} shows the full user message')
+            if start is None or end is None or start >= end:
+                continue
+            body = rows[start:end + 1]
+            observe(all(strip_row(i) for i in range(start, end + 1)),
+                    f'{stage} keeps the Google Blue rail and full #232934 width through every row')
+            observe(body[1:3] == [' ▎   Keep userBg readable', ' ▎']
+                    and journey.screen.buffer[start + 1][body[1].index('userBg')].fg == tone('mdCode'),
+                    f'{stage} preserves inline code highlighting and the internal blank row')
+            # Both list items fit on one row at 120 columns and need a continuation at 48.
+            count = 1 if width == 120 else 2
+            items = [row.removeprefix(' ▎').strip() for row in body[3:]]
+            observe(len(items) == 2 * count and ' '.join(items[:count]) == bullet and ' '.join(items[count:]) == ordered,
+                    f'{stage} retains both list markers and the complete text across {2 * count} list rows')
+            fence = next((i for i, row in enumerate(rows) if row.strip() == code), None)
+            observe(fence is not None and rows[fence - 1:fence + 2] == [' ```ts', '   ' + code, ' ```']
+                    and all(default_background(i) for i in range(fence - 1, fence + 2)),
+                    f'{stage} leaves the native Markdown fence and literal punctuation outside the strip')
+        journey.resize(120)
 
     def verify_yield(usage):
         top, _, lower, full_footer = composer()
@@ -114,6 +188,9 @@ def verify(journey):
                       'The idle cockpit shows full thinking, context left, model, path, branch and keys')
         drive(b'abc', 'Short draft')
         short_top, draft, short_lower, short_footer = composer()
+        y = input_row('abc')
+        observe(y is not None and colors(y, '>') == {tone('accent')},
+                'A regular draft keeps the blue accent > prompt')
         observe((short_top, short_lower, short_footer) == (top, lower, full_footer),
                 'A short draft keeps both full labels and the complete footer')
         # Count the trailing software cursor as one cell beyond the ASCII draft.
@@ -127,14 +204,14 @@ def verify(journey):
                 current, draft, horizon, keys = composer()
                 compact_top = name == 'context' or gap == 3
                 compact_lower = name == 'context' and gap == 3
-                observe(len(draft) == 1 and draft[0].strip() == '▴ abc' + 'x' * (length - 3)
+                observe(len(draft) == 1 and draft[0].strip() == '> abc' + 'x' * (length - 3)
                         and (re.fullmatch(rf'─+ {HIGH_METER} ─+', current) if compact_top else current == top)
                         and (re.fullmatch(rf'─+ {label[0]} ─+', horizon) if compact_lower else horizon == lower)
                         and keys == identity,
                         f'At a {gap}-cell cursor gap to {name}, each divider yields independently and footer identity stays fixed')
         drive(b'x' * 24, 'Soft wrap restores lower label and keys')
         current, draft, horizon, keys = composer()
-        observe(len(draft) == 2 and ''.join(row.strip() for row in draft) == '▴ abc' + 'x' * (length - 3 + 24)
+        observe(len(draft) == 2 and ''.join(row.strip() for row in draft) == '> abc' + 'x' * (length - 3 + 24)
                 and re.fullmatch(rf'─+ {HIGH_METER} ─+', current) and horizon == lower and keys == full_footer,
                 'A soft wrap keeps the first line crowded but restores the full context and footer on the short last line')
         drive(b'\x03', 'Clear wrapped draft')
@@ -160,7 +237,7 @@ def verify(journey):
         drive(b'x' * 110, f'{stage} crowded draft')
         top, draft, lower, keys = composer()
         rule = '╌' if short == '◌' else '[─━]'
-        observe(len(draft) == 1 and draft[0].strip() == '▴ ' + 'x' * 110
+        observe(len(draft) == 1 and draft[0].strip() == '> ' + 'x' * 110
                 and re.fullmatch(rf'─+ {HIGH_METER} ─+', top)
                 and re.fullmatch(rf'{rule}+ {re.escape(short)} {rule}+', lower) and keys == identity,
                 f'{stage} keeps {short} and the same footer identity when the last line crowds the readout')
@@ -199,6 +276,8 @@ def verify(journey):
     external = [item for item in themes if item['name'] not in ('dark', 'light')]
     journey.check(external == [{'name': 'antigravity-pi', 'path': str(theme_path)}],
                   'The stock Pi theme list discovers antigravity-pi from the installed tarball')
+    observe(theme['colors']['userMessageBg'] == '' and tone('userBg') == '232934' and tone('borderAccent') == '4285f4',
+            'The installed theme separates transparent message padding from the #232934 strip and Google Blue rail')
     journey.check((b'\x1b[?1049h' in journey.raw) == (journey.mode == 'fullscreen'),
                   'The PTY uses the requested screen mode')
     for columns in (120, 64, 46):
@@ -220,9 +299,9 @@ def verify(journey):
         y = input_row(prefix + 'printf shell')
         rows = journey.screen.display
         observe(y is not None and badge in rows[y - 1]
-                and colors(y - 1, '─') == colors(y + 1, '─') == colors(y, '▴') == {tone('bashMode')}
+                and colors(y - 1, '─') == colors(y + 1, '─') == colors(y, '>') == {tone('bashMode')}
                 and 'enter Run in shell · ctrl+c Clear' in footer(),
-                f'{prefix} draft shows its shell badge, amber rules and prompt, and shell footer hints')
+                f'{prefix} draft shows its shell badge, amber rules and > prompt, and shell footer hints')
     drive(b'\x03', 'Clear the shell draft')
     observe(not line_matching(r'^─+.*!+ shell') and 'shift+tab Thinking' in footer(),
             'Ctrl+C restores the standard cockpit and footer')
@@ -231,15 +310,16 @@ def verify(journey):
     thought = 'ANTIGRAVITY-THOUGHT'
     reply = 'ANTIGRAVITY-REPLY'
     journey.request(prompt, {'thinking': thought + ' ' + 'Measure this stream. ' * 18, 'reply': reply})
+    verify_single_message(prompt)
     frame = journey.view()
-    observe(all(re.search(pattern, frame, re.M) for pattern in (
-        rf'^\s*▴ {prompt}$', rf'^\s*✧ {thought}', rf'^\s*✦ {reply}$',
-    )), 'The transcript shows the ▴ user prefix and ✧ and ✦ on the thinking and assistant paragraphs')
+    observe(re.search(rf'^\s*✧ {thought}', frame, re.M) and re.search(rf'^\s*✦ {reply}$', frame, re.M),
+            'The transcript keeps ✧ on thinking and ✦ on assistant paragraphs')
     drive(TOGGLE_THINKING, 'Ctrl+T collapses thinking')
     observe(line_matching(r'✧ Thinking · ctrl\+t to show') and thought not in journey.view(),
             'Ctrl+T hides thinking and reports the current binding')
     drive(TOGGLE_THINKING, 'Ctrl+T restores thinking')
     observe(thought in journey.view(), 'Ctrl+T shows the original thinking text again')
+    verify_multiline_strip()
 
     usage_before = context_observation(journey)['usage']
     journey.settle()
@@ -284,11 +364,19 @@ def verify(journey):
     journey.start(['--session', session])
     journey.resize(120)
     journey.snap('NO_COLOR horizon')
-    lower = composer()[2]
+    top, draft, lower, _ = composer()
+    # The host inverts the cell under the software cursor, including the initial placeholder letter.
+    raw = journey.raw.replace(b'\x1b[7mA\x1b[27m', b'A')
+    observe(top.encode() in raw and draft[0].strip().startswith('> Ask anything') and draft[0].rstrip().encode() in raw
+            and colors(journey.screen.display.index(draft[0]), '.') == {'default'},
+            'NO_COLOR keeps the top divider and > input free of SGR apart from the stock cursor')
     lit = int(journey.screen.columns * (1 - usage['percent'] / 100) + 0.5)
     observe(re.fullmatch(rf'━{{{lit}}}─+ {re.escape(context_label(usage))} ─+', lower)
             and lower.encode() in journey.raw and colors(journey.screen.display.index(lower), '.') == {'default'},
             'NO_COLOR uses thick and thin strokes at the same boundary with an uninterrupted SGR-free readout')
+    plain_prompt = 'NO_COLOR history proof'
+    journey.request(plain_prompt, {'reply': 'PLAIN-DONE'})
+    verify_single_message(plain_prompt, plain=True)
     journey.stop()
     del journey.env['NO_COLOR']
     journey.start(['--session', session])
@@ -381,15 +469,15 @@ def verify(journey):
     observe(old_meter and new_meter and old_meter != new_meter, 'Rebound F5 changes the cockpit thinking meter')
     journey.stop()
     journey.save_keybindings({})
-    verify_pi_host(journey, f'Welcome to Pi  v{PI_VERSION}', prompt='▴', context_marker='% · ', interrupt_hint='esc Interrupt')
+    verify_pi_host(journey, f'Welcome to Pi  v{PI_VERSION}', prompt='>', context_marker='% · ', interrupt_hint='esc Interrupt')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('mode', choices=('regular', 'fullscreen'))
     args = parser.parse_args()
-    journey = PtyJourney(REPO, args.mode, 'antigravity-ui-cli',
-                         lambda evidence, label: doctor(REPO, PACKAGE, evidence, label))
+    journey = AntigravityJourney(REPO, args.mode, 'antigravity-ui-cli',
+                                 lambda evidence, label: doctor(REPO, PACKAGE, evidence, label))
     passed = False
     try:
         verify(journey)
