@@ -494,4 +494,61 @@ describe("composer zero-width mention painter", () => {
 
     session.dispose();
   });
+
+  test("paintLineSpans applies 1:1 replaceText outside fake-cursor markers while revealing literal text under cursor", () => {
+    const spans = [
+      { start: 0, end: 1, open: "\x1b[39m", close: "\x1b[39m", replaceText: " " },
+      { start: 1, end: 5, open: "\x1b[3m", close: "\x1b[23m" },
+    ];
+    const atRest = paintLineSpans("$test ok", spans);
+    expect(stripTerminalSequences(atRest)).toBe(" test ok");
+    expect(visibleWidth(atRest)).toBe(visibleWidth("$test ok"));
+
+    const cursorOnSigil = "\x1b_pi:fc\x07$\x1b_pi:/fc\x07test ok";
+    const painted = paintLineSpans(cursorOnSigil, spans);
+    expect(painted.startsWith("\x1b_pi:fc\x07$\x1b_pi:/fc\x07")).toBe(true);
+    expect(painted).toContain("\x1b[3mtest\x1b[23m");
+  });
+
+  test("formatUserMention compensates trailing Razor Strip background width when skin removes $ sigil", () => {
+    const transformers: Array<(md: string, ctx: { messageId?: string }) => string> = [];
+    const stubPi = {
+      registerEntryRenderer: () => {},
+      registerMarkdownTransformer: (fn: (md: string, ctx: { messageId?: string }) => string) => {
+        transformers.push(fn);
+      },
+    } as any;
+    const catalog = new SkillCatalog(() => [
+      { name: "skill:verify-aside", description: "Verify", source: "skill", sourceInfo: { path: "/tmp/verify-aside/SKILL.md", scope: "project" } } as any,
+    ]);
+    const skin = {
+      themeName: "antigravity-pi",
+      mentionFg: "mdCode" as const,
+      chipBg: "selectedBg" as const,
+      barPrefix: "▸",
+      card: "codex" as const,
+      formatUserMention: ({ name }: { rawText: string; name: string; manualOnly: boolean }) =>
+        `\`\x1b[3m${name}\x1b[23m\``,
+    };
+    registerInlineSkillsTranscript(
+      stubPi,
+      catalog,
+      (name) => (name === "antigravity-pi" ? skin : undefined),
+      {
+        hasMatchingUserMessage: () => true,
+        getPersistedCatalogForMessageId: () => catalog.snapshot(),
+      } as any,
+      () => "antigravity-pi",
+    );
+
+    expect(transformers.length).toBe(1);
+    const bgOpen = "\x1b[48;2;35;41;52m";
+    const prePaddedRow = `${bgOpen}▎ > $verify-aside ok   \x1b[49m`;
+    const beforeWidth = visibleWidth(prePaddedRow);
+    const out = transformers[0]!(prePaddedRow, {});
+    expect(out).toContain("`\x1b[3mverify-aside\x1b[23m`");
+    // Rendered width (excluding Markdown backticks) matches original Razor Strip width.
+    expect(visibleWidth(out.replace(/`/g, ""))).toBe(beforeWidth);
+    expect(out.endsWith("    \x1b[49m")).toBe(true);
+  });
 });

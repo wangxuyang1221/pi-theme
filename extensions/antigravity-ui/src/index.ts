@@ -6,6 +6,13 @@ import { AntigravityFooter } from "./footer.js";
 import { AntigravityHeader } from "./header.js";
 import { createAntigravityMarkdownTransformer } from "./markdown.js";
 import { antigravityToolPresentation } from "./remote-tools.js";
+import {
+  formatAntigravitySentUserMention,
+  renderAntigravityActiveSkillsBar,
+  renderAntigravityTranscriptCard,
+  resolveAntigravityActiveTriggerPaint,
+  resolveAntigravityMentionSpans,
+} from "./skill-ui.js";
 import { antigravityTools } from "./tools.js";
 import { Working, workingFrameKey } from "./working.js";
 
@@ -43,6 +50,11 @@ export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOpti
       chipBg: "selectedBg",
       barPrefix: "▸",
       card: "codex",
+      resolveMentionSpans: resolveAntigravityMentionSpans,
+      resolveActiveTriggerPaint: resolveAntigravityActiveTriggerPaint,
+      formatUserMention: (mention) => formatAntigravitySentUserMention(mention, getActiveTheme?.()),
+      renderBar: renderAntigravityActiveSkillsBar,
+      renderTranscriptCard: renderAntigravityTranscriptCard,
     },
   }, options);
 }

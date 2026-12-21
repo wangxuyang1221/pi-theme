@@ -35,6 +35,9 @@ export function createActiveSkillsBarComponent(options: {
 
       const theme = options.theme;
       const skin = options.getSkin(theme.name);
+      if (skin?.renderBar) {
+        return skin.renderBar({ theme, width, mentions: unique });
+      }
       const prefixGlyph = skin?.barPrefix ?? "skills:";
 
       if (width < 48) {

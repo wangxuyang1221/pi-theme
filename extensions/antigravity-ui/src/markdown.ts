@@ -360,7 +360,7 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
       const leadPrefixW = usePrompt || listStartedMessage ? 4 : 2;
       const itemLead = `${leadPrefix}${indent}${styledMarker}${userTextFg} `;
       const itemLeadW = leadPrefixW + indent.length + displayMarker.length + 1;
-      const itemContLead = `${rail} ${" ".repeat(leadPrefixW - 2 + indent.length + displayMarker.length + 1)}${userTextFg}`;
+      const itemContLead = `${rail}${userTextFg} ${" ".repeat(leadPrefixW - 2 + indent.length + displayMarker.length + 1)}`;
       const wrapped = wrapLineForStrip(body, Math.max(6, availableWidth - itemLeadW), Math.max(6, availableWidth - itemLeadW), linkRefPrefix);
       wrapped.forEach((chunk, idx) => {
         stripRows.push({ text: paintRow(idx === 0 ? itemLead : itemContLead, itemLeadW, chunk), blank: false });

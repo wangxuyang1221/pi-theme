@@ -3,6 +3,7 @@ import {
   getKeybindings,
   setKeybindings,
   stripTerminalSequences,
+  type AutocompleteItem,
   type EditorTheme,
   type TUI,
   type TuiMouseEvent,
@@ -12,11 +13,21 @@ import { sameKeys } from "./render-cache.js";
 import type { ComposerLayout } from "./ui-options.js";
 import {
   paintEditorFrameMentions,
-  resolveMentionPaintSequences,
+  resolveMentionPaintSpec,
+  type ActiveTriggerSpan,
   type InlineSkillsHandle,
   type InlineSkillsSkin,
   type VisualLineSlice,
 } from "./skill-mentions.js";
+
+export interface GuardedAutocompleteView {
+  readonly prefix: string;
+  readonly items: readonly AutocompleteItem[];
+  readonly selectedIndex: number;
+  readonly maxVisible: number;
+  readonly startIndex: number;
+  readonly endIndex: number;
+}
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
 const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
@@ -59,7 +70,7 @@ export abstract class ProfileEditor extends CustomEditor {
   private capturedHiddenAbove = 0;
   private capturedHiddenBelow = 0;
   private lastLeftReserveCols = 0;
-  private lastBottomBorderIndex = 0;
+  protected lastBottomBorderIndex = 0;
   private bashDraft = false;
   private readonly readThinkingLevel: (() => string) | undefined;
   private readonly readContextUsage: (() => ContextUsage | undefined) | undefined;
@@ -267,6 +278,44 @@ export abstract class ProfileEditor extends CustomEditor {
     }
   }
 
+  protected getGuardedAutocompleteView(): GuardedAutocompleteView | undefined {
+    if (!this.isShowingAutocomplete()) return undefined;
+    const raw = this as unknown as {
+      autocompletePrefix?: unknown;
+      autocompleteList?: {
+        filteredItems?: unknown;
+        selectedIndex?: unknown;
+        maxVisible?: unknown;
+        getVisibleRange?: () => { startIndex: number; endIndex: number };
+      };
+    };
+    const list = raw.autocompleteList;
+    if (!list || !Array.isArray(list.filteredItems) || list.filteredItems.length === 0) {
+      return undefined;
+    }
+    const items = list.filteredItems as readonly AutocompleteItem[];
+    const selectedIndex = typeof list.selectedIndex === "number" ? list.selectedIndex : 0;
+    const maxVisible = typeof list.maxVisible === "number" && list.maxVisible > 0 ? list.maxVisible : 5;
+    let startIndex: number;
+    let endIndex: number;
+    if (typeof list.getVisibleRange === "function") {
+      const range = list.getVisibleRange();
+      startIndex = range.startIndex;
+      endIndex = range.endIndex;
+    } else {
+      startIndex = Math.max(0, Math.min(selectedIndex - Math.floor(maxVisible / 2), items.length - maxVisible));
+      endIndex = Math.min(startIndex + maxVisible, items.length);
+    }
+    return {
+      prefix: typeof raw.autocompletePrefix === "string" ? raw.autocompletePrefix : "",
+      items,
+      selectedIndex,
+      maxVisible,
+      startIndex,
+      endIndex,
+    };
+  }
+
   protected sourceFrame(width: number): {
     lines: readonly string[];
     bottomBorderIndex: number;
@@ -282,11 +331,29 @@ export abstract class ProfileEditor extends CustomEditor {
     const handle = this.getInlineSkillsHandle?.();
     if (handle && bottomBorderIndex > 1) {
       const style = handle.getStyle();
-      const paintSeq = resolveMentionPaintSequences(this.getTheme(), style, this.inlineSkillsSkin);
-      if (paintSeq) {
+      const theme = this.getTheme();
+      const mentionPaint = resolveMentionPaintSpec(theme, style, this.inlineSkillsSkin);
+      const customMentionSpans = this.inlineSkillsSkin?.resolveMentionSpans;
+      const activeTriggerPaint = this.inlineSkillsSkin?.resolveActiveTriggerPaint?.(theme, style);
+      if (mentionPaint || customMentionSpans || activeTriggerPaint) {
         const state = this.getGuardedEditorState();
-        const mentions = handle.findMentions(state.lines.join("\n"));
-        if (mentions.length > 0) {
+        const mentions = (mentionPaint || customMentionSpans) ? handle.findMentions(state.lines.join("\n")) : [];
+        let activeTrigger: ActiveTriggerSpan | undefined;
+        if (activeTriggerPaint && this.isShowingAutocomplete()) {
+          const ac = this.getGuardedAutocompleteView();
+          if (ac && (ac.prefix.startsWith("$") || ac.prefix.startsWith("＄") || ac.prefix.startsWith("￥"))) {
+            let lineBase = 0;
+            for (let i = 0; i < state.cursorLine && i < state.lines.length; i++) {
+              lineBase += state.lines[i]!.length + 1;
+            }
+            const end = lineBase + state.cursorCol;
+            const start = Math.max(lineBase, end - ac.prefix.length);
+            if (end > start) {
+              activeTrigger = { start, sigilEnd: Math.min(end, start + 1), end };
+            }
+          }
+        }
+        if (mentions.length > 0 || activeTrigger) {
           const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
           const effectivePaddingX = Math.min(this.getEditorPaddingX(1), maxPadding);
           const visualLines = state.buildVisualLineMap?.(state.lastWidth);
@@ -298,7 +365,19 @@ export abstract class ProfileEditor extends CustomEditor {
             logicalLines: state.lines,
             visualLines,
             mentions,
-            paintSeq,
+            paintSeq: undefined,
+            mentionPaint,
+            resolveMentionSubSpans: customMentionSpans
+              ? (m, rawText) => customMentionSpans({
+                  theme,
+                  style,
+                  rawText,
+                  name: m.name,
+                  manualOnly: m.manualOnly,
+                })
+              : undefined,
+            activeTrigger,
+            activeTriggerPaint,
           });
         }
       }

@@ -44,6 +44,7 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
   const styleListeners = new Set<() => void>();
   const skins = new Map<string, InlineSkillsSkin>();
   let activeTui: { requestRender(): void } | undefined;
+  let getActiveThemeName: (() => string | undefined) | undefined;
   let unsubscribeStockStyle: (() => void) | undefined;
 
   const catalog = new SkillCatalog(() => pi.getCommands());
@@ -89,7 +90,7 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
     onSkillActivated: (name) => autocomplete.recordRecentUse(name),
     onUserMessageStarted: () => autocomplete.clearEscapeSuppression(),
   });
-  registerInlineSkillsTranscript(pi, catalog, getSkin, runtime);
+  registerInlineSkillsTranscript(pi, catalog, getSkin, runtime, () => getActiveThemeName?.());
 
   pi.on("resources_discover", () => {
     catalog.invalidate();
@@ -103,6 +104,7 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
     unsubscribeStockStyle?.();
     unsubscribeStockStyle = undefined;
     activeTui = undefined;
+    getActiveThemeName = undefined;
     runtime.setActiveContext(undefined);
     autocomplete.clearEscapeSuppression();
   });
@@ -113,6 +115,7 @@ export default function inlineSkillsExtension(pi: ExtensionAPI): void {
     autocomplete.clearEscapeSuppression();
     pi.events.emit(INLINE_SKILLS_ANNOUNCE, handle);
     if (ctx.mode !== "tui") return;
+    getActiveThemeName = () => ctx.ui.theme.name;
 
     ctx.ui.addAutocompleteProvider((current) => autocomplete.wrap(current));
 

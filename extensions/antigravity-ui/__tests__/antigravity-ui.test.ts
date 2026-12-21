@@ -23,7 +23,16 @@ import { AntigravityHeader } from "../src/header.js";
 import { createAntigravityMarkdownTransformer, formatAntigravityMarkdown } from "../src/markdown.js";
 import { agPaint } from "../src/palette.js";
 import { renderAntigravityReadGroup } from "../src/read-layout.js";
+import {
+  formatAntigravitySentUserMention,
+  renderAntigravityActiveSkillsBar,
+  renderAntigravitySkillDropdown,
+  renderAntigravityTranscriptCard,
+  resolveAntigravityActiveTriggerPaint,
+  resolveAntigravityMentionSpans,
+} from "../src/skill-ui.js";
 import { antigravityTools } from "../src/tools.js";
+import { paintLineSpans } from "../../../shared/ui/skill-mentions.js";
 import { antigravityToolPresentation } from "../src/remote-tools.js";
 import { createAntigravityNestedExtraRenderers } from "../src/discovery-tools.js";
 import { renderAntigravityWorkingLine, workingFrameKey } from "../src/working.js";
@@ -734,5 +743,218 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
     assert.match(readBlankTail, /\b1\s+alpha/);
     assert.match(readBlankTail, /│\s+2\b/);
     assert.match(readBlankTail, /\[1 more lines in file\. Use offset=3 to continue\.\]/);
+  });
+});
+
+describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razor Strip, and Loaded card)", () => {
+  test("Quiet Swiss dropdown aligns bare names, scope badges, ellipsis truncation, and NO_COLOR=1", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const view = {
+      prefix: "$",
+      items: [
+        { value: "$release-check", label: "$release-check", description: "[project] · manual Run release checklist and version tagging verification." },
+        { value: "$verify-aside", label: "$verify-aside", description: "[project] · (in use) Verify runtime invariants and UI layout." },
+        { value: "$animation", label: "$animation", description: "[user] Offline video, motion graphics, and animated film production using code and 3D." },
+      ],
+      selectedIndex: 0,
+      maxVisible: 5,
+      startIndex: 0,
+      endIndex: 3,
+    };
+
+    const menu = renderAntigravitySkillDropdown(view, 92, theme);
+    assert.ok(menu);
+    assert.equal(menu.headerRows, 0);
+    assert.equal(menu.itemCount, 3);
+    assert.equal(menu.lines.length, 4); // 3 items + footer
+
+    const plain = menu.lines.map(stripTerminalSequences);
+    assert.ok(plain[0]!.startsWith(" ▸ release-check"));
+    assert.ok(!plain[0]!.includes("$release-check"), "dropdown omits repetitive $ prefix");
+    assert.ok(plain[0]!.includes("manual ·"));
+    assert.ok(plain[1]!.includes("active ·"));
+    assert.ok(plain[2]!.includes("user ·"));
+    assert.ok(plain[2]!.trimEnd().endsWith("…"), "long descriptions truncate with ellipsis");
+    assert.ok(plain[3]!.startsWith("   1 of 3"));
+
+    for (const width of [20, 36, 54, 92, 120]) {
+      const rendered = renderAntigravitySkillDropdown(view, width, theme);
+      assert.ok(rendered);
+      for (const line of rendered.lines) {
+        assert.equal(visibleWidth(line), width, `dropdown row width mismatch at ${width}`);
+      }
+    }
+
+    // Non-skill prefixes fall back to host SelectList rendering.
+    assert.equal(renderAntigravitySkillDropdown({ ...view, prefix: "/" }, 92, theme), undefined);
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      const ncMenu = renderAntigravitySkillDropdown(view, 80, theme);
+      assert.ok(ncMenu);
+      for (const line of ncMenu.lines) {
+        assert.equal(SGR_RE.test(line), false, "dropdown leaked SGR under NO_COLOR=1");
+        assert.equal(visibleWidth(line), 80);
+      }
+    });
+  });
+
+  test("editor mention spans hide $ outside cursor, reveal $ inside fake cursor, and support chip/none/256color/NO_COLOR", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const theme256 = themeModule.loadThemeFromPath(THEME_PATH, "256color");
+
+    const fgSpans = resolveAntigravityMentionSpans({
+      theme,
+      style: { paint: "fg", cjkAutoTrigger: true, showBar: true },
+      rawText: "$verify-aside",
+      name: "verify-aside",
+      manualOnly: false,
+    });
+    assert.ok(fgSpans && fgSpans.length === "$verify-aside".length);
+    assert.equal(fgSpans[0]!.replaceText, " ");
+
+    const renderedAtRest = paintLineSpans("$verify-aside ok", fgSpans);
+    assert.equal(stripTerminalSequences(renderedAtRest), " verify-aside ok");
+    assert.equal(visibleWidth(renderedAtRest), visibleWidth("$verify-aside ok"));
+    assert.ok(renderedAtRest.includes("\x1b[3m"), "name uses italic");
+    assert.ok(renderedAtRest.includes("\x1b[58;2;94;106;122m"), "truecolor uses neutral slate gray underline");
+    assert.ok(!renderedAtRest.includes("\x1b[0m"), "never emits full SGR reset");
+
+    // When cursor lands directly on `$`, FAKE_CURSOR preserves literal `$`.
+    const withCursorOnSigil = "\x1b_pi:fc\x07$\x1b_pi:/fc\x07verify-aside";
+    const renderedWithCursor = paintLineSpans(withCursorOnSigil, fgSpans);
+    assert.ok(renderedWithCursor.startsWith("\x1b_pi:fc\x07$\x1b_pi:/fc\x07"));
+
+    // Chip mode adds selectedBg and restores `\x1b[49m`.
+    const chipSpans = resolveAntigravityMentionSpans({
+      theme,
+      style: { paint: "chip", cjkAutoTrigger: true, showBar: true },
+      rawText: "$verify-aside",
+      name: "verify-aside",
+      manualOnly: false,
+    });
+    assert.ok(chipSpans);
+    assert.ok(chipSpans[1]!.open.includes(theme.getBgAnsi("selectedBg")));
+    assert.ok(chipSpans[1]!.close.includes("\x1b[49m"));
+
+    // 256color omits SGR 58;2 while keeping standard underline `\x1b[4m`.
+    const spans256 = resolveAntigravityMentionSpans({
+      theme: theme256,
+      style: { paint: "fg", cjkAutoTrigger: true, showBar: true },
+      rawText: "$verify-aside",
+      name: "verify-aside",
+      manualOnly: false,
+    });
+    assert.ok(spans256 && !spans256.some((s) => s.open.includes("58;2")));
+
+    // style=none and NO_COLOR=1 skip painting entirely.
+    assert.equal(
+      resolveAntigravityMentionSpans({
+        theme,
+        style: { paint: "none", cjkAutoTrigger: true, showBar: true },
+        rawText: "$verify-aside",
+        name: "verify-aside",
+        manualOnly: false,
+      }),
+      undefined,
+    );
+    assert.ok(resolveAntigravityActiveTriggerPaint(theme, { paint: "fg", cjkAutoTrigger: true, showBar: true }));
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      assert.equal(
+        resolveAntigravityMentionSpans({
+          theme,
+          style: { paint: "fg", cjkAutoTrigger: true, showBar: true },
+          rawText: "$verify-aside",
+          name: "verify-aside",
+          manualOnly: false,
+        }),
+        undefined,
+      );
+      assert.equal(
+        resolveAntigravityActiveTriggerPaint(theme, { paint: "fg", cjkAutoTrigger: true, showBar: true }),
+        undefined,
+      );
+    });
+  });
+
+  test("quiet active skills bar, sent user mention, and synced Loaded transcript card obey layout and NO_COLOR=1", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const mentions = [
+      { start: 0, end: 14, name: "release-check", manualOnly: true },
+      { start: 15, end: 28, name: "verify-aside", manualOnly: false },
+    ];
+
+    const barWide = renderAntigravityActiveSkillsBar({ theme, width: 80, mentions });
+    assert.equal(barWide.length, 1);
+    assert.equal(stripTerminalSequences(barWide[0]!), "   ◦ will load  release-check (manual) · verify-aside");
+    assert.ok(!barWide[0]!.includes("\x1b[4m"), "quiet bar has no underline");
+
+    const barCompact = renderAntigravityActiveSkillsBar({ theme, width: 36, mentions });
+    assert.equal(stripTerminalSequences(barCompact[0]!), "   ◦ will load  2 skills");
+    assert.deepEqual(renderAntigravityActiveSkillsBar({ theme, width: 20, mentions }), []);
+
+    // Sent user mention strips `$`, wraps in backticks for LaTeX safety, and restores userMessageText.
+    const sent = formatAntigravitySentUserMention(
+      { rawText: "$verify-aside", name: "verify-aside", manualOnly: false },
+      theme,
+    );
+    assert.ok(sent && sent.startsWith("`") && sent.endsWith(theme.getFgAnsi("userMessageText")));
+    assert.equal(stripTerminalSequences(sent.replace(/`/g, "")), "verify-aside");
+    assert.ok(sent.includes("\x1b[3m") && sent.includes("\x1b[58;2;118;132;152m"));
+
+    // Synced `• Loaded N skill(s)` transcript card keeps structure in collapsed and expanded states.
+    const skills = [
+      { name: "release-check", location: "/Users/demo/workspace/.pi/skills/release-check/SKILL.md", bytes: 163, status: "loaded" as const, manualOnly: true },
+      { name: "verify-aside", location: "/Users/demo/workspace/.pi/skills/verify-aside/SKILL.md", bytes: 166, status: "loaded" as const, manualOnly: false },
+    ];
+    const collapsed = renderAntigravityTranscriptCard({
+      theme,
+      skills,
+      expanded: false,
+      expandHintText: "(ctrl+o to expand)",
+      totalBytes: 329,
+      formatBytes: (b) => `${b} B`,
+    }).render(96);
+    assert.equal(collapsed.length, 1);
+    assert.equal(
+      stripTerminalSequences(collapsed[0]!),
+      " • Loaded 2 skills  release-check · verify-aside  (ctrl+o to expand)",
+    );
+    assert.ok(collapsed[0]!.includes("\x1b[3m") && collapsed[0]!.includes("\x1b[58;2;94;106;122m"));
+
+    const expanded = renderAntigravityTranscriptCard({
+      theme,
+      skills,
+      expanded: true,
+      expandHintText: "(ctrl+o to collapse)",
+      totalBytes: 329,
+      formatBytes: (b) => `${b} B`,
+    }).render(84);
+    assert.equal(expanded.length, 3);
+    assert.ok(stripTerminalSequences(expanded[1]!).startsWith("   └ release-check"));
+    assert.ok(stripTerminalSequences(expanded[2]!).startsWith("     verify-aside"));
+    for (const row of expanded) {
+      assert.ok(visibleWidth(row) <= 84);
+    }
+
+    withEnv({ NO_COLOR: "1" }, () => {
+      assert.equal(
+        formatAntigravitySentUserMention({ rawText: "$verify-aside", name: "verify-aside", manualOnly: false }, theme),
+        undefined,
+      );
+      for (const line of renderAntigravityActiveSkillsBar({ theme, width: 80, mentions })) {
+        assert.equal(SGR_RE.test(line), false);
+      }
+      for (const line of renderAntigravityTranscriptCard({
+        theme,
+        skills,
+        expanded: true,
+        expandHintText: "(ctrl+o to collapse)",
+        totalBytes: 329,
+        formatBytes: (b) => `${b} B`,
+      }).render(84)) {
+        assert.equal(SGR_RE.test(line), false);
+      }
+    });
   });
 });
