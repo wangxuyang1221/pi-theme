@@ -1092,6 +1092,59 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
     assert.equal(overlongPlain.includes("[59m"), false);
     assert.equal(overlongExpanded[1]!.includes("\x1b[0m"), false);
 
+    // Narrow 40-col expanded card with mixed loaded/unreadable skills truncates the long name first
+    // so the 6-cell byte meter and status column remain intact across truecolor, 256color, and NO_COLOR.
+    const narrowMixedSkills = [
+      {
+        name: "verify-pi-antigravity-ui",
+        location: "/Users/demo/workspace/.pi/skills/verify-pi-antigravity-ui/SKILL.md",
+        bytes: 480,
+        status: "loaded" as const,
+        manualOnly: false,
+      },
+      {
+        name: "broken",
+        location: "/Users/demo/workspace/.pi/skills/broken/SKILL.md",
+        bytes: 0,
+        status: "unreadable" as const,
+        manualOnly: false,
+      },
+    ];
+    for (const activeTheme of [theme, theme256]) {
+      const narrowMixed = renderAntigravityTranscriptCard({
+        theme: activeTheme,
+        skills: narrowMixedSkills,
+        expanded: true,
+        expandHintText: "(ctrl+o to collapse)",
+        totalBytes: 480,
+        formatBytes: (b) => `${b} B`,
+      }).render(40);
+      assert.equal(narrowMixed.length, 3);
+      assert.equal(stripTerminalSequences(narrowMixed[1]!), "   ├ verify-pi-an…  ━━━━━━  480 B");
+      assert.equal(stripTerminalSequences(narrowMixed[2]!), "   └ broken         ━━━━━━  ✕ unreadable");
+      for (const row of narrowMixed) {
+        assert.ok(visibleWidth(row) <= 40);
+      }
+      assert.equal(narrowMixed[1]!.includes("\x1b[0m"), false);
+      assert.equal(narrowMixed[2]!.includes("\x1b[0m"), false);
+    }
+    withEnv({ NO_COLOR: "1" }, () => {
+      const narrowMixedNc = renderAntigravityTranscriptCard({
+        theme,
+        skills: narrowMixedSkills,
+        expanded: true,
+        expandHintText: "(ctrl+o to collapse)",
+        totalBytes: 480,
+        formatBytes: (b) => `${b} B`,
+      }).render(40);
+      assert.equal(narrowMixedNc[1], "   ├ verify-pi-an…  ━━━━━━  480 B");
+      assert.equal(narrowMixedNc[2], "   └ broken         ──────  ✕ unreadable");
+      for (const row of narrowMixedNc) {
+        assert.equal(SGR_RE.test(row), false);
+        assert.ok(visibleWidth(row) <= 40);
+      }
+    });
+
     // 256color omits SGR 58;2 on the card while retaining standard underline `\x1b[4m`.
     const card256 = renderAntigravityTranscriptCard({
       theme: theme256,

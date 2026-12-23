@@ -465,10 +465,14 @@ export function renderAntigravityTranscriptCard(options: {
       }
 
       const lines = [fitText(`${head}${hint}`, safeWidth, { ellipsis: "…" })];
-      const nameW = Math.min(28, Math.max(1, skills.reduce((max, s) => Math.max(max, visibleWidth(s.name)), 0)));
       const maxBytes = skills.reduce((max, s) => Math.max(max, s.status === "unreadable" ? 0 : Math.max(0, s.bytes)), 0);
       const statuses = skills.map((s) => formatTranscriptStatus(paint, s, formatBytes));
       const statusW = Math.max(8, ...statuses.map((st) => visibleWidth(st)));
+      const maxNameW = Math.max(1, skills.reduce((max, s) => Math.max(max, visibleWidth(s.name)), 0));
+      // Reserve columns for branch (5), separators (4), byte meter (6), and status so narrow widths
+      // truncate the skill name first rather than clipping the meter or error/byte status.
+      const fixedLeadCols = 5 + 2 + METER_CELLS + 2 + statusW;
+      const nameW = Math.max(1, Math.min(28, maxNameW, safeWidth - fixedLeadCols));
 
       skills.forEach((s, idx) => {
         const branch = paint.fg("border", idx === skills.length - 1 ? "   └ " : "   ├ ");
@@ -481,10 +485,12 @@ export function renderAntigravityTranscriptCard(options: {
           mode,
           noColor,
         });
-        const lead = `${branch}${padTo(renderName(clippedName, s.manualOnly), nameW)}  ${meter}  ${padTo(statuses[idx]!, statusW)}`;
-        const rawPath = formatHomePath(s.location, process.env.HOME);
-        const room = safeWidth - visibleWidth(lead) - 2;
-        const row = room >= 12 ? `${lead}  ${paint.fg("muted", middleEllipsis(rawPath, room))}` : lead;
+        const prefix = `${branch}${padTo(renderName(clippedName, s.manualOnly), nameW)}  ${meter}  `;
+        const status = statuses[idx]!;
+        const room = safeWidth - visibleWidth(prefix) - statusW - 2;
+        const row = room >= 12
+          ? `${prefix}${padTo(status, statusW)}  ${paint.fg("muted", middleEllipsis(formatHomePath(s.location, process.env.HOME), room))}`
+          : `${prefix}${status}`;
         lines.push(fitText(row, safeWidth, { ellipsis: "…" }));
       });
       return lines;
