@@ -22,6 +22,8 @@
 
 执行 [Drive](../SKILL.md#drive) 的两条终端命令。驱动安装真实发布包，在隔离 Git 目录中输入按键、缩放终端、核对文件字节和宿主事件。大文件覆盖写入 360 行并回放 Pi 事件中的补丁。随后运行 [Pi host boundary](../../verify-pi-codex-ui/scripts/README.md#pi-host-boundary)。
 
+独立安装旅程用 `--no-skills` 启动 Pi。涉及行内技能时，另按 [Antigravity 组合旅程](../../verify-pi-inline-skills/features/theme-bridge.md#antigravity)验证 `$`、`＄`、`￥` 补全，复查 `/` 和 `@` 仍使用宿主菜单，再从草稿跟踪同一次提交的激活卡片、条带、模型请求与会话原文。
+
 在 `journey.json` 的 `Observe Antigravity transcript` 中核对单行底色与上下留白。对照 `Razor Strip at 120 columns` 和 `Razor Strip at 48 columns` 的 `styleRuns`，逐行检查从左轨到正文末列的背景。Pi 默认在正文左右各留一列边距。用 `NO_COLOR history proof` 核对无色历史行。
 
 在 `journey.json` 中对照 `thinking gap 4`、`thinking gap 3`、`context gap 4`、`context gap 3` 和 `Soft wrap restores lower label and keys`，检查光标跨过让位边界时的相邻帧。驱动用真实 Bash 输出逐步填充离线模型的 128k 窗口，依据 `events.json` 中的 `audit_context` 记录核对每次余量。检查 `Low context crowded draft` 与 `Critical context crowded draft` 的百分比，再对照同一会话的 `NO_COLOR horizon` 和 `Unknown usage after compaction`。

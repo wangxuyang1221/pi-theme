@@ -14,6 +14,8 @@ import traceback
 
 from inline_journey import (ALT_ENTER, BACKSPACE, CTRL_O, ENTER, ESC, EVIDENCE_ROOT, LEFT, PACKAGES, SKILLS, TAB,
                             InlineJourney)
+from antigravity import (check_active_bar, check_card, check_fallbacks, check_menu, manual_card, mixed_card, query,
+                         styled_name)
 from pi_host_journey import verify_editor_inputs, verify_tree_leaf
 
 THEMES = {
@@ -530,92 +532,20 @@ def theme_case(j, theme_package, order):
     j.stop()
 
 
-def antigravity_names(j, row_pattern, names, *, sent=False):
-    """Inspect the first occurrence on the specified row, never a name repeated in a path."""
-    text, separator = ('d0e2fb', '6e7c90') if sent else ('c8dcf8', '606c7c')
-    for name in names:
-        cells = j.cells_of(name, row_pattern, occurrence=0)
-        if not cells or not all(c.underscore and (c.fg == separator if c.data == '-' else c.italics and c.fg == text)
-                                for c in cells):
-            return False
-    return True
-
-
 def antigravity_editor(j):
-    baseline = len(j.requests())
-    menu = r'^ ▸ log-analyzer +user · ' + re.escape(SKILLS['log-analyzer'][0]) + r'\s*$'
-    j.type_text('$lo')
-    j.wait_quiet(j.has_pending_menu, 'Quiet Swiss menu')
-    rows = j.rows()
-    menu_rows = j.find_rows(menu)
-    j.observe('inline-theme-bridge', ' > $lo' in rows and len(menu_rows) == 1
-              and rows.index(' > $lo') < menu_rows[0] < len(rows) - 1
-              and re.match(r'^   1 of 1\b', rows[menu_rows[0] + 1]),
-              '$lo opens a Quiet Swiss menu with ▸ under > at column 1, a bare name at column 3, user · description and 1 of 1')
-    j.keys(ENTER, 'Enter accepts log-analyzer')
-    j.settle()
-    j.snap('accepted mention')
-    draft = ' >  log-analyzer'
-    j.observe('inline-theme-bridge', draft in j.rows() and not j.has_pending_menu() and len(j.requests()) == baseline,
-              'Enter inserts the skill in the > editor without submitting')
-    sigil = j.cell_before('log-analyzer', r'^ > ')
-    j.observe('inline-composer', sigil is not None and sigil.data == ' ' and sigil.bg == 'default'
-              and not sigil.underscore and antigravity_names(j, r'^ > ', ['log-analyzer']),
-              'The sigil occupies one transparent cell before the italic #c8dcf8 name with dim separators and underline')
-    j.keys(b'\x01', 'Ctrl+A moves the cursor onto the sigil')
-    j.settle()
-    j.snap('cursor on sigil')
-    cursor = j.cells_of('$', r'^ > ')
-    j.observe('inline-composer', ' > $log-analyzer' in j.rows() and bool(cursor) and cursor[0].reverse,
-              'Moving the cursor onto $ reveals it without shifting the name')
-    j.keys(b'\x05', 'Ctrl+E moves to the end')
-    j.type_text('$')
-    first = j.wait_quiet(lambda: j.find_rows(r'^   1 of 4\b'), 'all four skill tags')
-    for name, tag in [('temp-guide', 'project'), ('release-check', 'manual'),
-                      ('report-gen', 'user'), ('log-analyzer', 'active')]:
-        pattern = rf'^ [ ▸] {name} +{tag} · {re.escape(SKILLS[name][0])}\s*$'
-        j.observe('inline-autocomplete', len(j.find_rows(pattern)) == 1,
-                  f'The menu shows {name} with unbracketed {tag} and its description')
-    j.keys(b'\x1b[B', 'Down moves the menu selection')
-    second = j.wait_quiet(lambda: j.find_rows(r'^   2 of 4\b'), 'menu selection count')
-    j.observe('inline-autocomplete', first and second, 'Down advances the menu footer from 1 of 4 to 2 of 4')
-    j.resize(58)
-    j.settle()
-    j.snap('truncated menu descriptions')
-    clipped = j.find_rows(r'^ [ ▸] report-gen +user · Generate a structured repor…\s*$')
-    j.observe('inline-autocomplete', len(clipped) == 1,
-              'At 58 columns a long description ends with … on its own menu row')
-    j.resize(140)
-    j.clear_editor()
-
-    j.type_text('$log-analyzer 和 $report-gen 尾')
-    j.snap('two-skill draft')
-    draft = ' >  log-analyzer 和  report-gen 尾'
-    bar = '   ◦ will load  log-analyzer · report-gen'
-    rows = j.rows()
-    cells = j.cells_of(bar)
-    j.observe('inline-composer', draft in rows and rows.count(bar) == 1 and rows.index(bar) > rows.index(draft)
-              and cells and not any(c.underscore for c in cells)
-              and j.fg_of('◦ will load', '◦ will load') == {'546070'}
-              and j.fg_of('log-analyzer', '◦ will load') == j.fg_of('report-gen', '◦ will load') == {'8492a6'}
-              and j.fg_of('·', '◦ will load') == {'3c4555'},
-              'A single muted, unadorned ◦ will load  log-analyzer · report-gen bar sits below the editor')
-    j.clear_editor()
-    j.type_text('$release-check')
-    j.snap('manual skill bar')
-    j.observe('inline-composer', '   ◦ will load  release-check (manual)' in j.rows()
-              and j.fg_of('(manual)', '◦ will load') == {'8a7858'},
-              'The bar marks release-check with a muted (manual) suffix')
-    j.clear_editor()
+    check_menu(j)
+    check_active_bar(j)
 
     j.command('/inline-skills style chip')
     j.settle()
+    chip_start = len(j.raw)
     j.type_text('芯片 $log-analyzer 尾')
     j.snap('chip surface')
     before = j.cell_before(' log-analyzer', '芯片')
     after = j.cell_after(' log-analyzer', '芯片')
     j.observe('inline-config', ' > 芯片  log-analyzer 尾' in j.rows()
               and j.bg_of(' log-analyzer', '芯片') == {resolve_theme_color('antigravity-ui', 'selectedBg')} == {'26354d'}
+              and b'\x1b[49m' in j.raw[chip_start:] and styled_name(j, j.cells_of('log-analyzer', '芯片'), 'composer')
               and before is not None and after is not None and before.bg == after.bg == 'default',
               'style chip applies selectedBg #26354d across the hidden sigil and name, then restores the composer surface')
     j.clear_editor()
@@ -632,9 +562,7 @@ def antigravity_editor(j):
     j.clear_editor()
     j.command('/inline-skills style fg')
     j.settle()
-    j.type_text('先用$lo', per_char=True)
-    j.observe('inline-cjk', j.wait_quiet(lambda: ' > 先用$lo' in j.rows() and j.find_rows(menu), 'Han-adjacent menu'),
-              'Typing 先用$lo after Han characters opens the Antigravity skill menu')
+    query(j, '先用$', ESC, 'Han-adjacent menu')
     j.clear_editor()
 
 
@@ -642,7 +570,8 @@ def antigravity_strip(j, text, names):
     line = ' ▎ > ' + text
     pattern = '^' + re.escape(line) + r'\s*$'
     matches = j.find_rows(pattern)
-    j.observe('inline-transcript', len(matches) == 1 and antigravity_names(j, pattern, names, sent=True),
+    styles = all(styled_name(j, j.cells_of(name, pattern), 'sent') for name in names)
+    j.observe('inline-transcript', len(matches) == 1 and styles,
               f'Razor Strip shows {text!r} with italic, underlined #d0e2fb names and no sigils')
     if not matches:
         return
@@ -652,36 +581,6 @@ def antigravity_strip(j, text, names):
     j.observe('inline-transcript', not gaps,
               f'Razor Strip #232934 covers the rail through column {j.screen.columns - 2} for {text!r}'
               + (f' (first gap at column {gaps[0]})' if gaps else ''))
-
-
-def antigravity_card(j, sent_text):
-    summary = '• Loaded 2 skills  log-analyzer · report-gen  (ctrl+o to expand)'
-    names = ['log-analyzer', 'report-gen']
-    pattern = r'^\s*' + re.escape(summary) + r'\s*$'
-    j.observe('inline-transcript', len(j.find_rows(pattern)) == 1 and antigravity_names(j, pattern, names),
-              'The collapsed Loaded 2 skills card shows the expand hint and both names styled like the editor')
-    card_above_bubble(j, pattern, '▎ > ' + sent_text, 'Antigravity')
-    j.keys(CTRL_O, 'Ctrl+O expands the activation card')
-    header = ' • Loaded 2 skills  (ctrl+o to collapse)'
-    # A PTY read can stop midway through the first path. Wait for Pi's notice below the transcript.
-    j.wait(lambda: header in j.rows() and 'Tool output: expanded' in j.view(), 'expanded activation card')
-    rows = j.rows()
-    top = rows.index(header)
-    for offset, name in enumerate(names, 1):
-        prefix = ('   └ ' if offset == 1 else '     ') + name + '  '
-        size = len(f'# {name}\n\n{SKILLS[name][1]}'.encode())
-        match = re.fullmatch(re.escape(prefix) + rf'(.+) · {size} B', rows[top + offset])
-        location = str(j.skill_path(name))
-        j.observe('inline-transcript', match is not None and match[1].endswith(f'/{name}/SKILL.md')
-                  and (match[1] == location or (match[1].startswith('…/') and location.endswith(match[1][1:])))
-                  and antigravity_names(j, '^' + re.escape(prefix), [name]),
-                  f'Expanded row {offset} aligns {name} at column 5 with its path and {size} B on one line')
-    bubble = ' ▎ > ' + sent_text
-    j.observe('inline-transcript', bubble in rows and rows.index(bubble) > top + 2
-              and not any(rows[top + 3:rows.index(bubble)]),
-              'No orphaned path or size wraps below the two details')
-    j.keys(CTRL_O, 'Ctrl+O collapses the activation card')
-    j.wait(lambda: bool(j.find_rows(pattern)), 'collapsed activation card')
 
 
 def antigravity_case(j):
@@ -694,13 +593,20 @@ def antigravity_case(j):
     submit_multi_and_check_injection(j)
     sent_text = '先用log-analyzer分析，再用report-gen总结'
     antigravity_strip(j, sent_text, ['log-analyzer', 'report-gen'])
-    antigravity_card(j, sent_text)
+    body = j.cells_of('分析', '^ ▎ > 先用')
+    j.observe('inline-transcript', body and all(c.fg == resolve_theme_color('antigravity-ui', 'userMessageText')
+              and not (c.underscore or c.italics) for c in body), 'Ordinary text after a mention restores userMessageText')
+    check_card(j, 'CJK', ' ▎ > ' + sent_text, {'log-analyzer': ('55 B', 6), 'report-gen': ('54 B', 6)})
     j.submit_and_settle(BOLD, label='bold prompt')
     antigravity_strip(j, '只用 log-analyzer 检查 加粗', ['log-analyzer'])
     bold = j.cells_of('加粗', r'^ ▎ > 只用 ')
     j.observe('inline-transcript', bool(bold) and all(c.bold for c in bold),
               'Trailing **加粗** renders bold without inline LaTeX corruption')
+    check_card(j, 'single', ' ▎ > 只用 log-analyzer 检查 加粗', {'log-analyzer': ('55 B', 6)})
+    manual_card(j, 'truecolor')
+    mixed_card(j, 'truecolor')
     j.stop()
+    check_fallbacks(j)
 
 
 CASES = {
@@ -739,8 +645,8 @@ def main():
     parser.add_argument('--case', action='append', choices=[*CASES, 'all'], default=None)
     args = parser.parse_args()
     cases = list(CASES) if not args.case or 'all' in args.case else args.case
-    if 'stock' in cases and not (shutil.which('fd') or shutil.which('fdfind')):
-        parser.error("The stock case requires 'fd' or 'fdfind' on PATH for @- file completion.")
+    if any(c == 'stock' or c.startswith('antigravity-') for c in cases) and not (shutil.which('fd') or shutil.which('fdfind')):
+        parser.error("Stock and Antigravity cases require 'fd' or 'fdfind' on PATH for file completion.")
     modes = ['regular', 'fullscreen'] if args.mode == 'both' else [args.mode]
     results = [run_case(name, mode) for mode in modes for name in cases]
     EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)

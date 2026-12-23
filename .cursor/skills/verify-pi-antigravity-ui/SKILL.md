@@ -39,6 +39,12 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-ant
 
 [共享渲染旅程](../verify-pi-codex-ui/features/rendering.md)覆盖已挂载组件与新建组件的等价性，通过真实 Bash 输出验证折叠、缩放及会话恢复。
 
+改动技能菜单、草稿提及、技能栏、激活卡片或带技能的 Razor Strip 时，按 [Inline Skills 组合验收](../verify-pi-inline-skills/SKILL.md#drive)构建并运行两种加载顺序的普通和全屏模式。
+
+## Verification self-check
+
+选取旅程与汇报结果前，核对行为索引是否覆盖受影响的入口、结果与副作用，再确认截图、终端帧和事件能否揭示可能的错误。列出缺少证据的目标，补齐后重跑。
+
 ## Evidence and cleanup
 
 等待驱动退出后再用 `du`、`find` 等命令递归查看证据目录。宿主配置隔离检查会核对临时目录中 `unused-agent` 的访问时间，运行期间遍历目录可能触发误报。

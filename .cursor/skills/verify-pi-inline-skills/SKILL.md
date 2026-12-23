@@ -7,7 +7,7 @@ description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-ski
 
 ## Launch
 
-在仓库根目录安装依赖并构建全部插件。inline-skills 与三个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。运行 `stock` 时，Pi 的 `@-` 文件补全还需要 PATH 中的 `fd`（或 `fdfind`）。模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代，无需 API key。
+在仓库根目录安装依赖并构建全部插件。inline-skills 与三个主题插件都在构建时打入 `shared/ui` 代码，因此改动共享桥接后必须重新构建。终端驱动使用 Conda 环境 `codex-py312` 中的 `pyte==0.8.2`，PATH 需提供 `git` 与 `pnpm`。运行 `stock` 或两个 Antigravity case 时，Pi 文件补全还需要 PATH 中的 `fd`（或 `fdfind`）。模型边界由 [model-provider.ts](../../../test-support/terminal/model-provider.ts) 中的 `fauxProvider` 替代，无需 API key。
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
@@ -29,7 +29,7 @@ conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skil
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode regular --case stock
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode regular --case antigravity-theme-first --case antigravity-inline-first
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode both --case antigravity-theme-first --case antigravity-inline-first
 ```
 
 默认在 `regular` 与 `fullscreen` 两种模式下运行全部 case；`--mode` 选择单一模式，`--case` 可重复以挑选 case：
@@ -41,11 +41,11 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 | `duplicate` | inline-skills + `-e` 第二份副本 | 单一所有者与一次警告 |
 | `codex-theme-first` / `codex-inline-first` | codex-ui 与 inline-skills 两种顺序 | Codex 桥接 |
 | `claude-theme-first` / `claude-inline-first` | claude-code-ui 与 inline-skills 两种顺序 | Claude 桥接 |
-| `antigravity-theme-first` / `antigravity-inline-first` | antigravity-ui 与 inline-skills 两种顺序 | [Quiet Swiss 菜单、草稿和技能栏、满宽 Razor Strip、激活卡片](features/theme-bridge.md#antigravity) |
+| `antigravity-theme-first` / `antigravity-inline-first` | antigravity-ui 与 inline-skills 两种顺序 | [Prism Thread 菜单与激活卡片、草稿、技能栏和满宽 Razor Strip](features/theme-bridge.md#antigravity) |
 
 每个 case 都把插件 `pnpm pack` 成 tarball、解包后用原生 `pi install` 注册，并核对 `settings.json` 的 `packages` 顺序。测试 Skill 默认写入隔离的 `<agent>/skills/<name>/SKILL.md`（`log-analyzer`、`report-gen`、`release-check`（`disable-model-invocation: true`）、`temp-guide`）。两个 Antigravity case 在隔离的配置中信任临时工作区，将 `temp-guide` 放在 `workspace/.pi/skills/` 下以验证 `project` 标签。
 
-所有交互都通过真实按键和 CLI 参数完成，覆盖 `$`/`＄`/`￥` 输入、方向键、Enter/Tab/Esc/Backspace、bracketed paste、Alt+Enter、Ctrl+O、`/inline-skills ...`、`--continue`、`--fork`。断言与用户承诺的对应关系见 [Feature map](features/README.md)。
+交互通过真实按键、鼠标报告和 CLI 参数完成。每个 Antigravity case 依次启动真彩色、256 色与 `NO_COLOR=1` 三个 Pi 进程。全屏模式额外发送鼠标滚轮、按下和释放事件。断言与用户承诺的对应关系见 [Feature map](features/README.md)。
 
 ## Evidence
 
@@ -53,11 +53,16 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 
 - `journey.json`：按 feature ID 标注的全部断言、每次按键（字节与时间）、命名帧（文本、尺寸、逐单元格样式）、安装命令与进程清理状态。
 - `terminal-<n>.ansi`：每次 Pi 启动的原始 PTY 字节流，可用于复查 SGR 序列。
+- Antigravity 帧的 `underlines` 按 `[行, 列, RGB]` 记录带下划线的单元格，坐标从 0 开始，普通下划线的颜色为 `null`。按 `process` 选择对应的 ANSI 文件，按 `rawOffset` 定位帧末尾。
 - `events.json`：faux provider 记录的 `request`（模型实际收到的完整上下文）、`commands`、`themes`、`agent_settled` 等事件，由 [live_event_records.py](../../../test-support/terminal/live_event_records.py) 读取。
 - `agent/`、`sessions/`、`workspace/`：清理前复制出的 Pi 配置、会话 JSONL（含 `inline-skills/activation` 条目）与工作区。
 - `pack-*`、`install-*`、`doctor-*.json`、失败时的 `failure.txt`。
 
 每轮运行结束还会写 `.tmp/verify-pi-inline-skills/summary-<ns>.json`，汇总各 case/模式的通过数与失败断言。证明标准：只走真实用户路径，不调用插件内部 setter；同时核对屏幕、模型请求与会话文件三方面的副作用。失败断言不得通过放宽断言来“修复”；先判断是产品缺陷还是驱动问题，产品缺陷连同证据交给实现方。
+
+## Verification self-check
+
+选取旅程和汇报前，先核对功能图是否包含本次所有入口、结果与副作用，再检查实际证据能否区分正确行为和可能的错误。例如菜单渐变应看逐列下划线，注入顺序应看模型请求和会话。缺证据的目标单独列出，补齐后重跑。
 
 ## Cleanup
 
@@ -70,4 +75,5 @@ rm -rf .tmp/verify-pi-inline-skills
 ## Helpers
 
 - [verify.py](scripts/verify.py)：入口，`--mode regular|fullscreen|both`、`--case <name>`（可重复，或 `all`）。退出码 0 表示所选 case 全部通过。
+- [antigravity.py](scripts/antigravity.py)：Antigravity 组合的键鼠交互、宽度边界、逐列颜色、字节量表和降级显示。
 - [inline_journey.py](scripts/inline_journey.py)：在 [pty_journey.py](../../../test-support/terminal/pty_journey.py) 的 `PtyJourney` 之上增加证据目录迁移、多包按序安装、Skill 夹具、CJK 宽字符列映射（`line_text_cols`）、颜色采样（`fg_of`、`bg_of`、`cell_after`）、模型请求与会话读取，以及期望注入文本构造（`expected_injection`）。

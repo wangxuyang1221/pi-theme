@@ -10,4 +10,4 @@
 | [Configuration command](configuration.md) | `inline-config` | `stock`、`nocolor`、[Antigravity 样式切换](theme-bridge.md#antigravity) |
 | [Theme bridge and duplicates](theme-bridge.md) | `inline-theme-bridge`、`inline-duplicate`、`inline-lifecycle` | `codex-theme-first`、`codex-inline-first`、`claude-theme-first`、`claude-inline-first`、`antigravity-theme-first`、`antigravity-inline-first`、`duplicate`、`stock` |
 
-所有 case 默认在普通（regular）与全屏（fullscreen）两种 TUI 模式各跑一次，运行方式见 [Drive](../SKILL.md#drive)。
+所有 case 默认在普通（regular）与全屏（fullscreen）两种 TUI 模式各跑一次，运行方式见 [Drive](../SKILL.md#drive)。[Antigravity 组合](theme-bridge.md#antigravity)在两种加载顺序下覆盖 Prism Thread、三种颜色模式和异常技能状态。只安装主题时运行[独立终端旅程](../../verify-pi-antigravity-ui/features/terminal.md)。

@@ -2,6 +2,7 @@ import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   foregroundAnsi,
   rgbColor,
+  stripTerminalSequences,
   visibleWidth,
   type AutocompleteItem,
   type Component,
@@ -21,30 +22,66 @@ import {
   colorModeOf,
   fitText,
   isNoColor,
+  rgbFg,
   type ColorMode,
   type RgbTuple,
 } from "./palette.js";
 
+// Editor canvas background used to soften Prism Thread meter fills into the dark surface.
+const CANVAS_RGB: RgbTuple = [18, 21, 27];            // #12151b
+
+// Prism Thread refraction stops for dropdown and Loaded card underlines and byte meters.
+const PRISM_COOL: readonly RgbTuple[] = [
+  [120, 196, 250],  // #78c4fa
+  [66, 133, 244],   // #4285f4
+  [124, 116, 228],  // #7c74e4
+  [178, 142, 232],  // #b28ee8
+];
+const PRISM_WARM: readonly RgbTuple[] = [
+  [234, 198, 88],   // #eac658
+  [242, 146, 46],   // #f2922e
+  [236, 104, 84],   // #ec6854
+];
+
+// Prism Thread token & meter tones.
+const PRISM_MENU_SELECTED_FG: RgbTuple = [245, 247, 250];  // #f5f7fa
+const PRISM_CARD_NAME_FG: RgbTuple = [219, 230, 248];      // #dbe6f8
+const PRISM_SEP_FG: RgbTuple = [102, 115, 138];            // #66738a
+const METER_TRACK_RGB: RgbTuple = [44, 51, 62];            // #2c333e
+
+// Prism Thread dropdown row & footer tones.
+const MENU_UNSELECTED_NAME_FG: RgbTuple = [138, 149, 165]; // #8a95a5
+const MENU_SELECTED_DESC_FG: RgbTuple = [202, 211, 222];   // #cad3de
+const MENU_UNSELECTED_DESC_FG: RgbTuple = [110, 122, 138]; // #6e7a8a
+const MENU_UNSELECTED_SCOPE_FG: RgbTuple = [79, 90, 107];  // #4f5a6b
+const MENU_COUNT_CUR_FG: RgbTuple = [154, 164, 178];       // #9aa4b2
+const MENU_KEY_FG: RgbTuple = [125, 136, 153];             // #7d8899
+const MENU_HINT_FG: RgbTuple = [77, 88, 106];              // #4d586a
+
+// Scope badge tints on the selected dropdown row.
+const SCOPE_MINT_FG: RgbTuple = [109, 198, 148];           // #6dc694
+const SCOPE_SKY_FG: RgbTuple = [103, 185, 244];            // #67b9f4
+const SCOPE_AMBER_FG: RgbTuple = [242, 184, 75];           // #f2b84b
+const SCOPE_VIOLET_FG: RgbTuple = [168, 146, 227];         // #a892e3
+
 // Quiet, low-contrast tones for the below-editor receipt so it stays subordinate to the draft.
-const BAR_PREFIX_FG: RgbTuple = [84, 96, 112];      // #546070
-const BAR_NAME_FG: RgbTuple = [132, 146, 166];      // #8492a6
-const BAR_MANUAL_FG: RgbTuple = [138, 120, 88];     // #8a7858
-const BAR_SEP_FG: RgbTuple = [60, 69, 85];          // #3c4555
+const BAR_LEAD_FG: RgbTuple = [66, 76, 96];                // #424c60
+const BAR_LABEL_FG: RgbTuple = [70, 80, 97];               // #465061
+const BAR_NAME_FG: RgbTuple = [92, 103, 121];              // #5c6779
+const BAR_MANUAL_FG: RgbTuple = [122, 106, 78];            // #7a6a4e
+const BAR_SEP_FG: RgbTuple = [46, 53, 66];                 // #2e3542
 
-// Quiet Swiss autocomplete dropdown tones.
-const SWISS_DIM_FG: RgbTuple = [88, 100, 116];      // #586474
-const SWISS_PROJ_DIM: RgbTuple = [84, 146, 114];    // #549272
-const SOFT_DESC_FG: RgbTuple = [202, 211, 222];     // #cad3de
-
-// Editor and transcript card skill token tones (soft ice italic + neutral slate gray underline).
-const PUNCT_DIM_FG: RgbTuple = [96, 108, 124];      // #606c7c
-const SOFT_ICE_FG: RgbTuple = [200, 220, 248];      // #c8dcf8
-const EDITOR_GRAY_UL: RgbTuple = [94, 106, 122];    // #5e6a7a
+// Editor skill token tones (soft ice italic + neutral slate gray underline).
+const PUNCT_DIM_FG: RgbTuple = [96, 108, 124];             // #606c7c
+const SOFT_ICE_FG: RgbTuple = [200, 220, 248];             // #c8dcf8
+const EDITOR_GRAY_UL: RgbTuple = [94, 106, 122];           // #5e6a7a
 
 // Sent Razor Strip (#232934 surface) calibrated tones.
-const SENT_ICE_FG: RgbTuple = [208, 226, 251];      // #d0e2fb
-const SENT_PUNCT_FG: RgbTuple = [110, 124, 144];    // #6e7c90
-const SENT_GRAY_UL: RgbTuple = [118, 132, 152];     // #768498
+const SENT_ICE_FG: RgbTuple = [208, 226, 251];             // #d0e2fb
+const SENT_PUNCT_FG: RgbTuple = [110, 124, 144];           // #6e7c90
+const SENT_GRAY_UL: RgbTuple = [118, 132, 152];            // #768498
+
+const METER_CELLS = 6;
 
 function fgSeq(rgb: RgbTuple, mode: ColorMode): string {
   return foregroundAnsi(rgbColor(rgb[0], rgb[1], rgb[2]), mode);
@@ -57,6 +94,61 @@ function underlineColorSeq(rgb: RgbTuple, mode: ColorMode): string {
 
 function isSeparatorChar(ch: string): boolean {
   return ch === "-" || ch === "_" || ch === ".";
+}
+
+function mixRgb(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * t),
+    Math.round(a[1] + (b[1] - a[1]) * t),
+    Math.round(a[2] + (b[2] - a[2]) * t),
+  ];
+}
+
+function gradientAt(stops: readonly RgbTuple[], t: number): RgbTuple {
+  if (stops.length === 1) return stops[0]!;
+  const clamped = Math.min(1, Math.max(0, t));
+  const scaled = clamped * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(scaled));
+  return mixRgb(stops[idx]!, stops[idx + 1]!, scaled - idx);
+}
+
+function padTo(styled: string, width: number): string {
+  return styled + " ".repeat(Math.max(0, width - visibleWidth(styled)));
+}
+
+/**
+ * Truncate plain text to `width` columns with an ellipsis while stripping any `\x1b[0m`
+ * resets injected by `fitToWidth`/`truncateToWidth`, so downstream per-character or
+ * wrapped foreground styling never splits CSI sequences or loses color on the ellipsis.
+ */
+function fitPlainText(text: string, width: number): string {
+  return stripTerminalSequences(fitText(text, width, { ellipsis: "…" }));
+}
+
+function renderPrismToken(
+  text: string,
+  options: {
+    readonly manualOnly: boolean;
+    readonly surface: "menu" | "card";
+    readonly mode: ColorMode;
+    readonly noColor: boolean;
+  },
+): string {
+  const plain = stripTerminalSequences(text);
+  if (!plain || options.noColor) return plain;
+  const stops = options.manualOnly ? PRISM_WARM : PRISM_COOL;
+  const baseFg = options.surface === "menu" ? PRISM_MENU_SELECTED_FG : PRISM_CARD_NAME_FG;
+  const chars = [...plain];
+  let out = "";
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]!;
+    const t = chars.length <= 1 ? 0 : i / (chars.length - 1);
+    const fg = fgSeq(isSeparatorChar(ch) ? PRISM_SEP_FG : baseFg, options.mode);
+    const ul = underlineColorSeq(gradientAt(stops, t), options.mode);
+    const ulOff = ul ? "\x1b[59m\x1b[24m" : "\x1b[24m";
+    out += `${fg}\x1b[4m${ul}${ch}${ulOff}\x1b[39m`;
+  }
+  return out;
 }
 
 /**
@@ -195,8 +287,33 @@ function isSkillAutocomplete(view: GuardedAutocompleteView): boolean {
   );
 }
 
+function scopeTint(it: ParsedSkillItem): RgbTuple {
+  if (it.inUse) return SCOPE_MINT_FG;
+  if (it.manual) return SCOPE_AMBER_FG;
+  if (it.scope === "project") return SCOPE_MINT_FG;
+  if (it.scope === "user") return SCOPE_SKY_FG;
+  return SCOPE_VIOLET_FG;
+}
+
+function scopeWord(it: ParsedSkillItem): string {
+  if (it.inUse) return "in use";
+  if (it.manual) return "manual";
+  return it.scope || "skill";
+}
+
+function renderKeyHints(
+  paint: ReturnType<typeof agPaint>,
+  width: number,
+  pairs: readonly (readonly [string, string])[],
+): string {
+  const used = width >= 60 ? pairs : pairs.slice(1);
+  return used
+    .map(([key, word]) => `${paint.rgb(MENU_KEY_FG, key)} ${paint.rgb(MENU_HINT_FG, word)}`)
+    .join("   ");
+}
+
 /**
- * Render the Quiet Swiss skill autocomplete dropdown aligned to Antigravity's `>` prompt axis.
+ * Render the Prism Thread skill autocomplete dropdown aligned to Antigravity's `>` prompt axis.
  * Returns `undefined` for non-skill menus (`/` commands, `@` files) so host rows render unchanged.
  */
 export function renderAntigravitySkillDropdown(
@@ -209,77 +326,49 @@ export function renderAntigravitySkillDropdown(
   if (safeWidth < 20) return undefined;
 
   const paint = agPaint(theme);
-  const visibleSlice = view.items.slice(view.startIndex, view.endIndex);
-  const items = visibleSlice.map(parseSkillItem);
-  const total = view.items.length;
-  const currentNum = view.selectedIndex + 1;
+  const mode = paint.colorMode;
+  const noColor = paint.noColor;
+  const items = view.items.slice(view.startIndex, view.endIndex).map(parseSkillItem);
+  const widestName = items.reduce((max, it) => Math.max(max, visibleWidth(it.bareName)), 0);
+  const nameColW = Math.min(Math.max(12, widestName), Math.max(12, Math.min(24, Math.floor(safeWidth * 0.3))));
+  const showScope = safeWidth >= 54;
+  const scopeColW = showScope ? 8 : 0;
 
   const lines: string[] = [];
-  const widestName = items.reduce((max, it) => Math.max(max, visibleWidth(it.bareName)), 0);
-  const nameColW = Math.min(Math.max(12, widestName), Math.max(12, Math.min(24, Math.floor(safeWidth * 0.30))));
-  const showScope = safeWidth >= 54;
-  const scopeColW = 7; // fits "project"
-  const rightMargin = safeWidth >= 40 ? 2 : 1;
-
-  for (let idx = 0; idx < items.length; idx++) {
-    const it = items[idx]!;
+  items.forEach((it, idx) => {
     const selected = view.startIndex + idx === view.selectedIndex;
-    const marker = selected ? paint.fg("borderAccent", "▸") : " ";
-    const clippedName = fitText(it.bareName, nameColW, { ellipsis: "…" });
+    const rail = selected ? paint.fg("borderAccent", "▎") : " ";
+    const clippedName = fitPlainText(it.bareName, nameColW);
     const nameStyled = selected
-      ? paint.bold(paint.fg("toolTitle", clippedName))
-      : paint.fg("muted", clippedName);
-    const namePad = " ".repeat(Math.max(0, nameColW - visibleWidth(nameStyled)));
-
-    let scopeSegment = "";
-    if (showScope) {
-      const rawLabel = it.inUse
-        ? "active"
-        : it.manual
-          ? "manual"
-          : (it.scope || "skill").slice(0, scopeColW);
-      const padded = rawLabel.padStart(scopeColW);
-      let styledLabel: string;
-      if (it.inUse) styledLabel = paint.fg("success", padded);
-      else if (it.manual) styledLabel = paint.fg("warning", padded);
-      else if (it.scope === "project") {
-        styledLabel = selected ? paint.fg("success", padded) : paint.rgb(SWISS_PROJ_DIM, padded);
-      } else {
-        styledLabel = selected ? paint.fg("accent", padded) : paint.rgb(SWISS_DIM_FG, padded);
-      }
-      scopeSegment = `  ${styledLabel} ${paint.fg("border", "·")}`;
-    }
-
-    const lead = ` ${marker} ${nameStyled}${namePad}${scopeSegment} `;
-    const leadW = visibleWidth(lead);
-    const descRoom = safeWidth - leadW - rightMargin;
-
-    let row: string;
-    if (descRoom >= 10 && it.description) {
-      const descClipped = fitText(it.description, descRoom, { ellipsis: "…" });
-      const descStyled = selected
-        ? paint.rgb(SOFT_DESC_FG, descClipped)
-        : paint.fg("dim", descClipped);
-      row = `${lead}${descStyled}`;
-    } else {
-      row = lead.trimEnd();
-    }
-
-    lines.push(fitText(row, safeWidth, { pad: true }));
-  }
-
-  const countText = paint.fg("dim", `${currentNum} of ${total}`);
-  const hints = safeWidth >= 54
-    ? paint.rgb(SWISS_DIM_FG, "  ·  ↑↓ move · tab insert · esc close")
-    : safeWidth >= 34
-      ? paint.rgb(SWISS_DIM_FG, "  ·  tab insert · esc close")
+      ? renderPrismToken(clippedName, { manualOnly: it.manual, surface: "menu", mode, noColor })
+      : paint.rgb(MENU_UNSELECTED_NAME_FG, clippedName);
+    const lead = ` ${rail} ${padTo(nameStyled, nameColW)}  `;
+    const descRoom = safeWidth - visibleWidth(lead) - (showScope ? scopeColW + 2 : 0) - 2;
+    const desc = descRoom >= 8 && it.description
+      ? paint.rgb(
+        selected ? MENU_SELECTED_DESC_FG : MENU_UNSELECTED_DESC_FG,
+        fitPlainText(it.description, descRoom),
+      )
       : "";
-  lines.push(fitText(`   ${countText}${hints}`, safeWidth, { ellipsis: "…", pad: true }));
+    let row = `${lead}${desc}`;
+    if (showScope) {
+      const word = fitPlainText(scopeWord(it), scopeColW);
+      const scope = paint.rgb(selected ? scopeTint(it) : MENU_UNSELECTED_SCOPE_FG, word);
+      row = `${padTo(row, safeWidth - 2 - visibleWidth(word))}${scope}`;
+    }
+    lines.push(fitText(row, safeWidth, { pad: true }));
+  });
+
+  const count = `${paint.rgb(MENU_COUNT_CUR_FG, String(view.selectedIndex + 1))}${paint.rgb(MENU_HINT_FG, ` / ${view.items.length}`)}`;
+  const hints = safeWidth >= 40
+    ? `     ${renderKeyHints(paint, safeWidth, [["↑↓", "move"], ["tab", "insert"], ["esc", "close"]])}`
+    : "";
+  lines.push(fitText(`   ${count}${hints}`, safeWidth, { ellipsis: "…", pad: true }));
 
   return { lines, itemCount: items.length };
 }
 
-/** Render the quiet, subdued `◦ will load` bar below the editor. */
+/** Render the quiet, subdued `·  will load` bar below the editor. */
 export function renderAntigravityActiveSkillsBar(options: {
   theme: Theme;
   width: number;
@@ -289,42 +378,63 @@ export function renderAntigravityActiveSkillsBar(options: {
   const safeWidth = normalizeWidth(width);
   if (safeWidth < 24 || mentions.length === 0) return [];
   const paint = agPaint(theme);
+  // Two clear cells after the lead glyph keep narrow-bearing glyphs from crowding the label.
+  const head = `${paint.rgb(BAR_LEAD_FG, "·")}  ${paint.rgb(BAR_LABEL_FG, "will load")}`;
 
   if (safeWidth < 48) {
-    const lead = paint.rgb(BAR_PREFIX_FG, "◦ will load");
     const count = paint.rgb(BAR_NAME_FG, `${mentions.length} skill${mentions.length > 1 ? "s" : ""}`);
-    return [fitText(`   ${lead}  ${count}`, safeWidth, { ellipsis: "…" })];
+    return [fitText(`   ${head}   ${count}`, safeWidth, { ellipsis: "…" })];
   }
 
-  const lead = paint.rgb(BAR_PREFIX_FG, "◦ will load");
-  const sep = paint.rgb(BAR_SEP_FG, " · ");
+  const sep = paint.rgb(BAR_SEP_FG, "  ·  ");
   const names = mentions
-    .map((m) => paint.rgb(BAR_NAME_FG, m.name) + (m.manualOnly ? paint.rgb(BAR_MANUAL_FG, " (manual)") : ""))
+    .map((m) => (m.manualOnly
+      ? paint.rgb(BAR_MANUAL_FG, `${m.name} (manual)`)
+      : paint.rgb(BAR_NAME_FG, m.name)))
     .join(sep);
-  return [fitText(`   ${lead}  ${names}`, safeWidth, { ellipsis: "…" })];
+  return [fitText(`   ${head}   ${names}`, safeWidth, { ellipsis: "…" })];
 }
 
-function renderSyncedTranscriptSkill(name: string, theme: Theme): string {
-  if (isNoColor()) return name;
-  const mode = colorModeOf(theme);
-  const ulColor = underlineColorSeq(EDITOR_GRAY_UL, mode);
-  const textFg = fgSeq(SOFT_ICE_FG, mode);
-  const punctFg = fgSeq(PUNCT_DIM_FG, mode);
+function formatTranscriptStatus(
+  paint: ReturnType<typeof agPaint>,
+  skill: TranscriptSkillSummary,
+  formatBytes: (bytes: number) => string,
+): string {
+  if (skill.status === "unreadable") return paint.fg("error", "✕ unreadable");
+  if (skill.status === "omitted") return paint.fg("warning", `⚠ ${formatBytes(skill.bytes)}`);
+  return paint.fg("dim", formatBytes(skill.bytes));
+}
 
+function renderBytesMeter(options: {
+  readonly bytes: number;
+  readonly maxBytes: number;
+  readonly manualOnly: boolean;
+  readonly unreadable: boolean;
+  readonly mode: ColorMode;
+  readonly noColor: boolean;
+}): string {
+  const effectiveBytes = options.unreadable ? 0 : Math.max(0, options.bytes);
+  const filled = effectiveBytes <= 0
+    ? 0
+    : Math.max(1, Math.min(METER_CELLS, Math.round((effectiveBytes / Math.max(1, options.maxBytes)) * METER_CELLS)));
+
+  if (options.noColor) {
+    return `${"━".repeat(filled)}${"─".repeat(METER_CELLS - filled)}`;
+  }
+
+  const stops = options.manualOnly ? PRISM_WARM : PRISM_COOL;
   let out = "";
-  for (const ch of name) {
-    const isSep = isSeparatorChar(ch);
-    const fg = isSep ? punctFg : textFg;
-    const italicOn = isSep ? "" : "\x1b[3m";
-    const italicOff = isSep ? "" : "\x1b[23m";
-    out += `${italicOn}${fg}\x1b[4m${ulColor}${ch}\x1b[59m\x1b[24m${italicOff}\x1b[39m`;
+  for (let i = 0; i < METER_CELLS; i++) {
+    out += i < filled
+      ? rgbFg(mixRgb(gradientAt(stops, i / (METER_CELLS - 1)), CANVAS_RGB, 0.25), "━", options.mode, false)
+      : rgbFg(METER_TRACK_RGB, "━", options.mode, false);
   }
   return out;
 }
 
 /**
- * Render the `• Loaded N skill(s)` activation transcript card with skill names synced
- * to the soft ice italic + neutral gray underline treatment and single-line path ellipsis on expand.
+ * Render the Prism Thread `• Loaded N skill(s)` activation transcript card with gradient-underlined
+ * skill names, relative byte-size meters, and single-line middle-ellipsized paths on expand.
  */
 export function renderAntigravityTranscriptCard(options: {
   theme: Theme;
@@ -339,44 +449,50 @@ export function renderAntigravityTranscriptCard(options: {
       const { theme, skills, expanded, expandHintText, formatBytes } = options;
       const safeWidth = normalizeWidth(width);
       if (safeWidth === 0) return [];
+
       const paint = agPaint(theme);
+      const mode = paint.colorMode;
+      const noColor = paint.noColor;
       const hint = expandHintText ? `  ${paint.fg("dim", expandHintText)}` : "";
-      const lines: string[] = [];
-
-      const formatStatus = (s: TranscriptSkillSummary): string => {
-        if (s.status === "unreadable") return paint.fg("error", "✕ unreadable");
-        if (s.status === "omitted") return paint.fg("warning", `⚠ ${formatBytes(s.bytes)}`);
-        return paint.fg("dim", formatBytes(s.bytes));
-      };
-
       const countText = `Loaded ${skills.length} skill${skills.length > 1 ? "s" : ""}`;
-      const sep = paint.fg("dim", " · ");
-      const styledNames = skills.map((s) => renderSyncedTranscriptSkill(s.name, theme)).join(sep);
+      const head = ` ${paint.fg("accent", "•")} ${paint.bold(paint.fg("text", countText))}`;
+      const renderName = (name: string, manualOnly: boolean) =>
+        renderPrismToken(name, { manualOnly, surface: "card", mode, noColor });
 
       if (!expanded) {
-        lines.push(fitText(
-          ` ${paint.fg("accent", "•")} ${paint.bold(paint.fg("text", countText))}  ${styledNames}${hint}`,
-          safeWidth,
-          { ellipsis: "…" },
-        ));
-      } else {
-        lines.push(fitText(
-          ` ${paint.fg("accent", "•")} ${paint.bold(paint.fg("text", countText))}${hint}`,
-          safeWidth,
-          { ellipsis: "…" },
-        ));
-        skills.forEach((s, idx) => {
-          const branch = idx === 0 ? "   └ " : "     ";
-          const lead = `${paint.fg("dim", branch)}${renderSyncedTranscriptSkill(s.name, theme)}`;
-          const manual = s.manualOnly ? paint.rgb(BAR_MANUAL_FG, " · manual") : "";
-          const tail = ` ${paint.fg("dim", "·")} ${formatStatus(s)}${manual}`;
-          const roomForPath = safeWidth - visibleWidth(lead) - visibleWidth(tail) - 2;
-          const rawPath = formatHomePath(s.location, process.env.HOME);
-          const pathText = roomForPath >= 12 ? middleEllipsis(rawPath, roomForPath) : "";
-          const row = pathText ? `${lead}  ${paint.fg("muted", pathText)}${tail}` : `${lead}${tail}`;
-          lines.push(fitText(row, safeWidth, { ellipsis: "…" }));
-        });
+        const styledNames = skills.map((s) => renderName(s.name, s.manualOnly)).join(paint.fg("dim", " · "));
+        return [fitText(`${head}  ${styledNames}${hint}`, safeWidth, { ellipsis: "…" })];
       }
+
+      const lines = [fitText(`${head}${hint}`, safeWidth, { ellipsis: "…" })];
+      const maxBytes = skills.reduce((max, s) => Math.max(max, s.status === "unreadable" ? 0 : Math.max(0, s.bytes)), 0);
+      const statuses = skills.map((s) => formatTranscriptStatus(paint, s, formatBytes));
+      const statusW = Math.max(8, ...statuses.map((st) => visibleWidth(st)));
+      const maxNameW = Math.max(1, skills.reduce((max, s) => Math.max(max, visibleWidth(s.name)), 0));
+      // Reserve columns for branch (5), separators (4), byte meter (6), and status so narrow widths
+      // truncate the skill name first rather than clipping the meter or error/byte status.
+      const fixedLeadCols = 5 + 2 + METER_CELLS + 2 + statusW;
+      const nameW = Math.max(1, Math.min(28, maxNameW, safeWidth - fixedLeadCols));
+
+      skills.forEach((s, idx) => {
+        const branch = paint.fg("border", idx === skills.length - 1 ? "   └ " : "   ├ ");
+        const clippedName = fitPlainText(s.name, nameW);
+        const meter = renderBytesMeter({
+          bytes: s.bytes,
+          maxBytes,
+          manualOnly: s.manualOnly,
+          unreadable: s.status === "unreadable",
+          mode,
+          noColor,
+        });
+        const prefix = `${branch}${padTo(renderName(clippedName, s.manualOnly), nameW)}  ${meter}  `;
+        const status = statuses[idx]!;
+        const room = safeWidth - visibleWidth(prefix) - statusW - 2;
+        const row = room >= 12
+          ? `${prefix}${padTo(status, statusW)}  ${paint.fg("muted", middleEllipsis(formatHomePath(s.location, process.env.HOME), room))}`
+          : `${prefix}${status}`;
+        lines.push(fitText(row, safeWidth, { ellipsis: "…" }));
+      });
       return lines;
     },
     invalidate() {

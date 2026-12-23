@@ -14,7 +14,7 @@
 
 ## Driving it with PTY
 
-`stock` 与六个主题组合共用 `submit_multi_and_check_injection` 和 `card_above_bubble`。原版 Pi、Codex 与 Claude 通过 `check_multi_render` 和 `check_bold_message` 核对转录。Antigravity 通过 `antigravity_strip` 和 `antigravity_card` 核对[条带与卡片](theme-bridge.md#antigravity)。
+`stock` 与六个主题组合共用 `submit_multi_and_check_injection`。原版 Pi、Codex 与 Claude 通过 `card_above_bubble`、`check_multi_render` 和 `check_bold_message` 核对转录。Antigravity 通过 `antigravity_strip` 和 [check_card](../scripts/antigravity.py) 核对[条带与卡片](theme-bridge.md#antigravity)，并用同一条消息的激活快照、量表和状态检查空正文、超预算及文件不可读。
 
 ## Gotchas
 
