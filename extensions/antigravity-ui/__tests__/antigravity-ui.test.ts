@@ -746,37 +746,90 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
   });
 });
 
-describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razor Strip, and Loaded card)", () => {
-  test("Quiet Swiss dropdown aligns bare names, scope badges, ellipsis truncation, and NO_COLOR=1", () => {
+describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention, bar, and Razor Strip)", () => {
+  test("Prism Thread dropdown renders rail, gradient underline, right-aligned scopes, width boundaries, 256color, and NO_COLOR=1", () => {
     const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const theme256 = themeModule.loadThemeFromPath(THEME_PATH, "256color");
     const view = {
       prefix: "$",
       items: [
         { value: "$release-check", label: "$release-check", description: "[project] · manual Run release checklist and version tagging verification." },
         { value: "$verify-aside", label: "$verify-aside", description: "[project] · (in use) Verify runtime invariants and UI layout." },
         { value: "$animation", label: "$animation", description: "[user] Offline video, motion graphics, and animated film production using code and 3D." },
+        { value: "$fallback", label: "$fallback", description: "Untagged custom skill without bracket scope." },
       ],
       selectedIndex: 0,
       maxVisible: 5,
       startIndex: 0,
-      endIndex: 3,
+      endIndex: 4,
     };
 
     const menu = renderAntigravitySkillDropdown(view, 92, theme);
     assert.ok(menu);
-    assert.equal(menu.itemCount, 3);
-    assert.equal(menu.lines.length, 4); // 3 items + footer
+    assert.equal(menu.itemCount, 4);
+    assert.equal(menu.lines.length, 5); // 4 items + footer
 
     const plain = menu.lines.map(stripTerminalSequences);
-    assert.ok(plain[0]!.startsWith(" ▸ release-check"));
+    assert.ok(plain[0]!.startsWith(" ▎ release-check"));
     assert.ok(!plain[0]!.includes("$release-check"), "dropdown omits repetitive $ prefix");
-    assert.ok(plain[0]!.includes("manual ·"));
-    assert.ok(plain[1]!.includes("active ·"));
-    assert.ok(plain[2]!.includes("user ·"));
-    assert.ok(plain[2]!.trimEnd().endsWith("…"), "long descriptions truncate with ellipsis");
-    assert.ok(plain[3]!.startsWith("   1 of 3"));
+    assert.ok(plain[0]!.trimEnd().endsWith("manual"), "selected manual row right-aligns manual scope");
+    assert.ok(plain[1]!.startsWith("   verify-aside"));
+    assert.ok(plain[1]!.trimEnd().endsWith("in use"), "in-use row right-aligns in use scope");
+    assert.ok(plain[2]!.trimEnd().endsWith("user"), "user row right-aligns user scope");
+    assert.ok(plain[2]!.includes("…"), "long descriptions truncate with ellipsis");
+    assert.ok(plain[3]!.trimEnd().endsWith("skill"), "missing bracket scope defaults to skill");
+    assert.ok(plain[4]!.startsWith("   1 / 4     ↑↓ move   tab insert   esc close"));
 
-    for (const width of [20, 36, 54, 92, 120]) {
+    // Selected manual row uses upright white text + warm Prism Thread gradient underline (no italic).
+    assert.ok(menu.lines[0]!.includes("\x1b[38;2;245;247;250m"));
+    assert.ok(menu.lines[0]!.includes("\x1b[38;2;102;115;138m"), "separator uses dimmed slate");
+    assert.ok(menu.lines[0]!.includes("\x1b[58;2;234;198;88m"), "manual selected name starts with warm gold underline");
+    assert.ok(menu.lines[0]!.includes("\x1b[58;2;236;104;84m"), "manual selected name ends with warm coral underline");
+    assert.equal(menu.lines[0]!.includes("\x1b[3m"), false, "Prism Thread dropdown name is upright");
+
+    // Selected regular row uses cool Prism Thread gradient underline.
+    const regularSelected = renderAntigravitySkillDropdown({ ...view, selectedIndex: 1 }, 92, theme);
+    assert.ok(regularSelected);
+    assert.ok(regularSelected.lines[1]!.includes("\x1b[58;2;120;196;250m"), "regular selected name starts with cool sky underline");
+    assert.ok(regularSelected.lines[1]!.includes("\x1b[58;2;178;142;232m"), "regular selected name ends with cool iris underline");
+    assert.ok(stripTerminalSequences(regularSelected.lines[4]!).startsWith("   2 / 4"));
+
+    // Unselected row tones match Prism Thread palette.
+    assert.ok(menu.lines[1]!.includes("\x1b[38;2;138;149;165m"));
+    assert.ok(menu.lines[1]!.includes("\x1b[38;2;110;122;138m"));
+    assert.ok(menu.lines[1]!.includes("\x1b[38;2;79;90;107m"));
+
+    // Scope boundary: 53 cols omits scope column, 54 cols shows it; footer hints adapt at 40/60.
+    const menu53 = renderAntigravitySkillDropdown(view, 53, theme);
+    assert.ok(menu53);
+    assert.equal(stripTerminalSequences(menu53.lines[0]!).trimEnd().endsWith("manual"), false);
+    assert.ok(stripTerminalSequences(menu53.lines[4]!).includes("tab insert   esc close"));
+    assert.equal(stripTerminalSequences(menu53.lines[4]!).includes("↑↓ move"), false);
+
+    const menu54 = renderAntigravitySkillDropdown(view, 54, theme);
+    assert.ok(menu54);
+    assert.ok(stripTerminalSequences(menu54.lines[0]!).trimEnd().endsWith("manual"));
+
+    const menu39 = renderAntigravitySkillDropdown(view, 39, theme);
+    assert.ok(menu39);
+    assert.equal(stripTerminalSequences(menu39.lines[4]!).trim(), "1 / 4");
+    // Narrow truncation of a selected Prism Thread name and adjacent description must not leak
+    // ANSI fragments or drop foreground color on the ellipsis.
+    const narrowSelectedPlain = stripTerminalSequences(menu39.lines[0]!);
+    assert.ok(narrowSelectedPlain.startsWith(" ▎ release-che…  Run release checkli…"));
+    assert.equal(narrowSelectedPlain.includes("[0m"), false);
+    assert.equal(narrowSelectedPlain.includes("[59m"), false);
+    assert.equal(menu39.lines[0]!.includes("\x1b[0m"), false, "truncated selected name/desc keeps clean SGR without full reset");
+
+    const menu40 = renderAntigravitySkillDropdown(view, 40, theme);
+    assert.ok(menu40);
+    assert.ok(stripTerminalSequences(menu40.lines[0]!).startsWith(" ▎ release-che…  Run release checklis…"));
+    assert.equal(menu40.lines[0]!.includes("\x1b[0m"), false);
+
+    // Unselected truncated description and truncated custom scope also keep clean foreground without `\x1b[0m`.
+    assert.equal(menu.lines[2]!.includes("\x1b[0m"), false);
+
+    for (const width of [20, 36, 53, 54, 60, 92, 120]) {
       const rendered = renderAntigravitySkillDropdown(view, width, theme);
       assert.ok(rendered);
       for (const line of rendered.lines) {
@@ -784,26 +837,46 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
       }
     }
 
-    // Non-skill prefixes fall back to host SelectList rendering.
+    // All three skill sigils trigger Prism Thread menu; non-skill prefixes fall back to host rendering.
+    for (const prefix of ["$", "＄", "￥"]) {
+      assert.ok(renderAntigravitySkillDropdown({ ...view, prefix }, 80, theme));
+    }
     assert.equal(renderAntigravitySkillDropdown({ ...view, prefix: "/" }, 92, theme), undefined);
+    assert.equal(renderAntigravitySkillDropdown({ ...view, prefix: "@" }, 92, theme), undefined);
+    assert.equal(renderAntigravitySkillDropdown(view, 19, theme), undefined);
 
-    // Ordinary descriptions beginning with "manually..." are not misparsed as a `manual` tag.
-    const manualDescMenu = renderAntigravitySkillDropdown(
+    // Ordinary descriptions beginning with "manually..." are not misparsed as a `manual` tag,
+    // and overly long custom scopes truncate to 8 cells without colliding with descriptions.
+    const edgeMenu = renderAntigravitySkillDropdown(
       {
         prefix: "$",
-        items: [{ value: "$audit", label: "$audit", description: "[user] manually review a release" }],
+        items: [
+          { value: "$audit", label: "$audit", description: "[user] manually review a release" },
+          { value: "$custom", label: "$custom", description: "[organization-wide] Check org policy compliance." },
+        ],
         selectedIndex: 0,
         maxVisible: 5,
         startIndex: 0,
-        endIndex: 1,
+        endIndex: 2,
       },
       92,
       theme,
     );
-    assert.ok(manualDescMenu);
-    const manualDescPlain = stripTerminalSequences(manualDescMenu.lines[0]!);
-    assert.ok(manualDescPlain.includes(" user · manually review a release"));
+    assert.ok(edgeMenu);
+    const auditPlain = stripTerminalSequences(edgeMenu.lines[0]!);
+    assert.ok(auditPlain.includes("manually review a release"));
+    assert.ok(auditPlain.trimEnd().endsWith("user"));
+    const customPlain = stripTerminalSequences(edgeMenu.lines[1]!);
+    assert.ok(customPlain.trimEnd().endsWith("organiz…"));
+    assert.equal(edgeMenu.lines[1]!.includes("\x1b[0m"), false);
 
+    // 256color keeps standard underline `\x1b[4m` while omitting SGR 58;2 truecolor underline codes.
+    const menu256 = renderAntigravitySkillDropdown(view, 80, theme256);
+    assert.ok(menu256);
+    assert.ok(menu256.lines[0]!.includes("\x1b[4m"));
+    assert.equal(menu256.lines[0]!.includes("58;2"), false);
+
+    // NO_COLOR=1 preserves Prism Thread layout and copy with zero ANSI SGR.
     withEnv({ NO_COLOR: "1" }, () => {
       const ncMenu = renderAntigravitySkillDropdown(view, 80, theme);
       assert.ok(ncMenu);
@@ -811,6 +884,10 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
         assert.equal(SGR_RE.test(line), false, "dropdown leaked SGR under NO_COLOR=1");
         assert.equal(visibleWidth(line), 80);
       }
+      assert.ok(ncMenu.lines[0]!.startsWith(" ▎ release-check"));
+      assert.ok(ncMenu.lines[0]!.trimEnd().endsWith("manual"));
+      assert.ok(ncMenu.lines[1]!.trimEnd().endsWith("in use"));
+      assert.ok(ncMenu.lines[4]!.startsWith("   1 / 4     ↑↓ move   tab insert   esc close"));
     });
   });
 
@@ -906,8 +983,9 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
     });
   });
 
-  test("quiet active skills bar, sent user mention, and synced Loaded transcript card obey layout and NO_COLOR=1", () => {
+  test("quiet active skills bar, A1 sent user mention, and Prism Thread Loaded card obey layout, 256color, and NO_COLOR=1", () => {
     const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const theme256 = themeModule.loadThemeFromPath(THEME_PATH, "256color");
     const mentions = [
       { start: 0, end: 14, name: "release-check", manualOnly: true },
       { start: 15, end: 28, name: "verify-aside", manualOnly: false },
@@ -915,14 +993,26 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
 
     const barWide = renderAntigravityActiveSkillsBar({ theme, width: 80, mentions });
     assert.equal(barWide.length, 1);
-    assert.equal(stripTerminalSequences(barWide[0]!), "   ◦ will load  release-check (manual) · verify-aside");
+    assert.equal(stripTerminalSequences(barWide[0]!), "   ·  will load   release-check (manual)  ·  verify-aside");
+    assert.ok(barWide[0]!.includes("\x1b[38;2;122;106;78m"), "manual entry uses subdued warm tint");
     assert.ok(!barWide[0]!.includes("\x1b[4m"), "quiet bar has no underline");
 
-    const barCompact = renderAntigravityActiveSkillsBar({ theme, width: 36, mentions });
-    assert.equal(stripTerminalSequences(barCompact[0]!), "   ◦ will load  2 skills");
-    assert.deepEqual(renderAntigravityActiveSkillsBar({ theme, width: 20, mentions }), []);
+    // Width boundaries: 23 hidden, 24..47 compact count, 48+ full names.
+    assert.deepEqual(renderAntigravityActiveSkillsBar({ theme, width: 23, mentions }), []);
+    assert.equal(
+      stripTerminalSequences(renderAntigravityActiveSkillsBar({ theme, width: 24, mentions })[0]!),
+      "   ·  will load   2 ski…",
+    );
+    assert.equal(
+      stripTerminalSequences(renderAntigravityActiveSkillsBar({ theme, width: 47, mentions })[0]!),
+      "   ·  will load   2 skills",
+    );
+    assert.ok(
+      stripTerminalSequences(renderAntigravityActiveSkillsBar({ theme, width: 48, mentions })[0]!)
+        .startsWith("   ·  will load   release-check"),
+    );
 
-    // Sent user mention strips `$`, wraps in backticks for LaTeX safety, and restores userMessageText.
+    // Sent user mention stays A1: strips `$`, wraps in backticks for LaTeX safety, and restores userMessageText.
     const sent = formatAntigravitySentUserMention(
       { rawText: "$verify-aside", name: "verify-aside", manualOnly: false },
       theme,
@@ -931,59 +1021,113 @@ describe("antigravity-ui skill UI (Quiet Swiss menu + A1 mention, bar, sent Razo
     assert.equal(stripTerminalSequences(sent.replace(/`/g, "")), "verify-aside");
     assert.ok(sent.includes("\x1b[3m") && sent.includes("\x1b[58;2;118;132;152m"));
 
-    // Synced `• Loaded N skill(s)` transcript card keeps structure in collapsed and expanded states.
+    // Prism Thread `• Loaded N skill(s)` transcript card: upright gradient-underlined names & 6-cell byte meters.
     const skills = [
-      { name: "release-check", location: "/Users/demo/workspace/.pi/skills/release-check/SKILL.md", bytes: 163, status: "loaded" as const, manualOnly: true },
-      { name: "verify-aside", location: "/Users/demo/workspace/.pi/skills/verify-aside/SKILL.md", bytes: 166, status: "loaded" as const, manualOnly: false },
+      { name: "release-check", location: "/Users/demo/workspace/.pi/skills/release-check/SKILL.md", bytes: 480, status: "loaded" as const, manualOnly: true },
+      { name: "verify-aside", location: "/Users/demo/workspace/.pi/skills/verify-aside/SKILL.md", bytes: 160, status: "omitted" as const, manualOnly: false },
+      { name: "broken-skill", location: "/Users/demo/workspace/.pi/skills/broken-skill/SKILL.md", bytes: 0, status: "unreadable" as const, manualOnly: false },
     ];
     const collapsed = renderAntigravityTranscriptCard({
       theme,
       skills,
       expanded: false,
       expandHintText: "(ctrl+o to expand)",
-      totalBytes: 329,
+      totalBytes: 640,
       formatBytes: (b) => `${b} B`,
-    }).render(96);
+    }).render(110);
     assert.equal(collapsed.length, 1);
     assert.equal(
       stripTerminalSequences(collapsed[0]!),
-      " • Loaded 2 skills  release-check · verify-aside  (ctrl+o to expand)",
+      " • Loaded 3 skills  release-check · verify-aside · broken-skill  (ctrl+o to expand)",
     );
-    assert.ok(collapsed[0]!.includes("\x1b[3m") && collapsed[0]!.includes("\x1b[58;2;94;106;122m"));
+    assert.equal(collapsed[0]!.includes("\x1b[3m"), false, "Prism Thread card names are upright");
+    assert.ok(collapsed[0]!.includes("\x1b[38;2;219;230;248m"), "card names use ice white");
+    assert.ok(collapsed[0]!.includes("\x1b[58;2;234;198;88m"), "manual card name uses warm gradient underline");
+    assert.ok(collapsed[0]!.includes("\x1b[58;2;120;196;250m"), "regular card name uses cool gradient underline");
 
     const expanded = renderAntigravityTranscriptCard({
       theme,
       skills,
       expanded: true,
       expandHintText: "(ctrl+o to collapse)",
-      totalBytes: 329,
+      totalBytes: 640,
       formatBytes: (b) => `${b} B`,
-    }).render(84);
-    assert.equal(expanded.length, 3);
-    assert.ok(stripTerminalSequences(expanded[1]!).startsWith("   └ release-check"));
-    assert.ok(stripTerminalSequences(expanded[2]!).startsWith("     verify-aside"));
+    }).render(100);
+    assert.equal(expanded.length, 4);
+    const expPlain = expanded.map(stripTerminalSequences);
+    assert.ok(expPlain[1]!.startsWith("   ├ release-check  ━━━━━━  480 B"));
+    assert.ok(expPlain[2]!.startsWith("   ├ verify-aside   ━━━━━━  ⚠ 160 B"));
+    assert.ok(expPlain[3]!.startsWith("   └ broken-skill   ━━━━━━  ✕ unreadable"));
+    // Unreadable row has 0 filled cells (all 6 cells rendered with subtle track `#2c333e`).
+    assert.equal((expanded[3]!.match(/\x1b\[38;2;44;51;62m━/g) ?? []).length, 6);
+    // Largest loaded skill has 6 filled cells (0 track cells).
+    assert.equal((expanded[1]!.match(/\x1b\[38;2;44;51;62m━/g) ?? []).length, 0);
+    // Mid-size skill (160 / 480 = 2/6) has 2 filled cells and 4 track cells.
+    assert.equal((expanded[2]!.match(/\x1b\[38;2;44;51;62m━/g) ?? []).length, 4);
     for (const row of expanded) {
-      assert.ok(visibleWidth(row) <= 84);
+      assert.ok(visibleWidth(row) <= 100);
     }
 
+    // Expanded card with an overlong skill name (> 28 cols) truncates cleanly without splitting CSI codes.
+    const overlongExpanded = renderAntigravityTranscriptCard({
+      theme,
+      skills: [
+        {
+          name: "very-long-antigravity-skill-name-exceeding-column-limit",
+          location: "/Users/demo/workspace/.pi/skills/long/SKILL.md",
+          bytes: 320,
+          status: "loaded" as const,
+          manualOnly: false,
+        },
+      ],
+      expanded: true,
+      expandHintText: "(ctrl+o to collapse)",
+      totalBytes: 320,
+      formatBytes: (b) => `${b} B`,
+    }).render(96);
+    assert.equal(overlongExpanded.length, 2);
+    const overlongPlain = stripTerminalSequences(overlongExpanded[1]!);
+    assert.ok(overlongPlain.startsWith("   └ very-long-antigravity-skill…  ━━━━━━  320 B"));
+    assert.equal(overlongPlain.includes("[0m"), false);
+    assert.equal(overlongPlain.includes("[59m"), false);
+    assert.equal(overlongExpanded[1]!.includes("\x1b[0m"), false);
+
+    // 256color omits SGR 58;2 on the card while retaining standard underline `\x1b[4m`.
+    const card256 = renderAntigravityTranscriptCard({
+      theme: theme256,
+      skills,
+      expanded: false,
+      expandHintText: "(ctrl+o to expand)",
+      totalBytes: 640,
+      formatBytes: (b) => `${b} B`,
+    }).render(110);
+    assert.ok(card256[0]!.includes("\x1b[4m"));
+    assert.equal(card256[0]!.includes("58;2"), false);
+
+    // NO_COLOR=1 keeps Prism Thread layout and distinguishes filled/unfilled meter cells with `━`/`─`.
     withEnv({ NO_COLOR: "1" }, () => {
       assert.equal(
         formatAntigravitySentUserMention({ rawText: "$verify-aside", name: "verify-aside", manualOnly: false }, theme),
         undefined,
       );
-      for (const line of renderAntigravityActiveSkillsBar({ theme, width: 80, mentions })) {
-        assert.equal(SGR_RE.test(line), false);
-      }
-      for (const line of renderAntigravityTranscriptCard({
+      const ncBar = renderAntigravityActiveSkillsBar({ theme, width: 80, mentions });
+      assert.equal(ncBar[0], "   ·  will load   release-check (manual)  ·  verify-aside");
+      assert.equal(SGR_RE.test(ncBar[0]!), false);
+
+      const ncCard = renderAntigravityTranscriptCard({
         theme,
         skills,
         expanded: true,
         expandHintText: "(ctrl+o to collapse)",
-        totalBytes: 329,
+        totalBytes: 640,
         formatBytes: (b) => `${b} B`,
-      }).render(84)) {
+      }).render(100);
+      for (const line of ncCard) {
         assert.equal(SGR_RE.test(line), false);
       }
+      assert.ok(ncCard[1]!.startsWith("   ├ release-check  ━━━━━━  480 B"));
+      assert.ok(ncCard[2]!.startsWith("   ├ verify-aside   ━━────  ⚠ 160 B"));
+      assert.ok(ncCard[3]!.startsWith("   └ broken-skill   ──────  ✕ unreadable"));
     });
   });
 

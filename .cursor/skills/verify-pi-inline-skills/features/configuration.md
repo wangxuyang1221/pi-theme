@@ -18,7 +18,7 @@
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --case stock --case nocolor --mode regular
 ```
 
-驱动通过 `PtyJourney.command` 提交命令，`resize()` 发送 `TIOCSWINSZ` 与 `SIGWINCH` 改变终端宽度。`NO_COLOR` 只在 `nocolor` case 中显式写入子进程环境；其他 case 的环境只继承 `PATH`、`LANG`、`LC_ALL`、`TZ`，不会从父 shell 泄漏 `NO_COLOR`/`FORCE_COLOR`。
+驱动通过 `PtyJourney.command` 提交命令，`resize()` 发送 `TIOCSWINSZ` 与 `SIGWINCH` 改变终端宽度。子进程只继承父 shell 的 `PATH`、`LANG`、`LC_ALL`、`TZ`。`nocolor` case 和两个 [Antigravity 组合](theme-bridge.md#antigravity)的第三次启动显式设置 `NO_COLOR=1`，后者还会在第二次启动移除 `COLORTERM` 以验证 256 色。
 
 ## Gotchas
 

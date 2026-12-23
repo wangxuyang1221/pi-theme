@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tarfile
 import time
+from collections import namedtuple
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,13 +63,25 @@ def doctor_payload(packages):
     return {'host': json.loads(host.stdout), 'packages': manifests, 'pyte': pyte.__file__}
 
 
+UnderlineChar = namedtuple('UnderlineChar', (*pyte.screens.Char._fields, 'underline_color'), defaults=[None])
+
+
 class UnderlineScreen(pyte.Screen):
+    @property
+    def default_char(self):
+        return UnderlineChar(*super().default_char)
+
     def select_graphic_rendition(self, *attrs):
-        # pyte 0.8.2 treats the RGB channels in standalone SGR 58 as separate styles.
-        # Ignore only the underline colour, keeping SGR 4/24, text colours and raw PTY bytes intact.
+        # Keep standalone SGR 58/59 on the cell so it follows scrolling and redraws.
+        # pyte 0.8.2 otherwise treats the RGB channels as unrelated style switches.
+        if not isinstance(self.cursor.attrs, UnderlineChar):
+            self.cursor.attrs = UnderlineChar(*self.cursor.attrs)
         if attrs[:2] == (58, 2) and len(attrs) == 5:
-            return
-        super().select_graphic_rendition(*attrs)
+            self.cursor.attrs = self.cursor.attrs._replace(underline_color=bytes(attrs[2:]).hex())
+        elif attrs == (59,):
+            self.cursor.attrs = self.cursor.attrs._replace(underline_color=None)
+        else:
+            super().select_graphic_rendition(*attrs)
 
 
 class InlineJourney(PtyJourney):
@@ -166,6 +179,14 @@ class InlineJourney(PtyJourney):
         # PtyJourney creates the screen and binds its SGR handler at startup.
         with patch.object(pyte, 'Screen', UnderlineScreen):
             self.start()
+
+    def snap(self, label):
+        super().snap(label)
+        if isinstance(self.screen, UnderlineScreen):
+            self.snapshots[label]['underlines'] = [
+                [y, x, cell.underline_color] for y, row in self.screen.buffer.items()
+                for x, cell in row.items() if cell.underscore
+            ]
 
     def observe(self, feature, condition, description):
         self.assertions.append({'feature': feature, 'assertion': description, 'passed': bool(condition)})
@@ -321,7 +342,7 @@ class InlineJourney(PtyJourney):
 
     def has_pending_menu(self):
         if 'antigravity-ui' in self.package_names:
-            return bool(self.find_rows(r'^   \d+ of \d+\b'))
+            return bool(self.find_rows(r'^   \d+ / \d+\b'))
         return any('[user]' in row for row in self.rows())
 
     def editor_line(self, marker):

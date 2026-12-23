@@ -25,6 +25,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 
 ## Gotchas
 
-- 菜单行以 `[user]` 作用域标签识别；判定“未弹出”前至少 settle 0.6–1 秒，因为补全建议是异步计算的。
+- 原版菜单以 `[user]` 作用域标签识别，[Antigravity 菜单](theme-bridge.md#antigravity)以 `1 / N` 等页脚识别。判定“未弹出”前至少 settle 0.6–1 秒，因为补全建议是异步计算的。
+- `￥` 只触发补全。用 Tab 接受 `￥lo` 后检查 ASCII `$log-analyzer`，直接键入完整名称时用 `$log-analyzer` 和 `＄log-analyzer` 核对一格与两格的符号占位。
 - 提交前若仍有菜单，驱动先按 Esc 再按 Enter，避免 Enter 被菜单吞掉；`doubleEscapeAction` 设为 `none`，防止空草稿双击 Esc 打开会话树。
 - 原版 `dark` 主题的 `mdCode` 是 `okhsl` 计算色，驱动从展开卡片中采样同一 token 的颜色作为基准，而不是硬编码十六进制。
