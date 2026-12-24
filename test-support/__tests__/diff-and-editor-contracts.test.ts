@@ -184,6 +184,11 @@ test("extractTrustedEditPatchPath validates single-file patches and rejects cont
   const valid = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n";
   assert.equal(extractTrustedEditPatchPath(valid, "a\u3000b.txt", "/repo"), "a b.txt");
   assert.equal(extractTrustedEditPatchPath(valid, "a b.txt", "/repo"), "a b.txt");
+  // Patches for files without a trailing newline include `\ No newline at end of file` after the final hunk line.
+  const noEolBoth = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+  assert.equal(extractTrustedEditPatchPath(noEolBoth, "a\u3000b.txt", "/repo"), "a b.txt");
+  const noEolNewOnly = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+  assert.equal(extractTrustedEditPatchPath(noEolNewOnly, "a\u3000b.txt", "/repo"), "a b.txt");
   // Synthetic a/ prefix or unrelated target falls back safely.
   assert.equal(extractTrustedEditPatchPath("--- a/src/app.ts\n+++ a/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n", "src/app.ts", "/repo"), undefined);
   assert.equal(extractTrustedEditPatchPath("--- other.txt\n+++ other.txt\n@@ -1 +1 @@\n-old\n+new\n", "a\u3000b.txt", "/repo"), undefined);
@@ -228,39 +233,44 @@ test("all three themes display Pi 1.11 resolved edit target on fallback, preserv
       return registered;
     };
 
-    // 1) Fallback spelling: only `a b.txt` exists, edit requests `a　b.txt` (U+3000).
-    for (const [name, layout] of themes) {
-      const caseDir = join(dir, `fallback-${name}`);
-      mkdirSync(caseDir, { recursive: true });
-      const plainFile = join(caseDir, "a b.txt");
-      writeFileSync(plainFile, "before\n", "utf8");
+    // 1) Fallback spelling: only `a b.txt` exists (both with and without trailing newline), edit requests `a　b.txt` (U+3000).
+    for (const [suffix, initialBody, updatedBody] of [
+      ["eol", "before\n", "after\n"],
+      ["noeol", "before", "after"],
+    ] as const) {
+      for (const [name, layout] of themes) {
+        const caseDir = join(dir, `fallback-${suffix}-${name}`);
+        mkdirSync(caseDir, { recursive: true });
+        const plainFile = join(caseDir, "a b.txt");
+        writeFileSync(plainFile, initialBody, "utf8");
 
-      const registered = setupTools(layout);
-      const edit = registered.get("edit")!;
-      const args = { path: "a\u3000b.txt", edits: [{ oldText: "before", newText: "after" }] };
-      const execResult = await edit.execute("call-1", args, undefined, undefined, { cwd: caseDir } as never);
-      assert.equal(readFileSync(plainFile, "utf8"), "after\n");
+        const registered = setupTools(layout);
+        const edit = registered.get("edit")!;
+        const args = { path: "a\u3000b.txt", edits: [{ oldText: "before", newText: "after" }] };
+        const execResult = await edit.execute("call-1", args, undefined, undefined, { cwd: caseDir } as never);
+        assert.equal(readFileSync(plainFile, "utf8"), updatedBody);
 
-      const row = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
-      row.setArgsComplete();
-      row.markExecutionStarted();
-      // While running, heading shows the requested path without peeking at any patch.
-      assert.ok(row.render(80).map(stripTerminalSequences).join("\n").includes("a\u3000b.txt"));
+        const row = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
+        row.setArgsComplete();
+        row.markExecutionStarted();
+        // While running, heading shows the requested path without peeking at any patch.
+        assert.ok(row.render(80).map(stripTerminalSequences).join("\n").includes("a\u3000b.txt"));
 
-      row.updateResult({ ...execResult, isError: false });
-      for (const width of [80, 48, 100]) {
-        const rendered = row.render(width).map(stripTerminalSequences).join("\n");
-        assert.ok(rendered.includes("a b.txt"), `${name} width=${width} missing resolved spelling: ${rendered}`);
-        assert.equal(rendered.includes("a\u3000b.txt"), false, `${name} width=${width} kept stale U+3000 spelling: ${rendered}`);
+        row.updateResult({ ...execResult, isError: false });
+        for (const width of [80, 48, 100]) {
+          const rendered = row.render(width).map(stripTerminalSequences).join("\n");
+          assert.ok(rendered.includes("a b.txt"), `${name}/${suffix} width=${width} missing resolved spelling: ${rendered}`);
+          assert.equal(rendered.includes("a\u3000b.txt"), false, `${name}/${suffix} width=${width} kept stale U+3000 spelling: ${rendered}`);
+        }
+
+        // History replay (fresh component with persisted result) also shows resolved spelling.
+        const replayed = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
+        replayed.setArgsComplete();
+        replayed.updateResult({ ...execResult, isError: false });
+        const replayedText = replayed.render(80).map(stripTerminalSequences).join("\n");
+        assert.ok(replayedText.includes("a b.txt"), `${name}/${suffix} replay missing resolved spelling`);
+        assert.equal(replayedText.includes("a\u3000b.txt"), false, `${name}/${suffix} replay kept stale U+3000 spelling`);
       }
-
-      // History replay (fresh component with persisted result) also shows resolved spelling.
-      const replayed = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
-      replayed.setArgsComplete();
-      replayed.updateResult({ ...execResult, isError: false });
-      const replayedText = replayed.render(80).map(stripTerminalSequences).join("\n");
-      assert.ok(replayedText.includes("a b.txt"), `${name} replay missing resolved spelling`);
-      assert.equal(replayedText.includes("a\u3000b.txt"), false, `${name} replay kept stale U+3000 spelling`);
     }
 
     // 2) Both `a b.txt` and `a　b.txt` exist: Pi 1.11 edits and displays the exact `a　b.txt` hit.

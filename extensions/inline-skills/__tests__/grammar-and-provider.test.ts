@@ -312,5 +312,16 @@ describe("inline-skills autocomplete provider", () => {
       scope: "project",
       manualOnly: false,
     }]))).toEqual([]);
+
+    // Stale cross-source accept: skill item must not overwrite an @file or /cmd query, and vice versa.
+    const skillRes = await provider.getSuggestions(["$rep"], 0, 4, { signal });
+    expect(skillRes?.items[0]?.value).toBe("$report-gen");
+    const staleSkillOnFile = provider.applyCompletion(["@tiny-au"], 0, 8, skillRes!.items[0]!, "@tiny-au");
+    expect(staleSkillOnFile).toEqual({ lines: ["@tiny-au"], cursorLine: 0, cursorCol: 8 });
+    const staleSkillOnSlash = provider.applyCompletion(["/help"], 0, 5, skillRes!.items[0]!, "/help");
+    expect(staleSkillOnSlash).toEqual({ lines: ["/help"], cursorLine: 0, cursorCol: 5 });
+
+    const staleFileOnSkill = provider.applyCompletion(["$rep"], 0, 4, res!.items[0]!, "$rep");
+    expect(staleFileOnSkill).toEqual({ lines: ["$rep"], cursorLine: 0, cursorCol: 4 });
   });
 });

@@ -102,6 +102,8 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
 
     wrap(current: AutocompleteProvider): AutocompleteProvider {
       const triggerCharacters = [...new Set([...(current.triggerCharacters ?? []), "$", "＄", "￥"])];
+      const ownedSkillItems = new WeakSet<AutocompleteItem>();
+      const delegatedItems = new WeakSet<AutocompleteItem>();
       return {
         triggerCharacters,
 
@@ -110,11 +112,16 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
           if (!trig) {
             suppressedEscape = undefined;
             const delegated = await current.getSuggestions(lines, cursorLine, cursorCol, options);
-            if (!delegated || !delegated.prefix.startsWith("@")) return delegated;
+            if (!delegated) return delegated;
+            if (!delegated.prefix.startsWith("@")) {
+              for (const item of delegated.items) delegatedItems.add(item);
+              return delegated;
+            }
             let changed = false;
             const items = delegated.items.map((item) => {
               const protectedItem = protectCollidingAtFileItem(item);
               if (protectedItem !== item) changed = true;
+              delegatedItems.add(protectedItem);
               return protectedItem;
             });
             return changed ? { ...delegated, items } : delegated;
@@ -171,17 +178,29 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
             if (s.manualOnly) tags.push("manual");
             if (draftMentions.has(s.name)) tags.push("(in use)");
             const desc = s.description ? `${tags.join(" · ")} ${s.description}` : tags.join(" · ");
-            return {
+            const item: AutocompleteItem = {
               value: `$${s.name}`,
               label: `$${s.name}`,
               description: desc,
             };
+            ownedSkillItems.add(item);
+            return item;
           });
           return { items, prefix: trig.prefix };
         },
 
         applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
-          if (prefix.startsWith("$") || prefix.startsWith("＄") || prefix.startsWith("￥")) {
+          const isSkillPrefix = prefix.startsWith("$") || prefix.startsWith("＄") || prefix.startsWith("￥");
+          if (ownedSkillItems.has(item)) {
+            // Never apply a stale skill item after the user switched to another completion source (e.g. `@file` or `/cmd`).
+            if (!isSkillPrefix) {
+              return { lines, cursorLine, cursorCol };
+            }
+          } else if (isSkillPrefix && delegatedItems.has(item)) {
+            // Never apply a stale file/command item into a `$skill` query.
+            return { lines, cursorLine, cursorCol };
+          }
+          if (isSkillPrefix) {
             suppressedEscape = undefined;
             const line = lines[cursorLine] ?? "";
             const beforePrefix = line.slice(0, cursorCol - prefix.length);

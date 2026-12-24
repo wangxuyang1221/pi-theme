@@ -40,11 +40,7 @@ const INLINE_MD_CHARS_RE = /[`*_~[\]\\$<>]/;
 
 const EXTERNAL_SCHEME_RE = /^(https?|mailto|file):/i;
 const LINK_LINE_SUFFIX_RE = /(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/;
-const INLINE_LINK_TOKEN_RE = /^\[[^\]]+\]\([^)]+\)$/;
-const REF_LINK_TOKEN_RE = /^\[[^\]]+\]\[[^\]]*\]$/;
-const SHORTCUT_REF_TOKEN_RE = /^\[[^\]]+\]$/;
-const ANGLE_AUTOLINK_RE = /^<(?:https?|mailto|file):[^>\s]+>$/i;
-const BARE_AUTOLINK_RE = /^(?:https?|mailto|file):[^\s]+$/i;
+const BARE_AUTOLINK_RE = /(?:https?|mailto|file):[^\s]+/i;
 
 const identity = (text: string): string => text;
 const MEASURE_MD_THEME: MarkdownTheme = {
@@ -137,14 +133,11 @@ function createLiveMarkdownTheme(theme: Theme, measureTheme: MarkdownTheme): Mar
   };
 }
 
-function isLinkLikeToken(token: string, linkRefPrefix: string): boolean {
-  if (INLINE_LINK_TOKEN_RE.test(token) || REF_LINK_TOKEN_RE.test(token) || ANGLE_AUTOLINK_RE.test(token)) {
+function lineMayContainLink(text: string, linkRefPrefix: string): boolean {
+  if (text.includes("](") || text.includes("][") || BARE_AUTOLINK_RE.test(text)) {
     return true;
   }
-  if (linkRefPrefix && SHORTCUT_REF_TOKEN_RE.test(token)) {
-    return true;
-  }
-  return BARE_AUTOLINK_RE.test(token);
+  return Boolean(linkRefPrefix) && text.includes("[") && text.includes("]");
 }
 
 /**
@@ -275,8 +268,9 @@ function splitOverlongToken(
 /**
  * Wrap a logical user-message line to fit inside the Razor Strip while keeping short inline
  * Markdown spans (and any trailing SGR foreground restore) atomic and splitting overlong tokens cleanly.
- * Flags `hasOverlongLink` whenever a link token exceeds `contMaxWidth` so the caller can wrap it
- * through Pi's Markdown renderer instead of chopping raw link markup.
+ * Flags `hasWrappedLink` whenever a line exceeding `firstMaxWidth` contains Markdown link syntax
+ * (including emphasis-wrapped links or code spans inside link labels) so the caller delegates
+ * wrapping to Pi's own Markdown renderer instead of splitting raw link markup.
  */
 function wrapLineForStrip(
   line: string,
@@ -284,20 +278,22 @@ function wrapLineForStrip(
   contMaxWidth: number,
   linkRefPrefix = "",
   measureTheme: MarkdownTheme = MEASURE_MD_THEME,
-): { chunks: string[]; hasOverlongLink: boolean } {
+): { chunks: string[]; hasWrappedLink: boolean } {
   const normalized = line.replace(/\t/g, "   ");
   if (measureInlineRenderedWidth(normalized, linkRefPrefix, measureTheme) <= firstMaxWidth) {
-    return { chunks: [normalized], hasOverlongLink: false };
+    return { chunks: [normalized], hasWrappedLink: false };
+  }
+  if (lineMayContainLink(normalized, linkRefPrefix)) {
+    return { chunks: [normalized], hasWrappedLink: true };
   }
 
   const tokens = normalized.match(
-    /`[^`]+`(?:\x1b\[[0-9;]*m)*|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]\[[^\]]*\]|\[[^\]]+\]|<(?:https?|mailto|file):[^>\s]+>|\x1b\[[0-9;]*m|[^\s[\]`*_~<\x1b]+|[ \t]+|./giu,
+    /`[^`]+`(?:\x1b\[[0-9;]*m)*|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]|\x1b\[[0-9;]*m|[^\s[\]`*_~\x1b]+|[ \t]+|./gu,
   ) ?? [normalized];
   const chunks: string[] = [];
   let current = "";
   let currentW = 0;
   let limit = firstMaxWidth;
-  let hasOverlongLink = false;
 
   for (const tok of tokens) {
     if (current.length === 0 && /^[ \t]+$/.test(tok)) continue;
@@ -314,20 +310,6 @@ function wrapLineForStrip(
       chunks.push(current.trimEnd());
       current = /^[ \t]+$/.test(tok) ? "" : tok;
       currentW = current ? tokW : 0;
-      limit = contMaxWidth;
-      continue;
-    }
-
-    // Never split Markdown link markup with `splitOverlongToken`; preserve it intact and let
-    // the caller wrap the line through Pi's Markdown renderer with continuous strip rails.
-    if (isLinkLikeToken(tok, linkRefPrefix)) {
-      hasOverlongLink = true;
-      if (current.length > 0) {
-        chunks.push(current.trimEnd());
-      }
-      chunks.push(tok);
-      current = "";
-      currentW = 0;
       limit = contMaxWidth;
       continue;
     }
@@ -368,7 +350,7 @@ function wrapLineForStrip(
   if (current.length > 0 || chunks.length === 0) {
     chunks.push(current.trimEnd());
   }
-  return { chunks, hasOverlongLink };
+  return { chunks, hasWrappedLink: false };
 }
 
 function isTableHeaderPair(header: string, delimiter: string | undefined): boolean {
@@ -612,7 +594,7 @@ function formatUserRazorStrip(
       const itemContLead = `${rail}${userTextFg} ${" ".repeat(leadPrefixW - 2 + indent.length + displayMarker.length + 1)}`;
       const itemBudget = Math.max(6, availableWidth - itemLeadW);
       const wrapped = wrapLineForStrip(body, itemBudget, itemBudget, linkRefPrefix, measureTheme);
-      if (wrapped.hasOverlongLink) {
+      if (wrapped.hasWrappedLink) {
         stripHasPreRendered = true;
         const rendered = renderInlineLineForStrip(body, Math.max(1, availableWidth - itemLeadW), linkRefPrefix, theme, getLiveTheme());
         rendered.forEach((chunk, idx) => {
@@ -636,7 +618,7 @@ function formatUserRazorStrip(
       linkRefPrefix,
       measureTheme,
     );
-    if (wrapped.hasOverlongLink) {
+    if (wrapped.hasWrappedLink) {
       stripHasPreRendered = true;
       const rendered = renderInlineLineForStrip(rawLine, Math.max(1, availableWidth - leadW), linkRefPrefix, theme, getLiveTheme());
       rendered.forEach((chunk, idx) => {

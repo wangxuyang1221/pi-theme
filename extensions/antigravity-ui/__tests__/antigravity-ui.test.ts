@@ -1337,6 +1337,30 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
         assert.ok(ultraPlain.includes("now"));
         assert.ok(ultraRows.some((row) => row.includes("\x1b]8;;https://pi.dev\x1b\\")));
 
+        // Bold-wrapped link and code-span-with-brackets link at 20 cols (outputPad=1) keep OSC 8, clean styling, and rails.
+        for (const [sample, expectedWords] of [
+          ["Try long **[doc](design.md)** end here", ["Try", "long", "doc", "(design.md)", "end", "here"]],
+          ["Try long [doc `[x]`](design.md) end here", ["Try", "long", "doc", "[x]", "(design.md)", "end", "here"]],
+        ] as const) {
+          const comp = new UserMessageComponent(sample, buildHostMdTheme(true), 1, [transformer]);
+          const rows = comp.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+          assert.ok(rows.length >= 2, `expected wrapped rows for ${sample}`);
+          for (let idx = 0; idx < rows.length; idx++) {
+            const row = rows[idx]!;
+            const plain = stripTerminalSequences(row);
+            assert.equal(visibleWidth(row), 20, `unexpected width for ${sample}: ${JSON.stringify(plain)}`);
+            assert.ok(plain.startsWith(idx === 0 ? " ▎ > " : " ▎   "), `missing rail for ${sample} row ${idx}: ${JSON.stringify(plain)}`);
+            assert.equal(plain.includes("38;2;"), false, `leaked SGR in ${sample}: ${JSON.stringify(plain)}`);
+            assert.ok(row.includes("\x1b[48;2;35;41;52m"), `missing strip bg in ${sample} row ${idx}`);
+          }
+          const joined = rows.map((r) => stripTerminalSequences(r).slice(5).trim()).join(" ");
+          for (const word of expectedWords) {
+            assert.ok(joined.includes(word), `missing ${word} in ${JSON.stringify(joined)}`);
+          }
+          assert.equal(joined.includes("]("), false, `raw markdown link leaked in ${JSON.stringify(joined)}`);
+          assert.ok(rows.some((r) => r.includes(`\x1b]8;;${designUrl}\x1b\\`)), `missing OSC 8 target for ${sample}`);
+        }
+
         // Reference-style link, missing local file, invalid scheme, and CJK link at 20 cols keep rails and full text.
         for (const sample of [
           "See [doc][r] now\n\n[r]: https://pi.dev",

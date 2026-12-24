@@ -603,6 +603,7 @@ export function extractTrustedEditPatchPath(
   const lastIndex = lines.length - 1;
   for (let i = 2; i < lines.length; i++) {
     const line = lines[i]!;
+    if (hunkCount > 0 && line.startsWith("\\ No newline at end of file")) continue;
     if (remOld === 0 && remNew === 0) {
       if (i === lastIndex && line === "") continue;
       const match = PATCH_HUNK_HEADER_RE.exec(line);
@@ -612,7 +613,6 @@ export function extractTrustedEditPatchPath(
       hunkCount += 1;
       continue;
     }
-    if (line.startsWith("\\ No newline at end of file")) continue;
     const marker = line[0];
     if (marker === " ") {
       remOld -= 1;
