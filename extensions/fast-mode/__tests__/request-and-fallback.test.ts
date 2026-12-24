@@ -1280,4 +1280,59 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       vi.useRealTimers();
     }
   });
+
+  test("preserves Pi 1.11 native Provider capability fields and stream references when wrapping openai and openai-codex", () => {
+    const builtins = builtinProviders();
+    const registered = new Map<string, Provider>();
+    const pi = {
+      registerProvider: (provider: Provider) => {
+        registered.set(provider.id, provider);
+      },
+      unregisterProvider: (id: string) => {
+        registered.delete(id);
+      },
+    } as unknown as ExtensionAPI;
+    const registry = {
+      getRegisteredProviderConfig: () => undefined,
+      getRegisteredNativeProvider: (id: string) => registered.get(id),
+    } as unknown as ModelRegistry;
+    const catalog = new CatalogManager({ isOffline: () => true });
+    const controller = new RequestController({
+      pi,
+      catalog,
+      getModelRegistry: () => registry,
+      getSelectedModel: () => undefined,
+      getDesired: () => "priority",
+      getSessionCap: () => undefined,
+      setSessionCap: () => {},
+      setExternalOverrideHidden: () => {},
+      getEpoch: () => 1,
+      builtinProvidersLoader: () => builtins,
+    });
+    try {
+      for (const providerId of ["openai", "openai-codex"] as const) {
+        const nativeProvider = builtins.find((p) => p.id === providerId)!;
+        assert.ok(nativeProvider);
+        controller.ensureInstalledForProvider(providerId);
+        const wrapped = registered.get(providerId)!;
+        assert.ok(wrapped);
+        assert.equal(wrapped.stream, nativeProvider.stream);
+        assert.notEqual(wrapped.streamSimple, nativeProvider.streamSimple);
+        assert.deepEqual(
+          (wrapped as unknown as { chatApis?: unknown }).chatApis,
+          (nativeProvider as unknown as { chatApis?: unknown }).chatApis,
+        );
+        assert.deepEqual(
+          (wrapped as unknown as { imageApis?: unknown }).imageApis,
+          (nativeProvider as unknown as { imageApis?: unknown }).imageApis,
+        );
+        assert.deepEqual(
+          (wrapped as unknown as { classifierApis?: unknown }).classifierApis,
+          (nativeProvider as unknown as { classifierApis?: unknown }).classifierApis,
+        );
+      }
+    } finally {
+      catalog.dispose();
+    }
+  });
 });

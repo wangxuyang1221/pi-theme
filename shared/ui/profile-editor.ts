@@ -13,11 +13,11 @@ import { sameKeys } from "./render-cache.js";
 import type { ComposerLayout } from "./ui-options.js";
 import {
   paintEditorFrameMentions,
+  readEditorVisualLines,
   resolveMentionPaintSpec,
   type ActiveTriggerSpan,
   type InlineSkillsHandle,
   type InlineSkillsSkin,
-  type VisualLineSlice,
 } from "./skill-mentions.js";
 
 export interface GuardedAutocompleteView {
@@ -147,9 +147,8 @@ export abstract class ProfileEditor extends CustomEditor {
     return typeof nativeIsEmpty === "function" ? nativeIsEmpty.call(this) : this.getText() === "";
   }
 
-  protected getEditorPaddingX(fallback = 1): number {
-    const nativeGetPaddingX = (this as unknown as { getPaddingX?: () => number }).getPaddingX;
-    return typeof nativeGetPaddingX === "function" ? nativeGetPaddingX.call(this) : fallback;
+  protected getEditorPaddingX(_fallback = 1): number {
+    return this.getPaddingX();
   }
 
   override handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -191,24 +190,18 @@ export abstract class ProfileEditor extends CustomEditor {
     lines: string[];
     cursorLine: number;
     cursorCol: number;
-    lastWidth: number;
     tryTriggerAutocomplete?: () => void;
-    buildVisualLineMap?: (width: number) => VisualLineSlice[];
   } {
     const raw = this as unknown as {
       state?: { lines: string[]; cursorLine: number; cursorCol: number };
-      lastWidth?: number;
       tryTriggerAutocomplete?: () => void;
-      buildVisualLineMap?: (width: number) => VisualLineSlice[];
     };
     const cursor = this.getCursor();
     return {
       lines: raw.state?.lines ?? this.getLines(),
       cursorLine: raw.state?.cursorLine ?? cursor.line,
       cursorCol: raw.state?.cursorCol ?? cursor.col,
-      lastWidth: typeof raw.lastWidth === "number" ? raw.lastWidth : 80,
       tryTriggerAutocomplete: typeof raw.tryTriggerAutocomplete === "function" ? () => raw.tryTriggerAutocomplete!.call(this) : undefined,
-      buildVisualLineMap: typeof raw.buildVisualLineMap === "function" ? (w) => raw.buildVisualLineMap!.call(this, w) : undefined,
     };
   }
 
@@ -356,7 +349,7 @@ export abstract class ProfileEditor extends CustomEditor {
         if (mentions.length > 0 || activeTrigger) {
           const maxPadding = Math.max(0, Math.floor((width - 1) / 2));
           const effectivePaddingX = Math.min(this.getEditorPaddingX(1), maxPadding);
-          const visualLines = state.buildVisualLineMap?.(state.lastWidth);
+          const visualLines = readEditorVisualLines(this, state.lines);
           lines = paintEditorFrameMentions({
             lines,
             bottomBorderIndex,

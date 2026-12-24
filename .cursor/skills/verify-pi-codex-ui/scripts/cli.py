@@ -8,6 +8,7 @@ REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
 from pty_journey import PtyJourney
 from pi_host_journey import verify_pi_host
+from edit_target import verify_edit_target
 from write_rewrite_journey import verify_write_rewrite
 from package_health import doctor
 
@@ -410,10 +411,11 @@ def pi_compat_case():
           and (result['result'].get('details') or {}).get('imageUnsupportedByModel') == model,
           'Real Read identifies the text-only model in its result')
     warning = f'[{model} does not support images; it saw a placeholder instead]'
-    check(warning in view() and 'Read image file [image/png]' not in view(), 'Collapsed Read displays the image warning')
+    image_result = 'Read image file pixel.png [image/png]'
+    check(warning in view() and image_result not in view(), 'Collapsed Read displays the warning without the image result')
     snap('Read image collapsed')
     keys(b'\x0f', 'expand Read'); settle()
-    check(warning in view() and 'Read image file [image/png]' in view(), 'Expanded Read retains the warning and shows the result')
+    check(warning in view() and image_result in view(), 'Expanded Read retains the warning and shows the filename and type')
     snap('Read image expanded')
 
     def check_syntax(marker, verb):
@@ -429,6 +431,7 @@ def pi_compat_case():
     request('Edit TypeScript fixture', {'calls': [tool('edit', path='probe.ts', edits=[{'oldText': 'unscopedWrite', 'newText': 'unscopedEdit'}])]})
     check_syntax('unscopedEdit', 'Edit')
     check((ROOT/'workspace/probe.ts').read_text() == 'const unscopedEdit = 101;\n', 'Write and Edit save the expected TypeScript bytes')
+    verify_edit_target(journey, r'^\s*• Edited {} \(\+1 -1\)')
 
     if MODE == 'fullscreen':
         request('Overflow the fullscreen viewport', {'reply': '\n\n'.join(f'Scrollbar line {i}' for i in range(100))})

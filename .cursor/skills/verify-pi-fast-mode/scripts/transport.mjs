@@ -61,8 +61,11 @@ async function respond(request) {
   const body = JSON.parse((encoding === "zstd" ? zstdDecompressSync(bytes) : bytes).toString("utf8"));
   const tier = body.service_tier ?? null;
   const rejection = fixture.rejectUltrafast && tier === "ultrafast";
+  // Count only the fixture body marker. Never archive request text or credentials.
+  const marker = process.env.VERIFY_SKILL_MARKER;
   record("response", {
     model: body.model, tier, hasTier: Object.hasOwn(body, "service_tier"), encoding, status: rejection ? 400 : 200,
+    ...(marker ? { skillBodies: JSON.stringify(body).split(marker).length - 1 } : {}),
   });
   if (rejection) {
     return Response.json({ error: {

@@ -102,6 +102,62 @@ export interface VisualLineSlice {
   length: number;
 }
 
+interface EditorVisualLayoutRowLike {
+  logicalLine?: unknown;
+  startCol?: unknown;
+  length?: unknown;
+  text?: unknown;
+}
+
+interface EditorVisualLayoutSource {
+  lastWidth?: unknown;
+  getVisualLayout?: (width: number) => { rows?: unknown } | undefined;
+}
+
+/**
+ * Read validated visual line slices from Pi 1.11+'s cached Editor layout without mutating host state.
+ * Must be called after `super.render(width)` so `lastWidth` matches the inner layout width.
+ */
+export function readEditorVisualLines(
+  editor: object,
+  logicalLines: readonly string[],
+): readonly VisualLineSlice[] | undefined {
+  if (logicalLines.length === 0) return undefined;
+  const source = editor as EditorVisualLayoutSource;
+  if (typeof source.getVisualLayout !== "function") return undefined;
+  const width = source.lastWidth;
+  if (typeof width !== "number" || !Number.isFinite(width) || width <= 0) return undefined;
+
+  let layout: { rows?: unknown } | undefined;
+  try {
+    layout = source.getVisualLayout.call(editor, width);
+  } catch {
+    return undefined;
+  }
+  if (!layout || typeof layout !== "object" || !Array.isArray(layout.rows)) return undefined;
+
+  const slices: VisualLineSlice[] = [];
+  for (const entry of layout.rows as readonly EditorVisualLayoutRowLike[]) {
+    if (!entry || typeof entry !== "object") return undefined;
+    const { logicalLine, startCol, length, text } = entry;
+    if (
+      typeof logicalLine !== "number" || !Number.isInteger(logicalLine)
+      || logicalLine < 0 || logicalLine >= logicalLines.length
+      || typeof startCol !== "number" || !Number.isInteger(startCol) || startCol < 0
+      || typeof length !== "number" || !Number.isInteger(length) || length < 0
+    ) {
+      return undefined;
+    }
+    const lineText = logicalLines[logicalLine]!;
+    if (startCol + length > lineText.length) return undefined;
+    if (typeof text === "string" && lineText.slice(startCol, startCol + length) !== text) {
+      return undefined;
+    }
+    slices.push({ logicalLine, startCol, length });
+  }
+  return slices;
+}
+
 export interface PaintSpan {
   start: number;
   end: number;

@@ -6,12 +6,12 @@
 
 - `ui-tool-rendering`：工具使用各自的预览与展开规则，命令清单和补全提供 `/inspect`。
 - `ui-read-group` 读取时显示 `• Exploring`，结束后显示 `• Explored`。成功的普通读取在 `└ Read` 后列出文件，展开后按文件显示带行号的内容。
-- `ui-read-image-warning`：模型不支持图片时，Read 在折叠与展开状态都显示 `[<model> does not support images; it saw a placeholder instead]`。
+- `ui-read-image-warning`：模型不支持图片时，Read 在折叠与展开状态都显示 `[<model> does not support images; it saw a placeholder instead]`。展开后另显示 `Read image file pixel.png [image/png]`。
 - `ui-bash-preview` 折叠的 Bash 保留最后三行输出，下方显示 `… +N earlier lines` 和当前展开键。超过列宽的单行在右端省略，展开后能读到捕获行尾。执行结束且无输出时显示 `(no output)`。
 - `ui-expand`：默认 Ctrl+O 展开已捕获内容；Read 展开最多 40 行，Bash 展开后显示已捕获的中间行。两个状态都在正文下方仅显示一次 `Truncated capture ·`，后接完整输出路径或 `Could not save the full output: <reason>`。宿主原始 `[Showing ...]` 尾注不出现在正文中。展开 codemode 时，预算内的 Bash 子调用也应保留真实尾行和单条提示。
 - `ui-write-added`：新建 Write 显示 Added。
 - `ui-write-edited`：覆盖 Write 显示 Edited。
-- `ui-diff`：diff 展示行号与限制。Edit/Write 的语法高亮使用 Pi 的 `text` 主题色绘制无语法分类的字元。主题代理的 `text` 色变化时需要重新生成缓存。
+- `ui-diff`：diff 展示行号与限制。`--pi-compat` 还核对[实际编辑路径](../scripts/README.md#resolved-edit-target)与 `• Edited` 标题。Edit/Write 的语法高亮使用 Pi 的 `text` 主题色绘制无语法分类的字元。主题代理的 `text` 色变化时需要重新生成缓存。
 - `ui-error` 成功 Bash 显示 `• Ran`，已知非零退出码显示 `• Exited (status N)`。输出使用暗色。截断日志保存失败时，卡片另列原因并保留真实退出状态。普通 Edit/Write 失败时显示 `✘ Failed to apply patch` 和错误详情。
 - `ui-interrupted` Bash 取消和超时的标题分别以 `• Interrupted` 和 `• Timed out` 开头。Edit/Write 取消保留警告色的操作标题及 `Operation aborted` 详情。
 

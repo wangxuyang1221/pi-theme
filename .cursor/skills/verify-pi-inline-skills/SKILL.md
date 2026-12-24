@@ -1,6 +1,6 @@
 ---
 name: verify-pi-inline-skills
-description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.10.0 alone and with codex-ui / claude-code-ui / antigravity-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or theme-specific skill rendering and editor bridges."
+description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.11.0 alone and with codex-ui / claude-code-ui / antigravity-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or theme-specific skill rendering and editor bridges."
 ---
 
 # Verify Pi Inline Skills
@@ -22,7 +22,7 @@ Pi 是短生命周期 TUI，没有常驻服务。每个 case 在 `.tmp/verify-pi
 conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(j.PACKAGES), indent=2))"
 ```
 
-只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.10.0`、四个插件的 `dist/index.js` 是否已构建，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
+只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.11.0`、四个插件的 `dist/index.js` 是否已构建，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 
@@ -36,14 +36,14 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inl
 
 | Case | Installed packages (load order) | Covers |
 | --- | --- | --- |
-| `stock` | inline-skills | 补全、CJK、误触发防护、注入、卡片、配置命令、窄终端、恢复与分叉、Shift 删除键改绑、`@-` 文件补全和 `/tree` 回填后单次技能注入 |
+| `stock` | inline-skills | 补全、CJK、误触发防护、注入、卡片、配置命令、窄终端、恢复与分叉、Shift 删除键改绑、`@-` 文件补全、同名文件与技能、词中快速 Tab 和 `/tree` 回填后单次技能注入 |
 | `nocolor` | inline-skills，环境 `NO_COLOR=1` | 着色不添加 SGR |
 | `duplicate` | inline-skills + `-e` 第二份副本 | 单一所有者与一次警告 |
 | `codex-theme-first` / `codex-inline-first` | codex-ui 与 inline-skills 两种顺序 | Codex 桥接 |
 | `claude-theme-first` / `claude-inline-first` | claude-code-ui 与 inline-skills 两种顺序 | Claude 桥接 |
 | `antigravity-theme-first` / `antigravity-inline-first` | antigravity-ui 与 inline-skills 两种顺序 | [Prism Thread 菜单与激活卡片、草稿、技能栏和满宽 Razor Strip](features/theme-bridge.md#antigravity) |
 
-每个 case 都把插件 `pnpm pack` 成 tarball、解包后用原生 `pi install` 注册，并核对 `settings.json` 的 `packages` 顺序。测试 Skill 默认写入隔离的 `<agent>/skills/<name>/SKILL.md`（`log-analyzer`、`report-gen`、`release-check`（`disable-model-invocation: true`）、`temp-guide`）。两个 Antigravity case 在隔离的配置中信任临时工作区，将 `temp-guide` 放在 `workspace/.pi/skills/` 下以验证 `project` 标签。
+每个 case 都把插件 `pnpm pack` 成 tarball、解包后用原生 `pi install` 注册，并核对 `settings.json` 的 `packages` 顺序。测试 Skill 默认写入隔离的 `<agent>/skills/<name>/SKILL.md`（`log-analyzer`、`report-gen`、`release-check`（`disable-model-invocation: true`）、`temp-guide`）。`stock` 另用 [file_collision.py](scripts/file_collision.py) 创建用户技能 `tiny-audit` 与根目录文件 `$tiny-audit`。两个 Antigravity case 在隔离的配置中信任临时工作区，将 `temp-guide` 放在 `workspace/.pi/skills/` 下以验证 `project` 标签。
 
 交互通过真实按键、鼠标报告和 CLI 参数完成。每个 Antigravity case 依次启动真彩色、256 色与 `NO_COLOR=1` 三个 Pi 进程。全屏模式额外发送鼠标滚轮、按下和释放事件。断言与用户承诺的对应关系见 [Feature map](features/README.md)。
 

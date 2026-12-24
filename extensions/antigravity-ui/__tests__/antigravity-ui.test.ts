@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, test } from "vitest";
-import type { ExtensionAPI, KeybindingsManager, Theme } from "@earendil-works/pi-coding-agent";
-import { Markdown, stripTerminalSequences, visibleWidth, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import { UserMessageComponent, type ExtensionAPI, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
+import { getCapabilities, Markdown, setCapabilities, stripTerminalSequences, visibleWidth, type EditorTheme, type MarkdownTheme, type TUI } from "@earendil-works/pi-tui";
 
 import { registerTools } from "../../../shared/ui/native-tools.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
@@ -1245,6 +1246,141 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
       const plain = stripTerminalSequences(row);
       assert.equal(plain.includes("38;2;"), false, `leaked CSI in narrow wrap: ${JSON.stringify(plain)}`);
       assert.equal(plain.includes("58;2;"), false, `leaked underline CSI in narrow wrap: ${JSON.stringify(plain)}`);
+    }
+  });
+
+  test("Razor Strip matches Pi 1.11 link resolution, showLinkUrls, and ultra-narrow link wrapping without dropping rails or OSC 8", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    themeModule.setThemeInstance(theme);
+    const dir = mkdtempSync(join(tmpdir(), "ag-links-"));
+    try {
+      const designFile = join(dir, "design.md");
+      writeFileSync(designFile, "# design\n", "utf8");
+      const designUrl = pathToFileURL(designFile).href;
+
+      const buildHostMdTheme = (showLinkUrls: boolean): MarkdownTheme => ({
+        heading: (t: string) => theme.fg("mdHeading", t),
+        link: (t: string) => theme.fg("mdLink", t),
+        linkUrl: (t: string) => theme.fg("mdLinkUrl", t),
+        code: (t: string) => theme.fg("mdCode", t),
+        codeBlock: (t: string) => theme.fg("mdCodeBlock", t),
+        codeBlockBorder: (t: string) => theme.fg("mdCodeBlockBorder", t),
+        quote: (t: string) => theme.fg("mdQuote", t),
+        quoteBorder: (t: string) => theme.fg("mdQuoteBorder", t),
+        hr: (t: string) => theme.fg("mdHr", t),
+        listBullet: (t: string) => theme.fg("mdListBullet", t),
+        bold: (t: string) => theme.bold(t),
+        italic: (t: string) => theme.italic(t),
+        strikethrough: (t: string) => theme.strikethrough(t),
+        underline: (t: string) => theme.underline(t),
+        resolveLink: (href: string) => {
+          if (/^(https?|mailto|file):/i.test(href)) return href;
+          const stripped = href.replace(/(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/, "");
+          if (stripped === "design.md") return designUrl;
+          return undefined;
+        },
+        showLinkUrls,
+      });
+
+      let showLinkUrls = false;
+      const transformer = createAntigravityMarkdownTransformer(
+        () => theme,
+        () => ({ cwd: dir, showLinkUrls }),
+      );
+
+      const prevCaps = getCapabilities();
+      try {
+      // 1) 20 cols, hyperlinks on, local existing file, showLinkUrls=false: stays one intact clickable row.
+      withEnv({ NO_COLOR: undefined }, () => {
+        setCapabilities({ ...prevCaps, hyperlinks: true });
+        showLinkUrls = false;
+        const msg = new UserMessageComponent("See [doc](design.md) now", buildHostMdTheme(false), 0, [transformer]);
+        const rows = msg.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+        assert.equal(rows.length, 1);
+        assert.equal(visibleWidth(rows[0]!), 20);
+        assert.equal(stripTerminalSequences(rows[0]!).trimEnd(), "▎ > See doc now");
+        assert.ok(rows[0]!.includes(`\x1b]8;;${designUrl}\x1b\\`));
+
+        // Line/column suffixes (`design.md:12:4` and `design.md#L10-L20`) also resolve as clickable local files.
+        const withSuffix = new UserMessageComponent("See [doc](design.md:12:4) ok", buildHostMdTheme(false), 0, [transformer]);
+        const suffixRows = withSuffix.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+        assert.equal(suffixRows.length, 1);
+        assert.ok(suffixRows[0]!.includes(`\x1b]8;;${designUrl}\x1b\\`));
+
+        // 2) 35 cols, showLinkUrls=true: keeps URL, OSC 8, and continuous left rail on every line.
+        showLinkUrls = true;
+        const wide = new UserMessageComponent("See [doc](https://pi.dev) and more text", buildHostMdTheme(true), 0, [transformer]);
+        const wideRows = wide.render(35).filter((line) => stripTerminalSequences(line).trim().length > 0);
+        assert.ok(wideRows.length >= 2);
+        for (const row of wideRows) {
+          assert.equal(visibleWidth(row), 35);
+          assert.ok(stripTerminalSequences(row).startsWith("▎"), `missing rail: ${JSON.stringify(stripTerminalSequences(row))}`);
+        }
+        const wideJoined = wideRows.map(stripTerminalSequences).join("\n");
+        assert.ok(wideJoined.includes("doc (https://pi.dev)"));
+        assert.ok(wideJoined.includes("more text"));
+        assert.ok(wideRows.some((row) => row.includes("\x1b]8;;https://pi.dev\x1b\\")));
+
+        // 3) 20 cols, showLinkUrls=true (overlong link target): safe wrap, width<=20, OSC 8 intact, EVERY line keeps rail.
+        const ultra = new UserMessageComponent("See [doc](https://pi.dev) now", buildHostMdTheme(true), 0, [transformer]);
+        const ultraRows = ultra.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+        assert.ok(ultraRows.length >= 2);
+        for (const row of ultraRows) {
+          assert.ok(visibleWidth(row) <= 20, `overflow: ${visibleWidth(row)}`);
+          assert.ok(stripTerminalSequences(row).startsWith("▎"), `dropped rail on continuation: ${JSON.stringify(stripTerminalSequences(row))}`);
+          assert.ok(row.includes("\x1b[48;2;35;41;52m"), "missing strip surface bg");
+        }
+        const ultraPlain = ultraRows.map((r) => stripTerminalSequences(r).replace(/^▎\s*(?:>\s*)?/, "").trim()).join(" ");
+        assert.ok(ultraPlain.includes("See"));
+        assert.ok(ultraPlain.includes("doc"));
+        assert.ok(ultraPlain.includes("(https://pi.dev)"));
+        assert.ok(ultraPlain.includes("now"));
+        assert.ok(ultraRows.some((row) => row.includes("\x1b]8;;https://pi.dev\x1b\\")));
+
+        // Reference-style link, missing local file, invalid scheme, and CJK link at 20 cols keep rails and full text.
+        for (const sample of [
+          "See [doc][r] now\n\n[r]: https://pi.dev",
+          "See [missing](no-such-file.md) now",
+          "See [bad](ftp://example.com/file) now",
+          "看 [中文文档链接标题](design.md) 吧",
+        ]) {
+          const comp = new UserMessageComponent(sample, buildHostMdTheme(true), 0, [transformer]);
+          const rows = comp.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+          assert.ok(rows.length >= 1);
+          for (const row of rows) {
+            assert.ok(visibleWidth(row) <= 20);
+            assert.ok(stripTerminalSequences(row).startsWith("▎"), `dropped rail for ${sample}: ${JSON.stringify(stripTerminalSequences(row))}`);
+          }
+        }
+      });
+
+      // 4) 20 cols with hyperlinks disabled wraps safely with rails and complete text.
+      withEnv({ NO_COLOR: undefined }, () => {
+        setCapabilities({ ...prevCaps, hyperlinks: false });
+        showLinkUrls = false;
+        const noHyp = new UserMessageComponent("See [doc](https://pi.dev) now", buildHostMdTheme(false), 0, [transformer]);
+        const rows = noHyp.render(20).filter((line) => stripTerminalSequences(line).trim().length > 0);
+        assert.ok(rows.length >= 2);
+        for (const row of rows) {
+          assert.ok(visibleWidth(row) <= 20);
+          assert.ok(stripTerminalSequences(row).startsWith("▎"), `dropped rail without hyperlinks: ${JSON.stringify(stripTerminalSequences(row))}`);
+        }
+        const plain = rows.map((r) => stripTerminalSequences(r).replace(/^▎\s*(?:>\s*)?/, "").trim()).join(" ");
+        assert.ok(plain.includes("doc") && plain.includes("(https://pi.dev)") && plain.includes("now"));
+      });
+
+      // 5) NO_COLOR=1 emits zero transformer SGR and preserves full link text.
+      withEnv({ NO_COLOR: "1" }, () => {
+        setCapabilities({ ...prevCaps, hyperlinks: false });
+        const plainMd = transformer("See [doc](design.md) now", { messageType: "user", availableWidth: 20 });
+        assert.equal(SGR_RE.test(plainMd), false);
+        assert.ok(plainMd.includes("[doc](design.md)"));
+      });
+      } finally {
+        setCapabilities(prevCaps);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

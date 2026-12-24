@@ -8,6 +8,19 @@ import {
   SKILL_CHAR_RE,
 } from "./grammar.js";
 
+const AT_COLLIDING_FILE_RE = /^@("?)([$＄])/;
+
+function protectCollidingAtFileItem(item: AutocompleteItem): AutocompleteItem {
+  if (item.trigger !== "@") return item;
+  const match = AT_COLLIDING_FILE_RE.exec(item.value);
+  if (!match) return item;
+  const quote = match[1]!;
+  return {
+    ...item,
+    value: `@${quote}./${item.value.slice(1 + quote.length)}`,
+  };
+}
+
 export interface InlineSkillsAutocompleteController {
   wrap(current: AutocompleteProvider): AutocompleteProvider;
   shouldSupplementTrigger(lines: readonly string[], cursorLine: number, cursorCol: number, allowCjkAutoTrigger: boolean): boolean;
@@ -96,7 +109,15 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
           const trig = getActiveTriggerContext(lines, cursorLine, cursorCol);
           if (!trig) {
             suppressedEscape = undefined;
-            return current.getSuggestions(lines, cursorLine, cursorCol, options);
+            const delegated = await current.getSuggestions(lines, cursorLine, cursorCol, options);
+            if (!delegated || !delegated.prefix.startsWith("@")) return delegated;
+            let changed = false;
+            const items = delegated.items.map((item) => {
+              const protectedItem = protectCollidingAtFileItem(item);
+              if (protectedItem !== item) changed = true;
+              return protectedItem;
+            });
+            return changed ? { ...delegated, items } : delegated;
           }
 
           if (!options.force && isSuppressedFor(cursorLine, trig)) {

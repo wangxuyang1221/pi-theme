@@ -22,7 +22,7 @@ pnpm run build:antigravity-ui
 conda run -n codex-py312 python test-support/terminal/package_health.py extensions/antigravity-ui
 ```
 
-检查 Pi 1.10.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
+检查 Pi 1.11.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
 
 ## Drive
 
@@ -33,7 +33,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-ant
 
 驱动使用 `pnpm pack` 生成发布 tarball，再将解包目录交给原生 `pi install`。每种模式各自使用空白 Pi 配置，并通过主题发现和终端画面确认加载了目标包。模型回复由离线夹具提供，文件、Bash 和会话由真实 Pi 执行。
 
-在[终端旅程](features/terminal.md)中核对普通与 Shell 输入的 `>` 配色、单行消息上下的透明留白，以及多行 Razor Strip 的蓝色竖轨和底色。缩窄终端后检查列表续行，切换到 `NO_COLOR=1` 后检查历史消息的字面 `>` 和默认背景。
+在[终端旅程](features/terminal.md)中核对普通与 Shell 输入的 `>` 配色、单行消息上下的透明留白，以及多行 Razor Strip 的蓝色竖轨和底色。核对 20/35 列链接的目标、OSC 8 和续行条带，以及普通空格与全角空格路径的 Edit 标题。缩窄终端后检查列表续行，切换到 `NO_COLOR=1` 后检查历史消息的字面 `>` 和默认背景。
 
 继续串行运行[远程工具验收](../verify-pi-codex-ui/features/remote-tools.md#drive)中的 `antigravity-ui` 普通、全屏、无色和连接超时入口，以及 [Working 验收](features/working.md)。[行为索引](features/README.md)列出各入口对应的可观察结果。
 

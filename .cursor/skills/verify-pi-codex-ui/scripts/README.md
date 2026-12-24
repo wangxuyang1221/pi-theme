@@ -26,7 +26,7 @@ CLI、Working 与中断回归共用 [实时事件读取器](../../../../test-sup
 
 ## Pi compatibility
 
-串行运行以下入口。PTY 使用只接收文本的离线模型，触发真实图片 Read 并核对 `imageUnsupportedByModel` 和 Ctrl+O 前后的提示。两种 TUI 均执行 TypeScript Edit/Write 并断言已分类关键字与无分类字元的实际 ANSI 前景。全屏旅程将 `fullscreenScrollbar` 设为 `always`，填满聊天区后，分别核对最右列的 track 和 thumb 颜色。
+串行运行以下入口。PTY 使用只接收文本的离线模型，触发真实图片 Read 并核对 `imageUnsupportedByModel` 和 Ctrl+O 前后的警告。只有展开时应看到 `Read image file pixel.png [image/png]`。两种 TUI 均执行 TypeScript Edit/Write 并断言已分类关键字与无分类字元的实际 ANSI 前景。全屏旅程将 `fullscreenScrollbar` 设为 `always`，填满聊天区后，分别核对最右列的 track 和 thumb 颜色。
 
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py regular --pi-compat
@@ -36,16 +36,20 @@ pnpm test extensions/codex-ui/__tests__/reply-copy.test.ts extensions/codex-ui/_
 
 定向测试核对编辑器 `/copy` 跳过无正文的取消、工具或错误 turn，以及正常 `stop` 的无正文通知。测试替换了剪贴板写入，因此系统粘贴仍按 [Manual boundaries](#manual-boundaries) 验收。主题测试检查 schema URL、显式 `dark` 和宿主加载结果。工具测试检查 `text` 色变化后，已有 diff 缓存与冷渲染一致。
 
+### Resolved edit target
+
+Codex `--pi-compat`、Claude 与 Antigravity 独立 CLI 共用 [edit_target.py](edit_target.py)。请求 `edit` 修改 `a　b.txt`（U+3000）。先仅创建 `a b.txt`，再让两种拼写并存。逐次对照工具事件的 `---` 和 `+++`、两个文件的存在性及字节、当前工具卡的 `Edited` 或 `Update` 标题。查看 `Fallback spelling` 和 `Exact spelling` 在原宽与 48 列的帧，确保回退时显示普通空格，并存时显示全角空格。
+
 ### Pi host boundary
 
-Pi 1.10.0 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
+Pi 1.11.0 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
 
 - 用 `--agent-dir` 指向安装目录，并将环境变量指向含哨兵配置的另一个目录。启动画面须显示目标插件，错误的 `models.json` 须产生可见警告，离线模型仍完成真实 Bash 请求。退出后复查哨兵和目录内容。用同一文件系统的对照文件校准访问时间；支持时另断言宿主没有读取哨兵或枚举目录。
 - 在未设置令牌的进程从启动到退出检查 OSC 7577 缺席。在使用合成令牌的新进程中校验签名，解码参数并比对实际会话 ID、配置与会话目录、资源和限制参数。子 Bash 将收到的环境状态写入工作区，原生 `/quit` 后检查清除报文。终端模拟器是否信任并重启命令需在对应终端另测。
 - 分别用 `!!` 与 `!` 执行相同的文件读取命令。通过夹具命令 `/audit-context` 记录 Pi 的公开上下文估算与会话 Bash 记录，在相同输入和输出下比对估算与排除标记。
 - 在空会话中用 Alt+Enter 完成 `/cop`，核对复制处理器的空历史提示。文件补全应保留完整草稿；流式回复中排队的文本须先在待发送区可见，再出现在下一次实际模型请求中。物理剪贴板字节另行验证。
 
-- 输入四个字符，分别使用 Shift+Backspace 与 Shift+Delete 删除光标两侧字符。在隔离配置中将两个动作改绑为 F9/F10，执行 `/reload`，检查原键保留草稿、新键按方向删除。用 Tab 接受 `@-` 匹配的文件，核对完整草稿与模型请求数。
+- 输入四个字符，分别使用 Shift+Backspace 与 Shift+Delete 删除光标两侧字符。在隔离配置中将两个动作改绑为 F9/F10，执行 `/reload`，检查原键保留草稿、新键按方向删除。用 Tab 接受 `@-` 匹配的文件，核对草稿恰为 `-dash-180.txt`，模型请求数不变。
 - 在活动会话中把隔离的 `keybindings.json` 写成 `{broken` 并执行 `/reload`。画面应出现 `Invalid keybindings file`，主题输入框仍可输入和清除草稿，底栏仍显示模型与上下文。恢复原文件并再次重载，核对输入、底栏与重载结果，确认告警消失。
 - 首启场景单独关闭种子补齐，分别用 `radiusIntroShown: false` 和缺失该字段的配置启动。Pi 1.10.0 已关闭 Radius 首启动画。普通和全屏模式均应直接显示主题标题和空输入框，全屏还应显示硬件光标。无需按 Esc，首次输入 `x` 应立即出现在编辑器，Ctrl+U 可清空。核对本次终端输出无 Radius 标题与返回提示，退出后字段仍为 `false` 或仍缺失。
 - 在原生回复中渲染 `> - quoted item`，逐格核对竖线、列表符号和正文的配色与斜体。夹具通过 `pi.appendUsage()` 写入合成用量，核对会话记录、重绘出的费用及自定义页脚。

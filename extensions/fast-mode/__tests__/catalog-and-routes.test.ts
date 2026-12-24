@@ -1248,4 +1248,62 @@ describe("CatalogManager TTL, grace cutoff, backoff, single-flight, and 401/403 
       vi.useRealTimers();
     }
   });
+
+  test("preserves direct header source precedence, case-insensitive conflicts, explicit null deletion, and empty override", async () => {
+    const directToken = makeFakeJwt({
+      iss: "https://auth.openai.com",
+      sub: "sub_hdr_conflict",
+      client_id: "app_pi",
+      aud: "https://api.openai.com/v1",
+      scope: "openid chatgpt.tokens.use.direct",
+    });
+    const directRegistry = makeFakeRegistry({
+      source: "stored",
+      credential: { type: "oauth", access: directToken },
+      authResult: { ok: true, apiKey: directToken },
+    });
+    const directModel = makeModel({ provider: "openai", api: "openai-responses", baseUrl: "https://api.openai.com/v1" });
+    const manager = new CatalogManager({ isOffline: () => false });
+    const prevOrg = process.env.OPENAI_ORG_ID;
+    const prevProj = process.env.OPENAI_PROJECT_ID;
+    const prevCustom = process.env.OPENAI_CUSTOM_HEADERS;
+    try {
+      process.env.OPENAI_ORG_ID = "org_env";
+      process.env.OPENAI_PROJECT_ID = "proj_env";
+      delete process.env.OPENAI_CUSTOM_HEADERS;
+
+      // Within the same source, first case-insensitive key wins; explicit null blocks env fallback; empty string overrides env.
+      const routeNull = await manager.resolveRoute(directModel, directRegistry, {
+        runtimeHeaders: {
+          "openai-organization": "org_first",
+          "OPENAI-ORGANIZATION": "org_second",
+          "openai-project": null as unknown as string,
+        },
+      });
+      assert.ok(routeNull);
+      assert.equal(routeNull.forwardHeaders["OpenAI-Organization"], "org_first");
+      assert.equal(Object.hasOwn(routeNull.forwardHeaders, "OpenAI-Project"), false);
+
+      const routeEmpty = await manager.resolveRoute(directModel, directRegistry, {
+        runtimeHeaders: { "OpenAI-Organization": "" },
+      });
+      assert.ok(routeEmpty);
+      assert.equal(routeEmpty.forwardHeaders["OpenAI-Organization"], "");
+      assert.equal(routeEmpty.forwardHeaders["OpenAI-Project"], "proj_env");
+
+      // Explicit null on Authorization bypasses the route completely.
+      const routeStrippedAuth = await manager.resolveRoute(directModel, directRegistry, {
+        runtimeHeaders: { authorization: null as unknown as string },
+      });
+      assert.equal(routeStrippedAuth, undefined);
+    } finally {
+      if (prevOrg === undefined) delete process.env.OPENAI_ORG_ID;
+      else process.env.OPENAI_ORG_ID = prevOrg;
+      if (prevProj === undefined) delete process.env.OPENAI_PROJECT_ID;
+      else process.env.OPENAI_PROJECT_ID = prevProj;
+      if (prevCustom === undefined) delete process.env.OPENAI_CUSTOM_HEADERS;
+      else process.env.OPENAI_CUSTOM_HEADERS = prevCustom;
+      manager.dispose();
+    }
+  });
 });

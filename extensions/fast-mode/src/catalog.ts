@@ -161,15 +161,6 @@ function decodeJwtPayload(token: string): Record<string, unknown> | undefined {
   }
 }
 
-function getHeaderCI(headers: ProviderHeaders | Record<string, string> | undefined, name: string): string | null | undefined {
-  if (!headers) return undefined;
-  const target = name.toLowerCase();
-  for (const [k, v] of Object.entries(headers)) {
-    if (k.toLowerCase() === target) return v;
-  }
-  return undefined;
-}
-
 function parseOpenAICustomHeadersEnv(raw: string | undefined): { ok: true; headers: Record<string, string> } | { ok: false } {
   const headers: Record<string, string> = {};
   if (!raw) return { ok: true, headers };

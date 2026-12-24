@@ -17,8 +17,25 @@ try {
     TMPDIR: directory, TMP: directory, TEMP: directory, PI_OFFLINE: "1" });
   const { DefaultResourceLoader, SettingsManager } = await import("@earendil-works/pi-coding-agent");
   const { Editor } = await import("@earendil-works/pi-tui");
-  for (const method of ["buildVisualLineMap", "tryTriggerAutocomplete", "renderTopBorder", "renderBottomBorder"]) {
+  for (const method of ["getVisualLayout", "tryTriggerAutocomplete", "renderTopBorder", "renderBottomBorder"]) {
     assert.equal(typeof Editor.prototype[method], "function", `Expected pi-tui Editor.prototype.${method}`);
+  }
+  const probeEditor = new Editor(
+    { requestRender() {}, terminal: { rows: 24, columns: 40 } },
+    { borderColor: text => text, selectList: { selectedPrefix: text => text, selectedText: text => text, description: text => text, scrollInfo: text => text, noMatch: text => text } },
+    { paddingX: 1 },
+  );
+  const probeLines = ["", "先用 $tiny-audit 测试 e\u0301 和 wrap-check", "tail"];
+  probeEditor.setText(probeLines.join("\n"));
+  probeEditor.render(20);
+  const probeLayout = probeEditor.getVisualLayout(probeEditor.lastWidth);
+  assert.ok(probeLayout && Array.isArray(probeLayout.rows) && probeLayout.rows.length >= 4, "Expected real Editor.getVisualLayout(lastWidth).rows to wrap multiline text");
+  assert.equal(probeEditor.getVisualLayout(probeEditor.lastWidth), probeLayout, "Expected getVisualLayout to reuse cached layout without mutation");
+  for (const row of probeLayout.rows) {
+    assert.ok(Number.isInteger(row.logicalLine) && row.logicalLine >= 0 && row.logicalLine < probeLines.length);
+    assert.ok(Number.isInteger(row.startCol) && row.startCol >= 0);
+    assert.ok(Number.isInteger(row.length) && row.length >= 0);
+    assert.equal(probeLines[row.logicalLine].slice(row.startCol, row.startCol + row.length), row.text);
   }
   const expectedPeerVersion = host.versions["pi-coding-agent"];
   const rootManifest = JSON.parse(readFileSync(resolve("package.json"), "utf8"));

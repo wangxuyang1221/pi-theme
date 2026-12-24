@@ -1,3 +1,7 @@
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Markdown, stripTerminalSequences, visibleWidth, type MarkdownTheme } from "@earendil-works/pi-tui";
 import {
@@ -10,6 +14,12 @@ import { USER_STRIP_SURFACE_RGB, agPaint, isNoColor, rgbBgAnsi } from "./palette
 export interface AntigravityMarkdownContext {
   readonly messageType: string;
   readonly availableWidth?: number;
+}
+
+export interface AntigravityLinkOptions {
+  readonly cwd?: string;
+  readonly showLinkUrls?: boolean;
+  readonly resolveLink?: (href: string) => string | undefined;
 }
 
 const BG_RESET = "\x1b[49m";
@@ -27,6 +37,14 @@ const LINK_REF_HEADER_RE = /^ {0,3}\[(?:\\[\s\S]|[^\\\]])+\]:[ \t]*$/;
 const LINK_REF_TARGET_RE = /^[ \t]*(?:<[^<>\r\n]*>|\S+)/;
 const SETEXT_UNDERLINE_RE = /^[ \t]*(?:=+|-+)[ \t]*$/;
 const INLINE_MD_CHARS_RE = /[`*_~[\]\\$<>]/;
+
+const EXTERNAL_SCHEME_RE = /^(https?|mailto|file):/i;
+const LINK_LINE_SUFFIX_RE = /(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/;
+const INLINE_LINK_TOKEN_RE = /^\[[^\]]+\]\([^)]+\)$/;
+const REF_LINK_TOKEN_RE = /^\[[^\]]+\]\[[^\]]*\]$/;
+const SHORTCUT_REF_TOKEN_RE = /^\[[^\]]+\]$/;
+const ANGLE_AUTOLINK_RE = /^<(?:https?|mailto|file):[^>\s]+>$/i;
+const BARE_AUTOLINK_RE = /^(?:https?|mailto|file):[^\s]+$/i;
 
 const identity = (text: string): string => text;
 const MEASURE_MD_THEME: MarkdownTheme = {
@@ -46,24 +64,147 @@ const MEASURE_MD_THEME: MarkdownTheme = {
   underline: identity,
 };
 
+function memoizeLinkResolver(
+  resolver: (href: string) => string | undefined,
+): (href: string) => string | undefined {
+  const cache = new Map<string, string | undefined>();
+  return (href: string): string | undefined => {
+    if (cache.has(href)) return cache.get(href);
+    const resolved = resolver(href);
+    cache.set(href, resolved);
+    return resolved;
+  };
+}
+
+/**
+ * Mirror Pi 1.11's interactive `resolveLinkUrl` rules without deep-importing host internals:
+ * pass through http/https/mailto/file schemes, strip `:line[:col]` / `#Lline[-Lend]` suffixes,
+ * expand leading `~`, resolve relative to session cwd, and emit `file://` only for existing paths.
+ */
+function createCwdLinkResolver(cwd: string): (href: string) => string | undefined {
+  return memoizeLinkResolver((href: string): string | undefined => {
+    if (EXTERNAL_SCHEME_RE.test(href)) return href;
+    const filePath = href.replace(LINK_LINE_SUFFIX_RE, "");
+    if (!filePath) return undefined;
+    let expanded = filePath;
+    if (expanded === "~") {
+      expanded = homedir();
+    } else if (expanded.startsWith("~/")) {
+      expanded = join(homedir(), expanded.slice(2));
+    }
+    const absolutePath = isAbsolute(expanded) ? resolve(expanded) : resolve(cwd, expanded);
+    try {
+      return existsSync(absolutePath) ? pathToFileURL(absolutePath).href : undefined;
+    } catch {
+      return undefined;
+    }
+  });
+}
+
+function createMeasureMarkdownTheme(linkOptions?: AntigravityLinkOptions): MarkdownTheme {
+  const resolveLink = linkOptions?.resolveLink
+    ? memoizeLinkResolver(linkOptions.resolveLink)
+    : linkOptions?.cwd
+      ? createCwdLinkResolver(linkOptions.cwd)
+      : undefined;
+  const showLinkUrls = Boolean(linkOptions?.showLinkUrls);
+  if (!resolveLink && !showLinkUrls) return MEASURE_MD_THEME;
+  return {
+    ...MEASURE_MD_THEME,
+    ...(resolveLink ? { resolveLink } : {}),
+    showLinkUrls,
+  };
+}
+
+function createLiveMarkdownTheme(theme: Theme, measureTheme: MarkdownTheme): MarkdownTheme {
+  return {
+    heading: (text) => theme.fg("mdHeading", text),
+    link: (text) => theme.fg("mdLink", text),
+    linkUrl: (text) => theme.fg("mdLinkUrl", text),
+    code: (text) => theme.fg("mdCode", text),
+    codeBlock: (text) => theme.fg("mdCodeBlock", text),
+    codeBlockBorder: (text) => theme.fg("mdCodeBlockBorder", text),
+    quote: (text) => theme.fg("mdQuote", text),
+    quoteBorder: (text) => theme.fg("mdQuoteBorder", text),
+    hr: (text) => theme.fg("mdHr", text),
+    listBullet: (text) => theme.fg("mdListBullet", text),
+    bold: (text) => theme.bold(text),
+    italic: (text) => theme.italic(text),
+    strikethrough: (text) => theme.strikethrough(text),
+    underline: (text) => theme.underline(text),
+    ...(measureTheme.resolveLink ? { resolveLink: measureTheme.resolveLink } : {}),
+    showLinkUrls: measureTheme.showLinkUrls,
+  };
+}
+
+function isLinkLikeToken(token: string, linkRefPrefix: string): boolean {
+  if (INLINE_LINK_TOKEN_RE.test(token) || REF_LINK_TOKEN_RE.test(token) || ANGLE_AUTOLINK_RE.test(token)) {
+    return true;
+  }
+  if (linkRefPrefix && SHORTCUT_REF_TOKEN_RE.test(token)) {
+    return true;
+  }
+  return BARE_AUTOLINK_RE.test(token);
+}
+
 /**
  * Measure the exact rendered visible width of a single inline-Markdown segment using Pi's
  * own Markdown renderer so inline code, emphasis, links, and escapes match runtime output.
  */
-function measureInlineRenderedWidth(segment: string, linkRefPrefix = ""): number {
+function measureInlineRenderedWidth(
+  segment: string,
+  linkRefPrefix = "",
+  measureTheme: MarkdownTheme = MEASURE_MD_THEME,
+): number {
   const normalized = segment.replace(/\t/g, "   ");
   if (!normalized) return 0;
-  if (!INLINE_MD_CHARS_RE.test(normalized)) return visibleWidth(normalized);
+  if (!INLINE_MD_CHARS_RE.test(normalized) && !BARE_AUTOLINK_RE.test(normalized)) {
+    return visibleWidth(normalized);
+  }
   // Prepend a 2-column sentinel (`x `) so leading block characters stay inline while
   // leading underscore emphasis (`_em_`, `__strong__`) still sits at a word boundary.
   const source = linkRefPrefix ? `${linkRefPrefix}\n\nx ${normalized}` : `x ${normalized}`;
-  const rendered = new Markdown(source, 0, 0, MEASURE_MD_THEME, undefined, {
+  const rendered = new Markdown(source, 0, 0, measureTheme, undefined, {
     preserveOrderedListMarkers: true,
     preserveBackslashEscapes: true,
   }).render(100_000);
   const first = rendered.find((line) => stripTerminalSequences(line).trim().length > 0);
   if (!first) return visibleWidth(normalized);
   return Math.max(0, visibleWidth(stripTerminalSequences(first).trimEnd()) - 2);
+}
+
+/**
+ * Render an inline strip line directly through Pi's Markdown at `maxWidth` so overlong
+ * Markdown links (e.g. narrow widths with `showLinkUrls=true` or hyperlinks disabled) keep
+ * valid syntax, clickable OSC 8 targets, and bounded continuation widths without splitting
+ * raw link markup.
+ */
+function renderInlineLineForStrip(
+  body: string,
+  maxWidth: number,
+  linkRefPrefix: string,
+  theme: Theme,
+  liveTheme: MarkdownTheme,
+): string[] {
+  const normalized = body.replace(/\t/g, "   ");
+  if (!normalized) return [""];
+  const source = linkRefPrefix ? `${linkRefPrefix}\n\n${normalized}` : normalized;
+  const rendered = new Markdown(
+    source,
+    0,
+    0,
+    liveTheme,
+    { color: (content) => theme.fg("userMessageText", content) },
+    {
+      preserveOrderedListMarkers: true,
+      preserveBackslashEscapes: true,
+    },
+  ).render(Math.max(1, maxWidth));
+  const lines = rendered.map((line) => line.trimEnd());
+  while (lines.length > 1 && stripTerminalSequences(lines[lines.length - 1]!).trim().length === 0) {
+    lines.pop();
+  }
+  return lines.length > 0 ? lines : [""];
 }
 
 const TRAILING_SGR_RE = /(?:\x1b\[[0-9;]*m)+$/;
@@ -134,22 +275,33 @@ function splitOverlongToken(
 /**
  * Wrap a logical user-message line to fit inside the Razor Strip while keeping short inline
  * Markdown spans (and any trailing SGR foreground restore) atomic and splitting overlong tokens cleanly.
+ * Flags `hasOverlongLink` whenever a link token exceeds `contMaxWidth` so the caller can wrap it
+ * through Pi's Markdown renderer instead of chopping raw link markup.
  */
-function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: number, linkRefPrefix = ""): string[] {
+function wrapLineForStrip(
+  line: string,
+  firstMaxWidth: number,
+  contMaxWidth: number,
+  linkRefPrefix = "",
+  measureTheme: MarkdownTheme = MEASURE_MD_THEME,
+): { chunks: string[]; hasOverlongLink: boolean } {
   const normalized = line.replace(/\t/g, "   ");
-  if (measureInlineRenderedWidth(normalized, linkRefPrefix) <= firstMaxWidth) return [normalized];
+  if (measureInlineRenderedWidth(normalized, linkRefPrefix, measureTheme) <= firstMaxWidth) {
+    return { chunks: [normalized], hasOverlongLink: false };
+  }
 
   const tokens = normalized.match(
-    /`[^`]+`(?:\x1b\[[0-9;]*m)*|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]|\x1b\[[0-9;]*m|[^\s[\]`*_~\x1b]+|[ \t]+|./gu,
+    /`[^`]+`(?:\x1b\[[0-9;]*m)*|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\[[^\]]+\]\([^)]+\)|\[[^\]]+\]\[[^\]]*\]|\[[^\]]+\]|<(?:https?|mailto|file):[^>\s]+>|\x1b\[[0-9;]*m|[^\s[\]`*_~<\x1b]+|[ \t]+|./giu,
   ) ?? [normalized];
   const chunks: string[] = [];
   let current = "";
   let currentW = 0;
   let limit = firstMaxWidth;
+  let hasOverlongLink = false;
 
   for (const tok of tokens) {
     if (current.length === 0 && /^[ \t]+$/.test(tok)) continue;
-    const tokW = measureInlineRenderedWidth(tok, linkRefPrefix);
+    const tokW = measureInlineRenderedWidth(tok, linkRefPrefix, measureTheme);
 
     if (currentW + tokW <= limit) {
       current += tok;
@@ -162,6 +314,20 @@ function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: num
       chunks.push(current.trimEnd());
       current = /^[ \t]+$/.test(tok) ? "" : tok;
       currentW = current ? tokW : 0;
+      limit = contMaxWidth;
+      continue;
+    }
+
+    // Never split Markdown link markup with `splitOverlongToken`; preserve it intact and let
+    // the caller wrap the line through Pi's Markdown renderer with continuous strip rails.
+    if (isLinkLikeToken(tok, linkRefPrefix)) {
+      hasOverlongLink = true;
+      if (current.length > 0) {
+        chunks.push(current.trimEnd());
+      }
+      chunks.push(tok);
+      current = "";
+      currentW = 0;
       limit = contMaxWidth;
       continue;
     }
@@ -181,7 +347,7 @@ function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: num
       const piece = pieces[p]!;
       if (p === 0 && startInline) {
         current += piece;
-        currentW += measureInlineRenderedWidth(piece, linkRefPrefix);
+        currentW += measureInlineRenderedWidth(piece, linkRefPrefix, measureTheme);
         if (pieces.length > 1) {
           chunks.push(current.trimEnd());
           current = "";
@@ -193,7 +359,7 @@ function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: num
         limit = contMaxWidth;
       } else {
         current = piece;
-        currentW = measureInlineRenderedWidth(piece, linkRefPrefix);
+        currentW = measureInlineRenderedWidth(piece, linkRefPrefix, measureTheme);
         limit = contMaxWidth;
       }
     }
@@ -202,7 +368,7 @@ function wrapLineForStrip(line: string, firstMaxWidth: number, contMaxWidth: num
   if (current.length > 0 || chunks.length === 0) {
     chunks.push(current.trimEnd());
   }
-  return chunks;
+  return { chunks, hasOverlongLink };
 }
 
 function isTableHeaderPair(header: string, delimiter: string | undefined): boolean {
@@ -217,7 +383,12 @@ function isTableHeaderPair(header: string, delimiter: string | undefined): boole
  * and list items, while preserving native CommonMark blocks (fenced/indented code, tables,
  * link reference definitions, headings, blockquotes, thematic breaks).
  */
-function formatUserRazorStrip(markdown: string, availableWidth: number, theme: Theme): string {
+function formatUserRazorStrip(
+  markdown: string,
+  availableWidth: number,
+  theme: Theme,
+  linkOptions?: AntigravityLinkOptions,
+): string {
   const paint = agPaint(theme);
   const bgOpen = rgbBgAnsi(USER_STRIP_SURFACE_RGB, paint.colorMode, false);
   if (!bgOpen) {
@@ -226,6 +397,10 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
 
   const trimmed = stripLeadingBlankLines(markdown).replace(TRAILING_BLANK_LINES, "");
   if (!trimmed) return markdown;
+
+  const measureTheme = createMeasureMarkdownTheme(linkOptions);
+  let liveTheme: MarkdownTheme | undefined;
+  const getLiveTheme = (): MarkdownTheme => (liveTheme ??= createLiveMarkdownTheme(theme, measureTheme));
 
   const userTextFg = theme.getFgAnsi("userMessageText");
   const rail = paint.fg("borderAccent", "▎");
@@ -249,13 +424,29 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
   const linkRefPrefix = linkRefDefs.join("\n");
 
   const paintRow = (lead: string, leadW: number, body: string): string => {
-    const bodyW = measureInlineRenderedWidth(body, linkRefPrefix);
+    const bodyW = measureInlineRenderedWidth(body, linkRefPrefix, measureTheme);
     const pad = Math.max(0, availableWidth - leadW - bodyW);
     return `${bgOpen}${lead}${body}${" ".repeat(pad)}${BG_RESET}`;
   };
 
+  const paintRenderedRow = (lead: string, leadW: number, renderedBody: string): string => {
+    const safeBody = renderedBody.replace(/\x1b\[0m/g, `\x1b[0m${bgOpen}`);
+    const bodyW = visibleWidth(safeBody);
+    const pad = Math.max(0, availableWidth - leadW - bodyW);
+    return `${bgOpen}${lead}${safeBody}${" ".repeat(pad)}${BG_RESET}`;
+  };
+
+  interface StripRowEntry {
+    readonly lead: string;
+    readonly leadW: number;
+    readonly body: string;
+    readonly preRendered: boolean;
+    readonly blank: boolean;
+  }
+
   const blocks: string[] = [];
-  let stripRows: Array<{ readonly text: string; readonly blank: boolean }> = [];
+  let stripRows: StripRowEntry[] = [];
+  let stripHasPreRendered = false;
   let emittedFirst = false;
   let listStartedMessage = false;
 
@@ -264,8 +455,30 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
       stripRows.pop();
     }
     if (stripRows.length === 0) return;
-    blocks.push(stripRows.map((row) => row.text).join("  \n"));
+    if (!stripHasPreRendered) {
+      blocks.push(stripRows.map((row) => paintRow(row.lead, row.leadW, row.body)).join("  \n"));
+    } else {
+      const live = getLiveTheme();
+      const htmlLines: string[] = [];
+      for (const row of stripRows) {
+        if (row.blank) {
+          htmlLines.push(`<!---->${paintRenderedRow(row.lead, row.leadW, "")}`);
+        } else if (row.preRendered) {
+          htmlLines.push(`<!---->${paintRenderedRow(row.lead, row.leadW, row.body)}`);
+        } else {
+          const budget = Math.max(1, availableWidth - row.leadW);
+          const rendered = renderInlineLineForStrip(row.body, budget, linkRefPrefix, theme, live);
+          for (let idx = 0; idx < rendered.length; idx++) {
+            const lineLead = idx === 0 ? row.lead : contLead;
+            const lineLeadW = idx === 0 ? row.leadW : contLeadW;
+            htmlLines.push(`<!---->${paintRenderedRow(lineLead, lineLeadW, rendered[idx]!)}`);
+          }
+        }
+      }
+      blocks.push(htmlLines.join("\n"));
+    }
     stripRows = [];
+    stripHasPreRendered = false;
   };
 
   const emitNativeBlock = (blockText: string, needsOpenerBefore: boolean): void => {
@@ -330,7 +543,7 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
     // Blank lines stay inside an active strip to keep paragraphs and lists visually unified.
     if (rawLine.trim() === "") {
       if (stripRows.length > 0) {
-        stripRows.push({ text: paintRow(`${rail}${userTextFg}`, 1, ""), blank: true });
+        stripRows.push({ lead: `${rail}${userTextFg}`, leadW: 1, body: "", preRendered: false, blank: true });
       }
       continue;
     }
@@ -397,20 +610,55 @@ function formatUserRazorStrip(markdown: string, availableWidth: number, theme: T
       const itemLead = `${leadPrefix}${indent}${styledMarker}${userTextFg} `;
       const itemLeadW = leadPrefixW + indent.length + displayMarker.length + 1;
       const itemContLead = `${rail}${userTextFg} ${" ".repeat(leadPrefixW - 2 + indent.length + displayMarker.length + 1)}`;
-      const wrapped = wrapLineForStrip(body, Math.max(6, availableWidth - itemLeadW), Math.max(6, availableWidth - itemLeadW), linkRefPrefix);
-      wrapped.forEach((chunk, idx) => {
-        stripRows.push({ text: paintRow(idx === 0 ? itemLead : itemContLead, itemLeadW, chunk), blank: false });
-      });
+      const itemBudget = Math.max(6, availableWidth - itemLeadW);
+      const wrapped = wrapLineForStrip(body, itemBudget, itemBudget, linkRefPrefix, measureTheme);
+      if (wrapped.hasOverlongLink) {
+        stripHasPreRendered = true;
+        const rendered = renderInlineLineForStrip(body, Math.max(1, availableWidth - itemLeadW), linkRefPrefix, theme, getLiveTheme());
+        rendered.forEach((chunk, idx) => {
+          stripRows.push({ lead: idx === 0 ? itemLead : itemContLead, leadW: itemLeadW, body: chunk, preRendered: true, blank: false });
+        });
+      } else {
+        wrapped.chunks.forEach((chunk, idx) => {
+          stripRows.push({ lead: idx === 0 ? itemLead : itemContLead, leadW: itemLeadW, body: chunk, preRendered: false, blank: false });
+        });
+      }
       emittedFirst = true;
       continue;
     }
 
     const lead = emittedFirst ? contLead : firstLead;
     const leadW = emittedFirst ? contLeadW : firstLeadW;
-    const wrapped = wrapLineForStrip(rawLine, Math.max(6, availableWidth - leadW), Math.max(6, availableWidth - contLeadW), linkRefPrefix);
-    wrapped.forEach((chunk, idx) => {
-      stripRows.push({ text: paintRow(idx === 0 ? lead : contLead, idx === 0 ? leadW : contLeadW, chunk), blank: false });
-    });
+    const wrapped = wrapLineForStrip(
+      rawLine,
+      Math.max(6, availableWidth - leadW),
+      Math.max(6, availableWidth - contLeadW),
+      linkRefPrefix,
+      measureTheme,
+    );
+    if (wrapped.hasOverlongLink) {
+      stripHasPreRendered = true;
+      const rendered = renderInlineLineForStrip(rawLine, Math.max(1, availableWidth - leadW), linkRefPrefix, theme, getLiveTheme());
+      rendered.forEach((chunk, idx) => {
+        stripRows.push({
+          lead: idx === 0 ? lead : contLead,
+          leadW: idx === 0 ? leadW : contLeadW,
+          body: chunk,
+          preRendered: true,
+          blank: false,
+        });
+      });
+    } else {
+      wrapped.chunks.forEach((chunk, idx) => {
+        stripRows.push({
+          lead: idx === 0 ? lead : contLead,
+          leadW: idx === 0 ? leadW : contLeadW,
+          body: chunk,
+          preRendered: false,
+          blank: false,
+        });
+      });
+    }
     emittedFirst = true;
   }
 
@@ -428,6 +676,7 @@ export function formatAntigravityMarkdown(
   markdown: string,
   context: AntigravityMarkdownContext,
   theme?: Theme,
+  linkOptions?: AntigravityLinkOptions,
 ): string {
   if (context.messageType === "user") {
     if (!markdown.trim()) return markdown;
@@ -435,15 +684,18 @@ export function formatAntigravityMarkdown(
     if (!theme || isNoColor() || (width !== undefined && width < MIN_STRIP_WIDTH)) {
       return prefixMarkdown(markdown, { prefix: "**>** ", blockMode: "separate-line" });
     }
-    return formatUserRazorStrip(markdown, width ?? 80, theme);
+    return formatUserRazorStrip(markdown, width ?? 80, theme, linkOptions);
   }
   if (context.messageType === "assistant") return prefixMarkdown(markdown, { prefix: "✦ ", blockMode: "omit-prefix" });
   if (context.messageType === "assistant-thinking") return prefixMarkdown(markdown, { prefix: "✧ ", blockMode: "omit-prefix" });
   return markdown;
 }
 
-export function createAntigravityMarkdownTransformer(getTheme: () => Theme | undefined) {
+export function createAntigravityMarkdownTransformer(
+  getTheme: () => Theme | undefined,
+  getLinkOptions?: () => AntigravityLinkOptions | undefined,
+) {
   return (markdown: string, context: AntigravityMarkdownContext): string => (
-    formatAntigravityMarkdown(markdown, context, getTheme())
+    formatAntigravityMarkdown(markdown, context, getTheme(), getLinkOptions?.())
   );
 }
