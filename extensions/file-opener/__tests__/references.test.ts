@@ -106,11 +106,11 @@ describe("file-opener references", () => {
     ]);
   });
 
-  it("handles inline code spaces and commas as single paths and rejects shell commands", () => {
+  it("handles inline code spaces, commas, leading hyphens, and rejects shell operators", () => {
     expect(scanLeaf("docs/My Design.pdf:3", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "docs/My Design.pdf:3", path: "docs/My Design.pdf", place: { kind: "line", line: 3 } },
     ]);
-    // Regression: filenames containing spaces or commas must never split into two wrong paths.
+    // Regression: filenames containing spaces, commas, leading hyphens, or command-like prefixes must stay intact.
     expect(scanLeaf("docs/notes.md draft.md", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "docs/notes.md draft.md", path: "docs/notes.md draft.md" },
     ]);
@@ -120,7 +120,15 @@ describe("file-opener references", () => {
     expect(scanLeaf("My Project/note.md", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "My Project/note.md", path: "My Project/note.md" },
     ]);
-    expect(scanLeaf("pnpm test src/main.ts", "code", "darwin")).toEqual([]);
+    expect(scanLeaf("go notes.md", "code", "darwin").map((h) => h.ref)).toEqual([
+      { origin: "code", raw: "go notes.md", path: "go notes.md" },
+    ]);
+    expect(scanLeaf("-draft.md", "code", "darwin").map((h) => h.ref)).toEqual([
+      { origin: "code", raw: "-draft.md", path: "-draft.md" },
+    ]);
+    // Never extracts `src/main.ts` from a command string; shell operators and newlines are rejected at parse time.
+    expect(scanLeaf("pnpm test src/main.ts", "code", "darwin").map((h) => h.ref.path)).not.toContain("src/main.ts");
+    expect(scanLeaf("cat a.ts && rm -rf /", "code", "darwin")).toEqual([]);
     expect(scanLeaf("echo src/main.ts\n", "code", "darwin")).toEqual([]);
   });
 

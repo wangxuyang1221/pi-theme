@@ -162,19 +162,10 @@ function validatePathSegments(pathText: string, origin: Origin, platform: NodeJS
   const segments = body.split(sepRe);
   if (segments.some((seg) => seg.length === 0)) return false;
 
-  // Reject obvious command invocations (`pnpm test src/main.ts`, `git --stat src/a.ts`) and shell
-  // operators inside inline code, while allowing real paths with spaces (`My Project/note.md`, `docs/My Design.pdf`).
+  // Reject shell operators inside inline code while allowing real filenames starting with `-`
+  // or spaces (e.g. `-draft.md`, `go notes.md`, `My Project/note.md`); non-existent command
+  // strings like `pnpm test src/main.ts` never split and are rejected on disk by `inspectTarget`.
   if (origin === "code" && /(?:&&|\|\||[;|<>]|\$\()/.test(pathText)) {
-    return false;
-  }
-  if (
-    origin === "code"
-    && !hasPrefix
-    && (
-      /(?:^|\s)--?[A-Za-z]/.test(segments[0]!)
-      || /^(?:pnpm|npm|npx|yarn|bun|node|python3?|pip3?|uv|git|gh|sh|bash|zsh|fish|echo|cat|ls|cd|cp|mv|rm|mkdir|touch|curl|wget|grep|rg|find|sed|awk|chmod|chown|sudo|make|cargo|go|docker|kubectl)\s/.test(segments[0]!)
-    )
-  ) {
     return false;
   }
 

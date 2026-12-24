@@ -620,28 +620,55 @@ def lifecycle(j):
     j.stop()
 
 
-def inline_space(j, editor):
-    # Run before any other linked reply so even transient OSC 8 targets are unambiguous.
-    name = 'docs/notes.md draft.md'
-    paths = [j.put(path, path + '\n') for path in [name, 'docs/notes.md', 'draft.md']]
+def inline_filename(j, editor, name, separator):
+    left, right = name.split(separator)
+    paths = [j.put(path, path + '\n') for path in [name, left, right]]
     initial = [digest(p) for p in paths]
     reply = f'INLINE `{name}`'
+    # A redraw can repeat links from the preceding reply.
+    previous = j.emitted_links(0)
     offset = len(j.raw)
-    j.request('inline filename', {'reply': reply})
+    j.request(f'inline filename with {separator!r}', {'reply': reply})
     before = (j.requests(), j.messages())
     j.check(replies(before[1])[-1] == reply, 'The inline filename is saved verbatim')
     target = j.uri(name, editor)
     j.link(name, target)
     if j.mode == 'fullscreen':
-        for column in (0, name.index(' '), len(name) - 1):
+        for column in (0, name.index(separator), len(name) - 1):
             j.click(name, target, offset=column)
     j.picker([(name, editor)])
     j.select(target)
     if j.mode == 'regular':
-        emitted = j.emitted_links(offset)
-        j.check(emitted == {target}, f'Only the intact filename emits an OSC 8 target, got {emitted}')
+        emitted = j.emitted_links(offset) - previous
+        j.check(emitted == {target}, f'Only the intact filename adds an OSC 8 target, got {emitted}')
     j.unchanged(before)
     j.check([digest(p) for p in paths] == initial, 'The target and both decoys are unchanged')
+
+
+def inline_list(j):
+    names = ['My Project/note.md', 'go notes.md', '-draft.md']
+    for name in names:
+        j.put(name)
+    # The operator must still be rejected even when the entire string exists on disk.
+    operator = 'src/main.ts && README.md'
+    j.put(operator)
+    blocked = ['pnpm test src/main.ts', operator]
+    reply = ', '.join(f'`{name}`' for name in names + blocked)
+    j.request('separate inline spans', {'reply': reply})
+    before = (j.requests(), j.messages())
+    for name in blocked:
+        j.link(name, '')
+        if j.mode == 'fullscreen':
+            j.click(name, None, offset=name.index('src/main.ts'))
+    entries = [(name, 'cursor') for name in names]
+    for i, name in enumerate(names):
+        target = j.uri(name, 'cursor')
+        j.link(name, target)
+        if j.mode == 'fullscreen':
+            j.click(name, target)
+        j.picker(entries)
+        j.select(target, DOWN * i)
+    j.unchanged(before)
 
 
 def references(j):
@@ -653,11 +680,13 @@ def references(j):
     j.put('read-only.md', 'output-only.md')
     j.config.write_text(json.dumps({'version': 1, 'defaultEditor': 'cursor'}))
     j.start()
-    inline_space(j, 'cursor')
+    inline_filename(j, 'cursor', 'docs/notes.md draft.md', ' ')
+    inline_filename(j, 'cursor', 'special/notes.md,appendix.md', ',')
+    inline_list(j)
     j.resize(320)
     j.request('contexts', {'reply': f'ABS {outside}\n\nPARENT ../outside.md\n\n'
                'DOT ./src/main.ts:42:8 BARE README.md only.md\n\n'
-               '[TARGET](docs/My%20File.md#L8) [WEB](https://pi.dev/README.md)\n\n`src/a.ts, src/b.ts`'})
+               '[TARGET](docs/My%20File.md#L8) [WEB](https://pi.dev/README.md)\n\nsrc/a.ts, src/b.ts'})
     for text, path, suffix in [(str(outside), outside, ''),
                                ('../outside.md', outside, ''), ('./src/main.ts:42:8', 'src/main.ts', ':42:8'),
                                ('README.md', 'README.md', ''), ('TARGET', 'docs/My File.md', ':8'),
@@ -863,7 +892,7 @@ def picker(j):
     j.start()
     j.notice('/open', 'No assistant reply in the current session.')
     j.check(not j.requests() and not j.messages(), 'Empty picker stays local')
-    inline_space(j, 'system')
+    inline_filename(j, 'system', 'docs/notes.md draft.md', ' ')
     j.request('previous', {'reply': 'README.md'})
     j.request('nothing', {'reply': 'Nothing to open.'})
     j.notice('/open', 'No openable files in the latest reply.')
