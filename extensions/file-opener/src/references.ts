@@ -5,6 +5,8 @@ const MAX_CANDIDATE_LENGTH = 4096;
 const MAX_LINE_NUMBER = 999_999_999;
 
 const CONTROL_OR_BIDI_RE = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
+// Plain-text Markdown leaves can legitimately contain soft line breaks (`\n`, `\r`) and tabs (`\t`).
+const PLAIN_DISALLOWED_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 const EXTERNAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:(?:\/\/|mailto:)?/;
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
 const PURE_VERSION_RE = /^v?\d+(?:\.\d+)+$/i;
@@ -354,6 +356,51 @@ function matchSkipToken(text: string, index: number): number {
   return -1;
 }
 
+/**
+ * Strip balanced wrapper brackets enclosing the entire candidate (e.g. `(README.md)` or
+ * `(app/(auth)/[id]/page.tsx)`) and unmatched leading opening brackets, while preserving
+ * filenames or leading route segments that start with paired brackets like `[id].tsx`
+ * or `(auth)/page.tsx`.
+ */
+function stripEnclosingBrackets(candidate: string): { readonly text: string; readonly leadTrim: number } {
+  let start = 0;
+  let end = candidate.length;
+  while (start < end) {
+    const open = candidate[start]!;
+    const close = open === "(" ? ")" : open === "[" ? "]" : open === "{" ? "}" : undefined;
+    if (!close) break;
+
+    let depth = 0;
+    let matchIndex = -1;
+    for (let k = start; k < end; k++) {
+      const c = candidate[k]!;
+      if (c === open) depth++;
+      else if (c === close) {
+        depth--;
+        if (depth === 0) {
+          matchIndex = k;
+          break;
+        }
+      }
+    }
+
+    if (matchIndex === end - 1) {
+      // Wrapper encloses the entire candidate: peel both ends.
+      start++;
+      end--;
+      continue;
+    }
+    if (matchIndex === -1) {
+      // Unmatched leading opening bracket (e.g. `(src/main.ts`): peel only the leading opener.
+      start++;
+      continue;
+    }
+    // Closing bracket ends before the candidate tail (e.g. `[id].tsx` or `(auth)/page.tsx`): keep it.
+    break;
+  }
+  return { text: candidate.slice(start, end), leadTrim: start };
+}
+
 function trimTrailingDelimiters(candidate: string): string {
   let end = candidate.length;
   while (end > 0) {
@@ -416,7 +463,10 @@ export function scanLeaf(
   origin: "plain" | "code",
   platform: NodeJS.Platform,
 ): readonly Omit<Hit, "leaf">[] {
-  if (!text || CONTROL_OR_BIDI_RE.test(text)) return [];
+  if (!text) return [];
+  if (origin === "code" ? CONTROL_OR_BIDI_RE.test(text) : PLAIN_DISALLOWED_CONTROL_RE.test(text)) {
+    return [];
+  }
 
   if (origin === "code") {
     const trimmedStart = text.length - text.trimStart().length;
@@ -455,8 +505,36 @@ export function scanLeaf(
       continue;
     }
 
-    // Do not start a candidate on standalone CJK characters (paths starting with CJK require a prefix like `./` or `docs/`).
-    if (CJK_SCRIPT_RE.test(ch) || !isPlainPathChar(ch, platform)) {
+    if (!isPlainPathChar(ch, platform)) {
+      i++;
+      continue;
+    }
+
+    if (CJK_SCRIPT_RE.test(ch)) {
+      let j = i;
+      while (j < text.length && j - i < MAX_CANDIDATE_LENGTH) {
+        const c = text[j]!;
+        if (isHardStopChar(c) || !isPlainPathChar(c, platform)) break;
+        j++;
+      }
+      let rawSlice = text.slice(i, j);
+      rawSlice = trimTrailingDelimiters(rawSlice);
+      rawSlice = trimTrailingCjkProse(rawSlice);
+      rawSlice = trimTrailingDelimiters(rawSlice);
+
+      const sepChar = platform === "win32" ? /[\\/]/ : /\//;
+      const firstSep = rawSlice.search(sepChar);
+      const isCjkDirPath = firstSep > 0 && CJK_SCRIPT_RE.test(rawSlice[firstSep - 1]!);
+      const isCjkBareFile = firstSep === -1;
+
+      if (rawSlice.length > 0 && (isCjkDirPath || isCjkBareFile)) {
+        const ref = parseReference(rawSlice, "plain", platform);
+        if (ref) {
+          hits.push({ start: i, end: i + rawSlice.length, ref });
+          i += rawSlice.length;
+          continue;
+        }
+      }
       i++;
       continue;
     }
@@ -473,13 +551,16 @@ export function scanLeaf(
     rawSlice = trimTrailingDelimiters(rawSlice);
     rawSlice = trimTrailingCjkProse(rawSlice);
     rawSlice = trimTrailingDelimiters(rawSlice);
+    const peeled = stripEnclosingBrackets(rawSlice);
+    const candidateStart = i + peeled.leadTrim;
+    rawSlice = trimTrailingDelimiters(peeled.text);
 
     if (rawSlice.length > 0) {
       // Skip tokens that look like generic `scheme:something` (not Windows drive, not numeric place).
       const ref = parseReference(rawSlice, "plain", platform);
       if (ref) {
-        hits.push({ start: i, end: i + rawSlice.length, ref });
-        i += rawSlice.length;
+        hits.push({ start: candidateStart, end: candidateStart + rawSlice.length, ref });
+        i = candidateStart + rawSlice.length;
         continue;
       }
       // If a token contained `://` mid-token (e.g. unknown scheme), skip the whole run.

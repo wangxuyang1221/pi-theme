@@ -205,4 +205,44 @@ describe("file-opener config and plans", () => {
     const loaded = await loadConfig(brokenPath, "darwin", 1);
     expect(loaded).toMatchObject({ ok: false, reason: "config" });
   });
+
+  it("percent-encodes query-embedded file URLs for textmate and macvim when paths contain &", () => {
+    const parsed = parseConfig({
+      version: 1,
+      associations: {
+        ".md": "textmate",
+        ".txt": "macvim",
+      },
+    }, "darwin");
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const settings = compileSettings(parsed.value, "/cfg.json", 1, true);
+
+    const tmPlan = createOpenPlan(
+      { origin: "plain", raw: "notes.md:12:3", path: "notes.md", place: { kind: "point", line: 12, column: 3 } },
+      makeFile("/Users/me/R&D/notes.md"),
+      settings,
+      "darwin",
+    );
+    expect(tmPlan.ok).toBe(true);
+    if (tmPlan.ok && tmPlan.value.action.kind === "uri") {
+      const parsedUrl = new URL(tmPlan.value.action.url);
+      expect(parsedUrl.searchParams.get("url")).toBe("file:///Users/me/R&D/notes.md");
+      expect(parsedUrl.searchParams.get("line")).toBe("12");
+      expect(parsedUrl.searchParams.get("column")).toBe("3");
+    }
+
+    const mvPlan = createOpenPlan(
+      { origin: "plain", raw: "notes.txt:7", path: "notes.txt", place: { kind: "line", line: 7 } },
+      makeFile("/Users/me/R&D/notes.txt"),
+      settings,
+      "darwin",
+    );
+    expect(mvPlan.ok).toBe(true);
+    if (mvPlan.ok && mvPlan.value.action.kind === "uri") {
+      const parsedUrl = new URL(mvPlan.value.action.url);
+      expect(parsedUrl.searchParams.get("url")).toBe("file:///Users/me/R&D/notes.txt");
+      expect(parsedUrl.searchParams.get("line")).toBe("7");
+    }
+  });
 });

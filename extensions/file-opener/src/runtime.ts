@@ -332,10 +332,6 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.initialScanPendingSlots.clear();
   }
 
-  onInitialScanComplete(): void {
-    // Batch dispatch happens immediately after mountTranscript returns in attachTui.
-  }
-
   onTreeOrCompact(ctx: ExtensionContext): void {
     if (this.disposed) return;
     this.cancelInflight();
@@ -352,6 +348,14 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   onToolExecutionEnd(toolName: string, args: unknown): void {
     if (this.disposed || !this.ctx) return;
     if (toolName !== "write" && toolName !== "edit" && toolName !== "bash" && toolName !== "powershell") {
+      return;
+    }
+
+    if (toolName === "bash" || toolName === "powershell") {
+      // Shell commands can modify arbitrary paths (e.g. chmod +x, rm, mv), so drop all
+      // positive/negative cache entries and re-verify mounted slots.
+      this.checks.clear();
+      this.recomputeAllSlots(this.activeEpoch);
       return;
     }
 
@@ -372,6 +376,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       this.checks.invalidatePaths(mutatedPaths);
     }
     this.checks.invalidateNegative();
+    this.recomputeAllSlots(this.activeEpoch);
   }
 
   shutdown(): void {
@@ -492,12 +497,8 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const result = slot.planByRefKey.get(key);
       if (!result || !result.ok) {
         if (hit.ref.origin === "link") {
-          // Invalid/missing/unsafe local href -> `undefined` so Pi renders plain unlinked text.
-          if (result && result.reason === "editorRequired") {
-            local.set(hit.ref.raw, undefined);
-          } else {
-            local.set(hit.ref.raw, undefined);
-          }
+          // Invalid/missing/unsafe/editorRequired local href -> `undefined` so Pi renders plain unlinked text.
+          local.set(hit.ref.raw, undefined);
         }
         continue;
       }

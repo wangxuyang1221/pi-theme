@@ -20,6 +20,21 @@ function vscodeFamilyPreset(scheme: string, cli: string): EditorSpec {
   };
 }
 
+function queryFileUrlPreset(
+  scheme: string,
+  command: NonNullable<EditorSpec["command"]>,
+): EditorSpec {
+  return {
+    preferUri: true,
+    uri: {
+      file: `${scheme}://open?url={fileUrl}`,
+      line: `${scheme}://open?url={fileUrl}&line={line}`,
+      point: `${scheme}://open?url={fileUrl}&line={line}&column={column}`,
+    },
+    command,
+  };
+}
+
 function jetbrainsPreset(cli: string): EditorSpec {
   return {
     preferUri: false,
@@ -69,43 +84,27 @@ export const BUILTIN_EDITOR_PRESETS: ReadonlyMap<string, EditorSpec> = new Map<s
   ],
   [
     "textmate",
-    {
-      preferUri: true,
-      uri: {
-        file: "txmt://open?url=file://{uriPath}",
-        line: "txmt://open?url=file://{uriPath}&line={line}",
-        point: "txmt://open?url=file://{uriPath}&line={line}&column={column}",
+    queryFileUrlPreset("txmt", {
+      executable: "mate",
+      allowBareExecutable: true,
+      args: {
+        file: ["{file}"],
+        line: ["--line", "{line}", "{file}"],
+        point: ["--line", "{line}:{column}", "{file}"],
       },
-      command: {
-        executable: "mate",
-        allowBareExecutable: true,
-        args: {
-          file: ["{file}"],
-          line: ["--line", "{line}", "{file}"],
-          point: ["--line", "{line}:{column}", "{file}"],
-        },
-      },
-    },
+    }),
   ],
   [
     "macvim",
-    {
-      preferUri: true,
-      uri: {
-        file: "mvim://open?url=file://{uriPath}",
-        line: "mvim://open?url=file://{uriPath}&line={line}",
-        point: "mvim://open?url=file://{uriPath}&line={line}&column={column}",
+    queryFileUrlPreset("mvim", {
+      executable: "mvim",
+      allowBareExecutable: true,
+      args: {
+        file: ["{file}"],
+        line: ["+{line}", "{file}"],
+        point: ["+call cursor({line},{column})", "{file}"],
       },
-      command: {
-        executable: "mvim",
-        allowBareExecutable: true,
-        args: {
-          file: ["{file}"],
-          line: ["+{line}", "{file}"],
-          point: ["+call cursor({line},{column})", "{file}"],
-        },
-      },
-    },
+    }),
   ],
   [
     "sublime",

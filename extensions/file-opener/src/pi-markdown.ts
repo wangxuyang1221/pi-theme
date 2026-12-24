@@ -40,7 +40,6 @@ export interface TranscriptPaintBridge {
   onSlotUpdate(body: AssistantBodyUpdate): void;
   getDecorationLinks(md: Markdown, displayedTokens: readonly MarkdownToken[]): DecorationLinks;
   onSlotDrop(md: Markdown): void;
-  onInitialScanComplete(): void;
 }
 
 interface MarkdownInternal {
@@ -368,7 +367,6 @@ export function mountTranscript(
   for (const child of chatContainer.children!) {
     attachChild(child);
   }
-  paint.onInitialScanComplete();
 
   return ok(() => {
     restoreAdd();

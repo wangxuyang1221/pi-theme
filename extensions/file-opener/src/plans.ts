@@ -108,6 +108,7 @@ export function buildUri(
   const replacements: Record<string, string> = {
     ...chosen.vars,
     file: encodeURIComponent(realPath),
+    fileUrl: encodeURIComponent(buildFileUrl(realPath, platform)),
     uriPath: toUriPath(realPath, platform),
   };
 

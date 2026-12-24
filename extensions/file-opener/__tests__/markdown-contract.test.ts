@@ -339,4 +339,65 @@ describe("file-opener Markdown and theme contracts", () => {
 
     runtime.shutdown();
   });
+
+  it("clears positive cache and revokes mounted links when bash turns a viewable file executable", async () => {
+    const emptyCfgPath = join(root, "zero.json");
+    const targetFile = join(cwd, "README.md");
+    const { tui, chatContainer, getRenderRequests } = makeFakeTui("regular");
+    const comp = new AssistantMessageComponent(
+      assistantMsg("Read README.md now."),
+      false,
+      createStyledMarkdownTheme(cwd),
+      "",
+      1,
+      [],
+    );
+    chatContainer.addChild(comp);
+
+    const runtime = new FileOpenerRuntime({ getConfigPath: () => emptyCfgPath });
+    runtime.startSession({
+      mode: "tui",
+      hasUI: true,
+      cwd,
+      sessionManager: { getCwd: () => cwd, buildContextEntries: () => [] },
+      ui: {
+        notify: () => {},
+        setWidget: (_key: string, factory: (t: unknown) => { dispose(): void }) => {
+          factory(tui);
+        },
+      },
+    } as never);
+    await waitUntil(() => getRenderRequests() >= 1);
+
+    const beforeLine = comp.render(80).find((l) => stripTerminalSequences(l).includes("README.md"))!;
+    const idx = stripTerminalSequences(beforeLine).indexOf("README.md");
+    expect(getOsc8LinkAtColumn(beforeLine, idx + 1)).toMatch(/^file:\/\/\/.*README\.md$/);
+
+    // Simulate a bash command marking README.md executable (+x) within the 5s positive cache window.
+    chmodSync(targetFile, 0o755);
+    const rendersBeforeBash = getRenderRequests();
+    runtime.onToolExecutionEnd("bash", { command: "chmod +x README.md" });
+    await waitUntil(() => getRenderRequests() > rendersBeforeBash);
+
+    const afterLine = comp.render(80).find((l) => stripTerminalSequences(l).includes("README.md"))!;
+    expect(getOsc8LinkAtColumn(afterLine, idx + 1)).toBeUndefined();
+
+    // New reply right after bash must also not reuse stale positive cache.
+    const comp2 = new AssistantMessageComponent(
+      assistantMsg("Still README.md."),
+      false,
+      createStyledMarkdownTheme(cwd),
+      "",
+      1,
+      [],
+    );
+    const rendersBeforeNew = getRenderRequests();
+    chatContainer.addChild(comp2);
+    await waitUntil(() => getRenderRequests() > rendersBeforeNew);
+    const line2 = comp2.render(80).find((l) => stripTerminalSequences(l).includes("README.md"))!;
+    const idx2 = stripTerminalSequences(line2).indexOf("README.md");
+    expect(getOsc8LinkAtColumn(line2, idx2 + 1)).toBeUndefined();
+
+    runtime.shutdown();
+  });
 });

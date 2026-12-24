@@ -75,10 +75,10 @@ const SHELL_INTERPRETER_BASENAMES = new Set([
 const EVAL_FLAG_RE = /^(?:-c|\/c|-e|--eval|-command|-encodedcommand|-enc)$/i;
 
 const VARIANT_ALLOWED_PLACEHOLDERS: Readonly<Record<keyof Variants<unknown>, ReadonlySet<string>>> = {
-  file: new Set(["file", "uriPath"]),
-  line: new Set(["file", "uriPath", "line"]),
-  point: new Set(["file", "uriPath", "line", "column"]),
-  range: new Set(["file", "uriPath", "line", "endLine"]),
+  file: new Set(["file", "uriPath", "fileUrl"]),
+  line: new Set(["file", "uriPath", "fileUrl", "line"]),
+  point: new Set(["file", "uriPath", "fileUrl", "line", "column"]),
+  range: new Set(["file", "uriPath", "fileUrl", "line", "endLine"]),
 };
 
 const VARIANT_REQUIRED_PLACEHOLDERS: Readonly<Record<keyof Variants<unknown>, readonly string[]>> = {
@@ -153,8 +153,8 @@ function validateArgVariant(
     let match: RegExpExecArray | null;
     while ((match = PLACEHOLDER_RE.exec(item)) !== null) {
       const name = match[1]!;
-      if (name === "uriPath") {
-        return err("config", `${label}.${variant}[${i}] cannot use {uriPath} in command args; use {file}`);
+      if (name === "uriPath" || name === "fileUrl") {
+        return err("config", `${label}.${variant}[${i}] cannot use {${name}} in command args; use {file}`);
       }
       if (!allowed.has(name)) {
         return err("config", `${label}.${variant}[${i}] uses unsupported placeholder {${name}}`);
@@ -219,13 +219,13 @@ function validateUriTemplate(
     if (!allowed.has(name)) {
       return err("config", `${label}.${variant} uses unsupported placeholder {${name}}`);
     }
-    if (name === "file" || name === "uriPath") {
+    if (name === "file" || name === "uriPath" || name === "fileUrl") {
       filePlaceholderCount++;
       if (name === "uriPath" && match.index >= pathEnd) {
         return err("config", `${label}.${variant} can only use {uriPath} in the URI path`);
       }
-      if (name === "file" && (queryIndex === -1 || match.index < queryIndex || (hashIndex !== -1 && match.index > hashIndex))) {
-        return err("config", `${label}.${variant} can only use {file} in the URI query string`);
+      if ((name === "file" || name === "fileUrl") && (queryIndex === -1 || match.index < queryIndex || (hashIndex !== -1 && match.index > hashIndex))) {
+        return err("config", `${label}.${variant} can only use {${name}} in the URI query string`);
       }
     }
     if (hashIndex !== -1 && match.index > hashIndex) {
@@ -235,7 +235,7 @@ function validateUriTemplate(
   }
 
   if (filePlaceholderCount !== 1) {
-    return err("config", `${label}.${variant} must contain exactly one {file} or {uriPath} placeholder`);
+    return err("config", `${label}.${variant} must contain exactly one {file}, {fileUrl}, or {uriPath} placeholder`);
   }
   for (const required of VARIANT_REQUIRED_PLACEHOLDERS[variant]) {
     if (!seen.has(required)) {
@@ -246,6 +246,7 @@ function validateUriTemplate(
   // Verify the template parses as a valid URL with synthetic values.
   const synthetic = template.replace(PLACEHOLDER_RE, (_all, key: string) => {
     if (key === "uriPath") return "/example/file.ts";
+    if (key === "fileUrl") return "file%3A%2F%2F%2Fexample%2Ffile.ts";
     if (key === "file") return "%2Fexample%2Ffile.ts";
     return "1";
   });
