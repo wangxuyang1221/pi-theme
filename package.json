@@ -44,11 +44,13 @@
     "build:antigravity-ui": "pnpm --filter antigravity-ui run build",
     "build:inline-skills": "pnpm --filter inline-skills run build",
     "build:fast-mode": "pnpm --filter fast-mode run build",
+    "build:file-opener": "pnpm --filter file-opener run build",
     "test:codex-ui": "pnpm test extensions/codex-ui/__tests__",
     "test:claude-code-ui": "pnpm test extensions/claude-code-ui/__tests__",
     "test:antigravity-ui": "pnpm test extensions/antigravity-ui/__tests__",
     "test:inline-skills": "pnpm test extensions/inline-skills/__tests__",
-    "test:fast-mode": "pnpm test extensions/fast-mode/__tests__"
+    "test:fast-mode": "pnpm test extensions/fast-mode/__tests__",
+    "test:file-opener": "pnpm test extensions/file-opener/__tests__"
   },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.29.0",

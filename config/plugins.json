@@ -18,5 +18,9 @@
   {
     "name": "fast-mode",
     "theme": null
+  },
+  {
+    "name": "file-opener",
+    "theme": null
   }
 ]
