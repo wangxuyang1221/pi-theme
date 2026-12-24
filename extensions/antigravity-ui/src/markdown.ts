@@ -40,7 +40,7 @@ const INLINE_MD_CHARS_RE = /[`*_~[\]\\$<>]/;
 
 const EXTERNAL_SCHEME_RE = /^(https?|mailto|file):/i;
 const LINK_LINE_SUFFIX_RE = /(:\d+(:\d+)?|#L\d+(-L?\d+)?)$/;
-const BARE_AUTOLINK_RE = /(?:https?|mailto|file):[^\s]+/i;
+const BARE_AUTOLINK_RE = /(?:https?|mailto|file):[^\s]+|(?:^|[\s(*_~'"])www\.[^\s<]+/i;
 
 const identity = (text: string): string => text;
 const MEASURE_MD_THEME: MarkdownTheme = {

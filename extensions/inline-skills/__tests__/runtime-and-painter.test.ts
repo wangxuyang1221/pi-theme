@@ -726,4 +726,98 @@ describe("composer zero-width mention painter", () => {
 
     session.dispose();
   });
+
+  test("real Editor blocks stale cross-token Ctrl+E + Tab acceptance in both skill-to-file and file-to-skill directions", async () => {
+    const catalog = new SkillCatalog(() => [
+      {
+        name: "skill:report-gen",
+        description: "Report generator",
+        source: "skill",
+        sourceInfo: { path: "/skills/report-gen/SKILL.md", scope: "user" },
+      } as any,
+      {
+        name: "skill:report-summary",
+        description: "Report summary",
+        source: "skill",
+        sourceInfo: { path: "/skills/report-summary/SKILL.md", scope: "user" },
+      } as any,
+    ]);
+    const ctrl = createAutocompleteController(catalog);
+    const nativeProvider = {
+      triggerCharacters: ["@"],
+      async getSuggestions(lines: string[], cursorLine: number, cursorCol: number) {
+        const prefix = (lines[cursorLine] ?? "").slice(0, cursorCol);
+        if (prefix.startsWith("@READ")) {
+          return {
+            prefix,
+            items: [
+              { value: "@README.md", label: "README.md", trigger: "@" },
+              { value: "@README.en.md", label: "README.en.md", trigger: "@" },
+            ],
+          };
+        }
+        return null;
+      },
+      applyCompletion(lines: string[], cursorLine: number, cursorCol: number, item: { value: string }, prefix: string) {
+        const line = lines[cursorLine] ?? "";
+        const before = line.slice(0, cursorCol - prefix.length);
+        const after = line.slice(cursorCol);
+        const next = [...lines];
+        next[cursorLine] = `${before}${item.value}${after}`;
+        return { lines: next, cursorLine, cursorCol: before.length + item.value.length };
+      },
+    };
+    const wrapped = ctrl.wrap(nativeProvider);
+
+    const makeEditor = () => {
+      const ed = new Editor(
+        { requestRender: () => {}, terminal: { rows: 12, columns: 60 } } as any,
+        {
+          borderColor: (t: string) => t,
+          selectList: {
+            selectedPrefix: (t: string) => t,
+            selectedText: (t: string) => t,
+            description: (t: string) => t,
+            scrollInfo: (t: string) => t,
+            noMatch: (t: string) => t,
+          },
+        },
+        { paddingX: 1 },
+      );
+      ed.setAutocompleteProvider(wrapped);
+      return ed;
+    };
+
+    // Direction 1: skill menu open on `$rep`, then cursor jumps to end of `$rep @README` via Ctrl+E and hits Tab.
+    const ed1 = makeEditor();
+    ed1.setText("$rep @README");
+    for (let i = 0; i < " @README".length; i++) ed1.handleInput("\x1b[D");
+    ed1.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed1.isShowingAutocomplete()).toBe(true);
+    ed1.handleInput("\x05"); // Ctrl+E to end of line
+    ed1.handleInput("\t");
+    expect(ed1.getText()).toBe("$rep @README");
+
+    // Direction 2a: file menu open on `@README`, then Ctrl+U + `$rep` + Tab leaves `$rep` completely intact.
+    const ed2 = makeEditor();
+    ed2.setText("@README");
+    ed2.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed2.isShowingAutocomplete()).toBe(true);
+    for (const key of ["\x15", "$", "r", "e", "p", "\t"]) ed2.handleInput(key);
+    expect(ed2.getText()).toBe("$rep");
+
+    // Direction 2b: file menu open on `@README`, then Ctrl+E past `$rep` + Tab never replaces `$rep` with `README.md`.
+    const ed3 = makeEditor();
+    ed3.setText("@README $rep");
+    for (let i = 0; i < " $rep".length; i++) ed3.handleInput("\x1b[D");
+    ed3.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed3.isShowingAutocomplete()).toBe(true);
+    ed3.handleInput("\x05"); // Ctrl+E to end of line
+    ed3.handleInput("\t");
+    expect(ed3.getText()).toContain("$rep");
+    expect(ed3.getText()).not.toContain("README.md");
+  });
 });

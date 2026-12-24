@@ -190,17 +190,21 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
         },
 
         applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
-          const isSkillPrefix = prefix.startsWith("$") || prefix.startsWith("＄") || prefix.startsWith("￥");
+          const activeTrig = getActiveTriggerContext(lines, cursorLine, cursorCol);
           if (ownedSkillItems.has(item)) {
-            // Never apply a stale skill item after the user switched to another completion source (e.g. `@file` or `/cmd`).
-            if (!isSkillPrefix) {
+            // Only apply a skill item while the cursor remains on the exact active skill prefix
+            // (prevents stale cross-token or cross-source replacements such as `$rep @README` + Ctrl+E + Tab).
+            if (!activeTrig || activeTrig.prefix !== prefix) {
               return { lines, cursorLine, cursorCol };
             }
-          } else if (isSkillPrefix && delegatedItems.has(item)) {
-            // Never apply a stale file/command item into a `$skill` query.
-            return { lines, cursorLine, cursorCol };
+          } else if (delegatedItems.has(item)) {
+            // Never apply a stale delegated item once the cursor moved onto a `$skill` trigger.
+            if (activeTrig) {
+              return { lines, cursorLine, cursorCol };
+            }
+            return current.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
           }
-          if (isSkillPrefix) {
+          if (prefix.startsWith("$") || prefix.startsWith("＄") || prefix.startsWith("￥")) {
             suppressedEscape = undefined;
             const line = lines[cursorLine] ?? "";
             const beforePrefix = line.slice(0, cursorCol - prefix.length);

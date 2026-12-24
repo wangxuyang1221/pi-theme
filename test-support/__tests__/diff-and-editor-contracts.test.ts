@@ -216,20 +216,13 @@ test("all three themes display Pi 1.11 resolved edit target on fallback, preserv
   ];
   const dir = mkdtempSync(join(tmpdir(), "pi-b4-edit-"));
   try {
-    const setupTools = (layout: ToolLayout, customEdit = false) => {
+    const setupTools = (layout: ToolLayout) => {
       const registered = new Map<string, ToolDefinition>();
       const fakePi = {
         registerTool: (t: ToolDefinition) => registered.set(t.name, t),
         on: () => () => {},
       } as unknown as ExtensionAPI;
-      registerTools(layout, fakePi, customEdit
-        ? {
-            read: undefined as never,
-            write: undefined as never,
-            bash: undefined as never,
-            edit: ((cwd: string) => createEditToolDefinition(cwd)) as typeof createEditToolDefinition,
-          }
-        : undefined);
+      registerTools(layout, fakePi);
       return registered;
     };
 

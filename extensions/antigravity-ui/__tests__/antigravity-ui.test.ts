@@ -1361,6 +1361,29 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
           assert.ok(rows.some((r) => r.includes(`\x1b]8;;${designUrl}\x1b\\`)), `missing OSC 8 target for ${sample}`);
         }
 
+        // GFM `www.` autolinks at 35 and 20 cols preserve full `http://www.example.com` OSC 8 target and rails.
+        for (const width of [35, 20] as const) {
+          const wwwComp = new UserMessageComponent("See www.example.com now", buildHostMdTheme(true), 1, [transformer]);
+          const wwwRows = wwwComp.render(width).filter((line) => stripTerminalSequences(line).trim().length > 0);
+          assert.ok(wwwRows.length >= 2, `expected wrapped rows for www autolink at width=${width}`);
+          for (let idx = 0; idx < wwwRows.length; idx++) {
+            const row = wwwRows[idx]!;
+            const plain = stripTerminalSequences(row);
+            assert.equal(visibleWidth(row), width);
+            assert.ok(plain.startsWith(idx === 0 ? " ▎ > " : " ▎   "), `missing rail at width=${width} row ${idx}: ${JSON.stringify(plain)}`);
+            assert.ok(row.includes("\x1b[48;2;35;41;52m"));
+          }
+          assert.ok(
+            wwwRows.some((r) => r.includes("\x1b]8;;http://www.example.com\x1b\\")),
+            `expected intact http://www.example.com OSC 8 target at width=${width}`,
+          );
+          assert.equal(
+            wwwRows.some((r) => /\x1b\]8;;http:\/\/www\.exampl\x1b\\/.test(r)),
+            false,
+            `OSC 8 target was truncated at width=${width}`,
+          );
+        }
+
         // Reference-style link, missing local file, invalid scheme, and CJK link at 20 cols keep rails and full text.
         for (const sample of [
           "See [doc][r] now\n\n[r]: https://pi.dev",
