@@ -345,8 +345,11 @@ class Journey(PtyJourney):
     def unchanged(self, before):
         self.check(before == (self.requests(), self.messages()), 'No model request or conversation message added')
 
+    def emitted_links(self, offset):
+        return {u for u in OSC8.findall(self.raw[offset:].decode(errors='replace')) if u}
+
     def no_links(self, offset):
-        emitted = {u for u in OSC8.findall(self.raw[offset:].decode(errors='replace')) if u}
+        emitted = self.emitted_links(offset)
         self.check(not emitted, f'No transient or final OSC 8 targets: {emitted}')
 
     def copy(self, reply, gesture=None):
@@ -617,22 +620,48 @@ def lifecycle(j):
     j.stop()
 
 
+def inline_space(j, editor):
+    # Run before any other linked reply so even transient OSC 8 targets are unambiguous.
+    name = 'docs/notes.md draft.md'
+    paths = [j.put(path, path + '\n') for path in [name, 'docs/notes.md', 'draft.md']]
+    initial = [digest(p) for p in paths]
+    reply = f'INLINE `{name}`'
+    offset = len(j.raw)
+    j.request('inline filename', {'reply': reply})
+    before = (j.requests(), j.messages())
+    j.check(replies(before[1])[-1] == reply, 'The inline filename is saved verbatim')
+    target = j.uri(name, editor)
+    j.link(name, target)
+    if j.mode == 'fullscreen':
+        for column in (0, name.index(' '), len(name) - 1):
+            j.click(name, target, offset=column)
+    j.picker([(name, editor)])
+    j.select(target)
+    if j.mode == 'regular':
+        emitted = j.emitted_links(offset)
+        j.check(emitted == {target}, f'Only the intact filename emits an OSC 8 target, got {emitted}')
+    j.unchanged(before)
+    j.check([digest(p) for p in paths] == initial, 'The target and both decoys are unchanged')
+
+
 def references(j):
     outside = j.put('../outside.md').resolve()
     route = 'app/(auth)/[id]/page.tsx'
     for item in ['docs/架构设计.md', 'docs/My File.md', 'table.md', 'nested/README.md', 'nested/only.md',
-                 route, 'fenced.md', 'indented.md', 'output-only.md', 'other.md']:
+                 route, 'fenced.md', 'indented.md', 'output-only.md', 'other.md', 'src/a.ts', 'src/b.ts']:
         j.put(item)
     j.put('read-only.md', 'output-only.md')
     j.config.write_text(json.dumps({'version': 1, 'defaultEditor': 'cursor'}))
     j.start()
+    inline_space(j, 'cursor')
     j.resize(320)
     j.request('contexts', {'reply': f'ABS {outside}\n\nPARENT ../outside.md\n\n'
                'DOT ./src/main.ts:42:8 BARE README.md only.md\n\n'
-               '[TARGET](docs/My%20File.md#L8) [WEB](https://pi.dev/README.md)'})
+               '[TARGET](docs/My%20File.md#L8) [WEB](https://pi.dev/README.md)\n\n`src/a.ts, src/b.ts`'})
     for text, path, suffix in [(str(outside), outside, ''),
                                ('../outside.md', outside, ''), ('./src/main.ts:42:8', 'src/main.ts', ':42:8'),
-                               ('README.md', 'README.md', ''), ('TARGET', 'docs/My File.md', ':8')]:
+                               ('README.md', 'README.md', ''), ('TARGET', 'docs/My File.md', ':8'),
+                               ('src/a.ts', 'src/a.ts', ''), ('src/b.ts', 'src/b.ts', '')]:
         target = j.uri(path, 'cursor', suffix)
         j.link(text, target)
         if j.mode == 'fullscreen':
@@ -640,7 +669,7 @@ def references(j):
     j.link('WEB', 'https://pi.dev/README.md', external=True)
     j.link('only.md', '')
     j.picker([(p, 'cursor') for p in [str(outside), 'src/main.ts:42:8', 'README.md',
-                                     'docs/My File.md:8']])
+                                     'docs/My File.md:8', 'src/a.ts', 'src/b.ts']])
     j.select(j.uri(outside, 'cursor'))
     j.resize(140)
     reply = ('请看src/main.ts:42这个文件，见（app/(auth)/[id]/page.tsx），再看 docs/架构设计.md。\n\n'
@@ -698,6 +727,7 @@ def tiny_pdf():
 def editors(j):
     j.put('photo.png', base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))
     j.put('guide.pdf', tiny_pdf())
+    j.put('notes.rtf', r'{\rtf1\ansi File Opener notes\par}')
     for name in ['app.tsx', 'types.d.ts', 'prefs.json', 'example.rs']:
         j.put(name)
     j.start()
@@ -705,7 +735,7 @@ def editors(j):
     j.notice('/open config', 'default (no config file)')
     j.check(all(part in j.view() for part in [str(j.config), 'defaultEditor=system', 'associations=0',
                                              f'mode={j.mode}']), 'Config reports the isolated path and active defaults')
-    defaults = ['src/main.ts', 'README.md', 'photo.png', 'guide.pdf']
+    defaults = ['src/main.ts', 'README.md', 'photo.png', 'guide.pdf', 'notes.rtf']
     j.request('system defaults', {'reply': ' '.join(defaults)})
     for i, path in enumerate(defaults):
         target = j.uri(path)
@@ -767,10 +797,13 @@ def editors(j):
 
 
 def boundaries(j):
-    scripts = ['script.sh', 'script.py', 'shebang.txt', 'mode.txt']
+    scripts = ['script.sh', 'script.py', 'shebang.txt']
     for name in scripts:
-        j.put(name, '#!/usr/bin/false\n' if name == 'shebang.txt' else 'fixture\n').chmod(
-            0o755 if name == 'mode.txt' else 0o644)
+        j.put(name, '#!/usr/bin/false\n' if name == 'shebang.txt' else 'fixture\n').chmod(0o644)
+    direct = ['direct.sh', 'exec-text.txt', 'test.bat', 'test.cmd']
+    for name in direct:
+        j.put(name, '#!/usr/bin/false\n' if name == 'direct.sh' else 'fixture\n').chmod(
+            0o644 if name.endswith(('.bat', '.cmd')) else 0o755)
     blocked = {
         'test.command': 'fixture', 'test.exe': 'fixture', 'test.lnk': 'fixture', 'test.desktop': 'fixture',
         'test.wasm': 'fixture', 'test.o': 'fixture', 'sample.app/note.md': 'fixture',
@@ -787,30 +820,42 @@ def boundaries(j):
     body = '\n\n'.join(f'{name} [BLOCK{i}]({name})' for i, name in enumerate(rejected))
     body += (f'\n\n[FILE]({j.uri("test.command")}) [REMOTE](file://host/share/file.md)'
              ' [CTRL](README.md%0A) [DIR](src) [UNC](//host/share/file.md)')
+    body += ''.join(f'\n\n{name} `{name}` [DENY{i}]({name})' for i, name in enumerate(direct))
     j.start()
+    j.check(not j.config.exists(), 'The first rejection pass uses zero config')
+    offset = len(j.raw)
     for editor in ('system', 'cursor'):
         if editor == 'cursor':
             j.reload_editor(editor)
-        offset = len(j.raw)
         j.request(f'blocked-{editor}', {'reply': body})
-        j.no_links(offset)
+        before = (j.requests(), j.messages())
+        for i, name in enumerate(direct):
+            j.link(name, '')
+            j.link(f'DENY{i}', '')
+            if j.mode == 'fullscreen':
+                j.click(f'DENY{i}', None)
         j.notice('/open', 'No openable files in the latest reply.')
-        j.launches()
+        j.check('Open file' not in j.view(), f'No picker for rejected targets with {editor}')
+        j.no_links(offset)
+        j.unchanged(before)
     # Keep the transcript free of valid links until both rejection passes are complete.
     j.reload_editor('system')
-    offset = len(j.raw)
     j.request('editable text', {'reply': ' '.join(f'{n} [EDIT{i}]({n})' for i, n in enumerate(scripts))})
+    before = (j.requests(), j.messages())
+    j.notice('/open', 'Configure an explicit editor to open these files.')
+    j.check('Open file' not in j.view(), 'No picker for editor-only files with system')
     j.no_links(offset)
-    j.notice('/open', 'Configure a text editor to open script files.')
     j.reload_editor('cursor')
     for i, name in enumerate(scripts):
         target = j.uri(name, 'cursor')
         j.link(name, target)
         j.link(f'EDIT{i}', target)
         if j.mode == 'fullscreen':
+            j.click(name, target)
             j.click(f'EDIT{i}', target)
         j.picker([(n, 'cursor') for n in scripts])
         j.select(target, DOWN * i)
+    j.unchanged(before)
     j.stop()
 
 
@@ -818,6 +863,7 @@ def picker(j):
     j.start()
     j.notice('/open', 'No assistant reply in the current session.')
     j.check(not j.requests() and not j.messages(), 'Empty picker stays local')
+    inline_space(j, 'system')
     j.request('previous', {'reply': 'README.md'})
     j.request('nothing', {'reply': 'Nothing to open.'})
     j.notice('/open', 'No openable files in the latest reply.')

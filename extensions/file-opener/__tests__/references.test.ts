@@ -110,6 +110,10 @@ describe("file-opener references", () => {
     expect(scanLeaf("docs/My Design.pdf:3", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "docs/My Design.pdf:3", path: "docs/My Design.pdf", place: { kind: "line", line: 3 } },
     ]);
+    // Regression: filenames containing spaces after an extension must never be split into two wrong paths.
+    expect(scanLeaf("docs/notes.md draft.md", "code", "darwin").map((h) => h.ref)).toEqual([
+      { origin: "code", raw: "docs/notes.md draft.md", path: "docs/notes.md draft.md" },
+    ]);
     expect(scanLeaf("src/a.ts:1, src/b.ts:2", "code", "darwin").map((h) => h.ref.raw)).toEqual([
       "src/a.ts:1",
       "src/b.ts:2",

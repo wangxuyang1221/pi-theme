@@ -34,7 +34,7 @@ const BUNDLE_SEGMENT_EXTS = new Set([
 
 const HARD_REJECT_EXTS = new Set([
   // Windows executables, installers, launchers, script hosts
-  ".exe", ".com", ".dll", ".sys", ".drv", ".ocx", ".scr", ".cpl", ".pif",
+  ".exe", ".com", ".bat", ".cmd", ".dll", ".sys", ".drv", ".ocx", ".scr", ".cpl", ".pif",
   ".msi", ".msp", ".mst", ".msix", ".appx", ".appref-ms", ".application",
   ".vbs", ".vbe", ".jse", ".wsf", ".wsh", ".hta", ".lnk", ".url", ".scf",
   ".reg", ".inf", ".chm", ".msc", ".gadget",
@@ -49,7 +49,7 @@ const HARD_REJECT_EXTS = new Set([
 
 const SCRIPT_EDITOR_ONLY_EXTS = new Set([
   ".sh", ".bash", ".zsh", ".fish", ".ksh", ".csh", ".tcsh",
-  ".bat", ".cmd", ".ps1", ".psm1", ".psd1",
+  ".ps1", ".psm1", ".psd1",
   ".py", ".pyw", ".pl", ".rb", ".php", ".lua",
 ]);
 
@@ -63,7 +63,7 @@ const VIEWABLE_TEXT_EXTS = new Set([
   ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".hh", ".rs", ".go", ".java", ".kt", ".kts",
   ".swift", ".cs", ".fs", ".scala", ".zig", ".nim", ".ex", ".exs", ".erl", ".hs", ".ml",
   ".sql", ".graphql", ".gql", ".proto", ".prisma", ".tf", ".hcl", ".nix", ".cmake", ".mk",
-  ".md", ".mdx", ".markdown", ".txt", ".rst", ".adoc", ".org", ".log", ".diff", ".patch",
+  ".md", ".mdx", ".markdown", ".txt", ".rtf", ".rst", ".adoc", ".org", ".log", ".diff", ".patch",
   ".json", ".jsonc", ".jsonl", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".env",
   ".xml", ".svg", ".csv", ".tsv", ".lock", ".editorconfig", ".gitignore", ".gitattributes",
   ".npmrc", ".nvmrc", ".prettierrc", ".eslintrc", ".browserslistrc", ".dockerignore",
@@ -308,8 +308,12 @@ export function classifyFile(
     return err("unsafe", "Desktop and shortcut launchers are blocked");
   }
 
-  const hasShebang = text !== undefined && stripBom(text).startsWith("#!");
   const hasPosixExecBit = scope.platform !== "win32" && (mode & 0o111) !== 0;
+  if (hasPosixExecBit) {
+    return err("unsafe", "Directly executable files are blocked");
+  }
+
+  const hasShebang = text !== undefined && stripBom(text).startsWith("#!");
   const pathExtSet = scope.platform === "win32" ? new Set(scope.pathExt.map((e) => e.toLowerCase())) : undefined;
 
   const isScriptExt = exts.some((ext) => (
@@ -317,7 +321,7 @@ export function classifyFile(
     || (scope.platform === "win32" && (WINDOWS_SCRIPT_EDITOR_ONLY_EXTS.has(ext) || Boolean(pathExtSet?.has(ext))))
   ));
 
-  if (hasShebang || hasPosixExecBit || isScriptExt) {
+  if (hasShebang || isScriptExt) {
     if (text === undefined) {
       return err("unsafe", "Executable non-text file is blocked");
     }

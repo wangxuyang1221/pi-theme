@@ -425,11 +425,8 @@ export function scanLeaf(
     const trimmed = text.trim();
     if (!trimmed || trimmed.length > MAX_CANDIDATE_LENGTH) return [];
 
-    // Multi-path inline code:
-    // - Comma-separated lists (`src/a.ts, src/b.ts`) always try per-item parsing.
-    // - Space-separated lists (`src/a.ts src/b.ts`) split only when non-final tokens already
-    //   look like complete files (extension or location suffix) so filenames with spaces
-    //   like `docs/My Design.pdf:3` stay intact as a single path.
+    // Multi-path inline code: split only on explicit commas (`src/a.ts, src/b.ts`),
+    // preserving filenames containing spaces like `docs/notes.md draft.md` or `docs/My Design.pdf:3`.
     if (/[,，]/.test(trimmed)) {
       const parts: Array<{ raw: string; start: number; end: number }> = [];
       let cursor = 0;
@@ -451,32 +448,6 @@ export function scanLeaf(
             break;
           }
           parsedAll.push({ start: part.start, end: part.end, ref });
-        }
-        if (allValid) return parsedAll;
-      }
-    } else if (/\s/.test(trimmed)) {
-      const parts: Array<{ raw: string; start: number; end: number }> = [];
-      const tokenRe = /\S+/g;
-      let m: RegExpExecArray | null;
-      while ((m = tokenRe.exec(text)) !== null) {
-        parts.push({ raw: m[0], start: m.index, end: m.index + m[0].length });
-      }
-      const looksLikeMultiFileList =
-        parts.length >= 2
-        && parts.slice(0, -1).every((part) => (
-          /(?::\d+|#L\d+)$/.test(part.raw)
-          || /\.[A-Za-z][A-Za-z0-9_+-]{0,15}$/.test(part.raw)
-        ));
-      if (looksLikeMultiFileList) {
-        const parsedAll: Omit<Hit, "leaf">[] = [];
-        let allValid = true;
-        for (const part of parts) {
-          const ref = parseReference(part.raw, "plain", platform);
-          if (!ref) {
-            allValid = false;
-            break;
-          }
-          parsedAll.push({ start: part.start, end: part.end, ref: { ...ref, origin: "code" } });
         }
         if (allValid) return parsedAll;
       }

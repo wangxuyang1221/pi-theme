@@ -25,11 +25,13 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fil
 
 ```bash
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case stock --case codex-theme-first --keep-evidence
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode fullscreen --case boundaries
+conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case boundaries --case references --case picker --case editors
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py
 ```
 
 `--mode` 接受 `regular`、`fullscreen`、`both`。可重复传入 `--case`，省略或传 `all` 跑全部。退出码 0 表示选中的自动断言通过。每次还要探查一个脚本外的合理失败路径，例如在链接点按后立刻切换配置、对同一列换靶或快速切换会话。
+
+第二条命令覆盖[含空格的行内路径](features/references.md)、[键盘选择](features/picker.md)、[零配置 RTF](features/editors.md)和[可执行文件边界](features/boundaries.md)。核对完整文件名和两个拆分文件同时存在时的唯一目标。对照系统关联与 Cursor，带执行位的文件两者都拒绝，0644 的脚本源码仅允许通过明确指定的编辑器打开。
 
 Pi 的模型由 [faux provider](../../../test-support/terminal/model-provider.ts) 离线回复，读取、写入、选择器、鼠标和渲染走实际宿主。安装及运行都由 Node `--no-addons --import` 加载[启动记录器](scripts/launcher-spy.mjs)。它记录并模拟所有异步 `spawn`，阻止其他子进程入口和套接字连接、监听，仅放行宿主固定的 `fd`、`fdfind`、`rg` 同步版本探测。原生剪贴板模块不可用，模拟剪贴板命令不接触系统，OSC 52 留在 PTY 中。无需账号、网络、编辑器或桌面服务。
 

@@ -64,10 +64,12 @@ describe("file-opener targets and safety", () => {
 
   it("classifies viewable files, editor-only scripts, and hard-rejected binaries/launchers", async () => {
     const tsFile = join(cwd, "src", "main.ts");
+    const rtfFile = join(cwd, "notes.rtf");
     const pdfFile = join(cwd, "spec.pdf");
     const pngFile = join(cwd, "logo.png");
     const fakePng = join(cwd, "fake.png");
-    const shFile = join(cwd, "build.sh");
+    const shNonExec = join(cwd, "build.sh");
+    const shExec = join(cwd, "direct.sh");
     const pyFile = join(cwd, "script.py");
     const execText = join(cwd, "run-tool");
     const cmdFile = join(cwd, "evil.command");
@@ -79,12 +81,15 @@ describe("file-opener targets and safety", () => {
     const brokenLink = join(cwd, "broken.md");
 
     writeFileSync(tsFile, "export const x = 1;\n", "utf8");
+    writeFileSync(rtfFile, "{\\rtf1\\ansi Hello RTF}\n", "utf8");
     writeFileSync(pdfFile, Buffer.from("%PDF-1.7\n1 0 obj\n", "ascii"));
     writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00]));
     // ELF binary disguised as .png
     writeFileSync(fakePng, Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]));
-    writeFileSync(shFile, "#!/usr/bin/env bash\necho hi\n", "utf8");
-    chmodSync(shFile, 0o755);
+    writeFileSync(shNonExec, "#!/usr/bin/env bash\necho hi\n", "utf8");
+    chmodSync(shNonExec, 0o644);
+    writeFileSync(shExec, "#!/usr/bin/env bash\necho direct\n", "utf8");
+    chmodSync(shExec, 0o755);
     writeFileSync(pyFile, "print('hi')\n", "utf8");
     writeFileSync(execText, "#!/usr/bin/env node\nconsole.log(1)\n", "utf8");
     chmodSync(execText, 0o755);
@@ -100,6 +105,9 @@ describe("file-opener targets and safety", () => {
     const rTs = await inspectTarget(tsFile, scope);
     expect(rTs.ok && rTs.value.access).toBe("view");
 
+    const rRtf = await inspectTarget(rtfFile, scope);
+    expect(rRtf.ok && rRtf.value.access).toBe("view");
+
     const rPdf = await inspectTarget(pdfFile, scope);
     expect(rPdf.ok && rPdf.value.access).toBe("view");
 
@@ -109,13 +117,15 @@ describe("file-opener targets and safety", () => {
     const rMz = await inspectTarget(mzPlainText, scope);
     expect(rMz.ok && rMz.value.access).toBe("view");
 
-    // Scripts and +x text files require an explicit editor.
-    const rSh = await inspectTarget(shFile, scope);
+    // Non-executable source scripts require an explicit editor (never system default).
+    const rSh = await inspectTarget(shNonExec, scope);
     expect(rSh.ok && rSh.value.access).toBe("editorOnly");
     const rPy = await inspectTarget(pyFile, scope);
     expect(rPy.ok && rPy.value.access).toBe("editorOnly");
-    const rExecText = await inspectTarget(execText, scope);
-    expect(rExecText.ok && rExecText.value.access).toBe("editorOnly");
+
+    // Directly executable files (+x) are hard-rejected everywhere (Q9).
+    expect((await inspectTarget(shExec, scope))).toMatchObject({ ok: false, reason: "unsafe" });
+    expect((await inspectTarget(execText, scope))).toMatchObject({ ok: false, reason: "unsafe" });
 
     // Hard rejections
     expect((await inspectTarget(join(cwd, "src"), scope))).toMatchObject({ ok: false, reason: "notFile" });

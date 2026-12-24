@@ -216,7 +216,7 @@ export async function runOpenCommand(
     if (configBlocked) {
       ctx.ui.notify("file-opener config is invalid; fix file-opener.json and run /open reload.", "warning");
     } else if (editorRequiredCount > 0) {
-      ctx.ui.notify("Configure a text editor to open script files.", "info");
+      ctx.ui.notify("Configure an explicit editor to open these files.", "info");
     } else {
       ctx.ui.notify("No openable files in the latest reply.", "info");
     }
