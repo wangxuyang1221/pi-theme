@@ -33,7 +33,8 @@ const EXTENSIONLESS_BARE_NAMES = new Set([
 
 const CJK_SCRIPT_RE = /\p{Script_Extensions=Han}|\p{Script_Extensions=Hiragana}|\p{Script_Extensions=Katakana}|\p{Script_Extensions=Hangul}/u;
 const CJK_PUNCT_RE = /[，。；：！？、（）【】《》「」『』“”‘’—…·]/;
-const PLAIN_SEGMENT_CHAR_RE = /[\p{L}\p{M}\p{N}._+@~-]/u;
+const PLAIN_SEGMENT_CHAR_RE = /[\p{L}\p{M}\p{N}._+@~&-]/u;
+const CJK_DIR_SEGMENT_RE = /^[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}0-9._-]+$/u;
 
 const HTML_VOID_TAGS = new Set([
   "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
@@ -524,7 +525,7 @@ export function scanLeaf(
 
       const sepChar = platform === "win32" ? /[\\/]/ : /\//;
       const firstSep = rawSlice.search(sepChar);
-      const isCjkDirPath = firstSep > 0 && CJK_SCRIPT_RE.test(rawSlice[firstSep - 1]!);
+      const isCjkDirPath = firstSep > 0 && CJK_DIR_SEGMENT_RE.test(rawSlice.slice(0, firstSep));
       const isCjkBareFile = firstSep === -1;
 
       if (rawSlice.length > 0 && (isCjkDirPath || isCjkBareFile)) {

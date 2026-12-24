@@ -201,10 +201,14 @@ describe("file-opener references", () => {
       "package.json",
     ]);
 
-    // S2: CJK-prefixed filenames and directories must not strip down to `README.md` or `/README.md`.
-    expect(scanLeaf("参考 旧README.md 和 文档/README.md 与 请看src/main.ts:42这个文件", "plain", "darwin").map((h) => h.ref.raw)).toEqual([
+    // S2: CJK-prefixed filenames and directories (including CJK + digits) must not strip down to `README.md`, `/README.md`, or `2026/README.md`.
+    expect(
+      scanLeaf("参考 旧README.md、文档/README.md、文档2026/README.md、R&D/notes.md:12:3 与 请看src/main.ts:42这个文件", "plain", "darwin").map((h) => h.ref.raw),
+    ).toEqual([
       "旧README.md",
       "文档/README.md",
+      "文档2026/README.md",
+      "R&D/notes.md:12:3",
       "src/main.ts:42",
     ]);
 
