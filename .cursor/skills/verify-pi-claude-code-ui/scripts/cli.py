@@ -6,6 +6,8 @@ from pathlib import Path
 BASE = Path(__file__).resolve().parent
 REPO = BASE.parents[3]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
+sys.path.insert(0, str(REPO / '.cursor/skills/verify-pi-codex-ui/scripts'))
+from edit_target import verify_edit_target
 from pty_journey import PtyJourney
 from pi_host_journey import verify_pi_host
 from write_rewrite_journey import verify_write_rewrite
@@ -226,6 +228,7 @@ def claude_code_case():
             and foreground('-', r'-\s+ORIGINAL-LINE') == color('red'), 'Expanded grouped Read and red/green Edit diff are visible')
     keys(b'\x0f', 'Ctrl+O collapses Read and diff'); settle(); snap('recollapsed Read and diff')
     observe('tools', 'GROUP-READ-PROOF' not in view(), 'Ctrl+O hides the grouped Read body again')
+    verify_edit_target(journey, r'^\s*● Update\({}\)')
     verify_write_rewrite(journey, summary='⎿  Added 320 lines, removed 320 lines',
                          removed_color=palette['red'].lstrip('#'), added_color=palette['green'].lstrip('#'))
 

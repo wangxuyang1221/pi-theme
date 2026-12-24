@@ -1,6 +1,6 @@
 # MCP, discovery and Codemode
 
-使用各自独立安装的 Codex UI、Claude Code UI 和 Antigravity UI，在 Pi 1.10.0 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
+使用各自独立安装的 Codex UI、Claude Code UI 和 Antigravity UI，在 Pi 1.11.0 中让模型调用 MCP 或 codemode。用 Ctrl+O 切换工具详情，用 `/inspect` 检查最近一次脚本，用 `/export` 保存 HTML 会话。
 
 ## Expected observations
 
@@ -17,7 +17,7 @@
 
 ## Pending namespaces
 
-让模型在工具注册前执行 Codemode 脚本。Pi 1.10.0 的 `codemode.reachesTools` 返回空数组，脚本执行时会等待通过 `pi.registerPendingNamespace` 声明的工具。驱动只控制连接时机和工具返回值，调用、超时、取消、持久化及恢复由原版 Pi 执行。
+让模型在工具注册前执行 Codemode 脚本。自 Pi 1.10.0 起，`codemode.reachesTools` 返回空数组，脚本执行时会等待通过 `pi.registerPendingNamespace` 声明的工具。驱动只控制连接时机和工具返回值，调用、超时、取消、持久化及恢复由原版 Pi 执行。
 
 - `PENDING-LATE` 调用 `tools.Late.Search`。等待时应看到 `late__Search` 和 `1 call · 1 running`。此时只有父工具启动，更新事件的 `details.calls` 已记录以 `/?` 结尾的占位 ID、名称、参数和运行状态。看到该帧才注册工具。实际子调用启动后名称变为 `late__search`，仍只有一行。放行结果后 Codex 和 Claude 应显示 `1 call · 1 completed`，Antigravity 应显示 `1 call · 1 ok`。三个主题都应显示 `LATE-TOOL-OK`，最终 ID 与子调用事件一致。
 - `PENDING-CAUGHT` 并发调用三个尚未就绪的工具。连接被拒和连接后找不到工具这两项由脚本捕获，外层脚本成功。默认第三项在脚本退出时被取消，卡片应显示 `3 calls · 2 failed · 1 cancelled`。加 `--pending-timeout` 则等待 Pi 原生的一分钟连接期限，卡片应显示 `3 calls · 3 failed`。
@@ -43,7 +43,7 @@ conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-cod
 pnpm test test-support/__tests__/remote-tool-host-contract.test.ts test-support/__tests__/remote-tool-preview.test.ts
 ```
 
-离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.10.0 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。旧的 [Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
+离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.11.0 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。旧的 [Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
 
 ## Evidence and cleanup
 

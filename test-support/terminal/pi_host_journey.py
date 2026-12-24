@@ -76,7 +76,7 @@ def verify_editor_inputs(journey, prompt):
         before = len(journey.records())
         journey.keys(b'@-', 'Open native file completion with a leading dash')
         journey.wait(lambda: filename in journey.view(), 'Dash-prefixed file offered')
-        edit(b'\t', '@' + filename, 'Tab inserts the exact attachment path')
+        edit(b'\t', filename, 'Tab inserts the exact attachment path')
         journey.check(not any(e['type'] == 'request' for e in journey.records()[before:]),
                       'Accepting the dash-prefixed attachment sends no model request')
         journey.keys(b'\x05\x15', 'Clear attachment draft')

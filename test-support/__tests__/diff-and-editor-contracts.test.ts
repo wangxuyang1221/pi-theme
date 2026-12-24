@@ -1,24 +1,37 @@
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { test } from "vitest";
-import type { Theme } from "@earendil-works/pi-coding-agent";
+import {
+  createEditToolDefinition,
+  initTheme,
+  ToolExecutionComponent,
+  type ExtensionAPI,
+  type Theme,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
 import {
   collapseVisualDiffRows,
   countHiddenSourceLines,
+  extractTrustedEditPatchPath,
+  registerTools,
   type DiffView,
   type DisplayDiffLine,
   type SourceLineCount,
+  type ToolLayout,
   type VisualRowCount,
 } from "../../shared/ui/native-tools.js";
 import { middleEllipsis } from "../../shared/ui/layout.js";
 import { elapsedLabel } from "../../shared/ui/working-session.js";
 import { codexTools, renderDiffTruncationFooter } from "../../extensions/codex-ui/src/tools.js";
+import { claudeTools } from "../../extensions/claude-code-ui/src/tools.js";
 import { renderClaudeDiffTruncation } from "../../extensions/claude-code-ui/src/claude-tools.js";
 import { renderClaudeFooter } from "../../extensions/claude-code-ui/src/claude-components.js";
-import { renderAntigravityDiffTruncation } from "../../extensions/antigravity-ui/src/tools.js";
+import { antigravityTools, renderAntigravityDiffTruncation } from "../../extensions/antigravity-ui/src/tools.js";
 import { renderAntigravityFooter } from "../../extensions/antigravity-ui/src/footer.js";
 
 const themeModule = await import(
@@ -164,5 +177,142 @@ test("shared middleEllipsis, elapsedLabel, and ClaudeFooter narrow layouts stay 
     for (const line of lines) {
       assert.ok(visibleWidth(line) <= width, `AntigravityFooter width=${width} overflowed: ${stripTerminalSequences(line)}`);
     }
+  }
+});
+
+test("extractTrustedEditPatchPath validates single-file patches and rejects control chars, ambiguity, and mismatches", () => {
+  const valid = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n";
+  assert.equal(extractTrustedEditPatchPath(valid, "a\u3000b.txt", "/repo"), "a b.txt");
+  assert.equal(extractTrustedEditPatchPath(valid, "a b.txt", "/repo"), "a b.txt");
+  // Patches for files without a trailing newline include `\ No newline at end of file` after the final hunk line.
+  const noEolBoth = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n\\ No newline at end of file\n+new\n\\ No newline at end of file\n";
+  assert.equal(extractTrustedEditPatchPath(noEolBoth, "a\u3000b.txt", "/repo"), "a b.txt");
+  const noEolNewOnly = "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file\n";
+  assert.equal(extractTrustedEditPatchPath(noEolNewOnly, "a\u3000b.txt", "/repo"), "a b.txt");
+  // Synthetic a/ prefix or unrelated target falls back safely.
+  assert.equal(extractTrustedEditPatchPath("--- a/src/app.ts\n+++ a/src/app.ts\n@@ -1 +1 @@\n-old\n+new\n", "src/app.ts", "/repo"), undefined);
+  assert.equal(extractTrustedEditPatchPath("--- other.txt\n+++ other.txt\n@@ -1 +1 @@\n-old\n+new\n", "a\u3000b.txt", "/repo"), undefined);
+  // Mismatched headers, control chars, /dev/null, missing hunks, or multi-file patches fall back safely.
+  assert.equal(extractTrustedEditPatchPath("--- a b.txt\n+++ c d.txt\n@@ -1 +1 @@\n-old\n+new\n", "a b.txt", "/repo"), undefined);
+  assert.equal(extractTrustedEditPatchPath("--- a\x1b[31mb.txt\n+++ a\x1b[31mb.txt\n@@ -1 +1 @@\n-old\n+new\n", "a\x1b[31mb.txt", "/repo"), undefined);
+  assert.equal(extractTrustedEditPatchPath("--- /dev/null\n+++ /dev/null\n@@ -1 +1 @@\n-old\n+new\n", "/dev/null", "/repo"), undefined);
+  assert.equal(extractTrustedEditPatchPath("--- a b.txt\n+++ a b.txt\nnot-a-hunk\n", "a b.txt", "/repo"), undefined);
+  assert.equal(
+    extractTrustedEditPatchPath(
+      "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-x\n+y\n",
+      "a\u3000b.txt",
+      "/repo",
+    ),
+    undefined,
+  );
+});
+
+test("all three themes display Pi 1.11 resolved edit target on fallback, preserve exact hits, and avoid premature patch reads", async () => {
+  initTheme("dark", false);
+  const themes: Array<[string, ToolLayout]> = [
+    ["codex-ui", codexTools],
+    ["claude-code-ui", claudeTools],
+    ["antigravity-ui", antigravityTools],
+  ];
+  const dir = mkdtempSync(join(tmpdir(), "pi-b4-edit-"));
+  try {
+    const setupTools = (layout: ToolLayout) => {
+      const registered = new Map<string, ToolDefinition>();
+      const fakePi = {
+        registerTool: (t: ToolDefinition) => registered.set(t.name, t),
+        on: () => () => {},
+      } as unknown as ExtensionAPI;
+      registerTools(layout, fakePi);
+      return registered;
+    };
+
+    // 1) Fallback spelling: only `a b.txt` exists (both with and without trailing newline), edit requests `a　b.txt` (U+3000).
+    for (const [suffix, initialBody, updatedBody] of [
+      ["eol", "before\n", "after\n"],
+      ["noeol", "before", "after"],
+    ] as const) {
+      for (const [name, layout] of themes) {
+        const caseDir = join(dir, `fallback-${suffix}-${name}`);
+        mkdirSync(caseDir, { recursive: true });
+        const plainFile = join(caseDir, "a b.txt");
+        writeFileSync(plainFile, initialBody, "utf8");
+
+        const registered = setupTools(layout);
+        const edit = registered.get("edit")!;
+        const args = { path: "a\u3000b.txt", edits: [{ oldText: "before", newText: "after" }] };
+        const execResult = await edit.execute("call-1", args, undefined, undefined, { cwd: caseDir } as never);
+        assert.equal(readFileSync(plainFile, "utf8"), updatedBody);
+
+        const row = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
+        row.setArgsComplete();
+        row.markExecutionStarted();
+        // While running, heading shows the requested path without peeking at any patch.
+        assert.ok(row.render(80).map(stripTerminalSequences).join("\n").includes("a\u3000b.txt"));
+
+        row.updateResult({ ...execResult, isError: false });
+        for (const width of [80, 48, 100]) {
+          const rendered = row.render(width).map(stripTerminalSequences).join("\n");
+          assert.ok(rendered.includes("a b.txt"), `${name}/${suffix} width=${width} missing resolved spelling: ${rendered}`);
+          assert.equal(rendered.includes("a\u3000b.txt"), false, `${name}/${suffix} width=${width} kept stale U+3000 spelling: ${rendered}`);
+        }
+
+        // History replay (fresh component with persisted result) also shows resolved spelling.
+        const replayed = new ToolExecutionComponent("edit", "call-1", args, { showImages: false }, edit, { requestRender() {} } as never, caseDir);
+        replayed.setArgsComplete();
+        replayed.updateResult({ ...execResult, isError: false });
+        const replayedText = replayed.render(80).map(stripTerminalSequences).join("\n");
+        assert.ok(replayedText.includes("a b.txt"), `${name}/${suffix} replay missing resolved spelling`);
+        assert.equal(replayedText.includes("a\u3000b.txt"), false, `${name}/${suffix} replay kept stale U+3000 spelling`);
+      }
+    }
+
+    // 2) Both `a b.txt` and `a　b.txt` exist: Pi 1.11 edits and displays the exact `a　b.txt` hit.
+    const exactDir = join(dir, "exact-both");
+    mkdirSync(exactDir, { recursive: true });
+    writeFileSync(join(exactDir, "a b.txt"), "plain\n", "utf8");
+    writeFileSync(join(exactDir, "a\u3000b.txt"), "exact\n", "utf8");
+    const exactEdit = setupTools(claudeTools).get("edit")!;
+    const exactArgs = { path: "a\u3000b.txt", edits: [{ oldText: "exact", newText: "updated" }] };
+    const exactRes = await exactEdit.execute("call-exact", exactArgs, undefined, undefined, { cwd: exactDir } as never);
+    assert.equal(readFileSync(join(exactDir, "a b.txt"), "utf8"), "plain\n");
+    assert.equal(readFileSync(join(exactDir, "a\u3000b.txt"), "utf8"), "updated\n");
+    const exactRow = new ToolExecutionComponent("edit", "call-exact", exactArgs, { showImages: false }, exactEdit, { requestRender() {} } as never, exactDir);
+    exactRow.updateResult({ ...exactRes, isError: false });
+    const exactRendered = exactRow.render(80).map(stripTerminalSequences).join("\n");
+    assert.ok(exactRendered.includes("a\u3000b.txt"));
+
+    // 3) Real `write` preserves leading `@` and Unicode space; real `read` prefers exact spelling.
+    const rwDir = join(dir, "exact-rw");
+    mkdirSync(join(rwDir, "@d"), { recursive: true });
+    const tools = setupTools(codexTools);
+    await tools.get("write")!.execute("w1", { path: "@d/m\u3000n.txt", content: "exact-write" }, undefined, undefined, { cwd: rwDir } as never);
+    assert.equal(readFileSync(join(rwDir, "@d", "m\u3000n.txt"), "utf8"), "exact-write");
+    writeFileSync(join(rwDir, "@d", "m n.txt"), "plain-space", "utf8");
+    const readExact = await tools.get("read")!.execute("r1", { path: "@d/m\u3000n.txt" }, undefined, undefined, { cwd: rwDir } as never);
+    const readText = readExact.content.map((c) => ("text" in c ? c.text : "")).join("");
+    assert.ok(readText.includes("exact-write"));
+
+    // 4) Custom (non-builtin) edit factory never overrides heading path from patch.
+    const customTools = new Map<string, ToolDefinition>();
+    registerTools(
+      codexTools,
+      { registerTool: (t: ToolDefinition) => customTools.set(t.name, t), on: () => () => {} } as unknown as ExtensionAPI,
+      {
+        read: (cwd) => setupTools(codexTools).get("read")! as never,
+        write: (cwd) => setupTools(codexTools).get("write")! as never,
+        bash: (cwd) => setupTools(codexTools).get("bash")! as never,
+        edit: (cwd) => createEditToolDefinition(cwd),
+      },
+    );
+    const customEdit = customTools.get("edit")!;
+    const customRow = new ToolExecutionComponent("edit", "c1", { path: "a\u3000b.txt", edits: [] }, { showImages: false }, customEdit, { requestRender() {} } as never, dir);
+    customRow.updateResult({
+      content: [{ type: "text", text: "ok" }],
+      details: { patch: "--- a b.txt\n+++ a b.txt\n@@ -1 +1 @@\n-old\n+new\n", diff: "" },
+      isError: false,
+    });
+    assert.ok(customRow.render(80).map(stripTerminalSequences).join("\n").includes("a\u3000b.txt"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

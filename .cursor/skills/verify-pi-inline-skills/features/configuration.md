@@ -6,7 +6,7 @@
 
 | Feature ID | Required observations |
 | --- | --- |
-| `inline-config` | `/inline-skills status` 显示 `inline-skills v0.1.0 \| style=fg bar=true cjk=true \| skills=4`。`style chip` 让提及单元格获得非默认背景，紧随其后的单元格背景与提及前相同；`style none` 使提及与普通草稿同色；`bar off` 隐藏 `skills:` 行；`cjk off` 时逐字输入 `先用$lo` 不弹出菜单，`cjk on` 恢复。40 列时 bar 收缩为 `2 skills` 且草稿仍着色，20 列时 bar 消失。`nocolor` case 在 `NO_COLOR=1` 下分别以 `fg`、`chip` 输入 `无色 $log-analyzer 后缀`，提及单元格的 fg/bg/bold/reverse 与“后缀”完全一致，文字 bar 仍为 `skills: log-analyzer`。 |
+| `inline-config` | `/inline-skills status` 显示 `inline-skills v0.1.0 \| style=fg bar=true cjk=true \| skills=5`。`style chip` 让提及单元格获得非默认背景，紧随其后的单元格背景与提及前相同；`style none` 使提及与普通草稿同色；`bar off` 隐藏 `skills:` 行；`cjk off` 时逐字输入 `先用$lo` 不弹出菜单，`cjk on` 恢复。40 列时 bar 收缩为 `2 skills` 且草稿仍着色，20 列时 bar 消失。`nocolor` case 在 `NO_COLOR=1` 下分别以 `fg`、`chip` 输入 `无色 $log-analyzer 后缀`，提及单元格的 fg/bg/bold/reverse 与“后缀”完全一致，文字 bar 仍为 `skills: log-analyzer`。 |
 
 ## How to get to it (user POV)
 

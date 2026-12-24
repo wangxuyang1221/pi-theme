@@ -8,6 +8,19 @@ import {
   SKILL_CHAR_RE,
 } from "./grammar.js";
 
+const AT_COLLIDING_FILE_RE = /^@("?)([$＄])/;
+
+function protectCollidingAtFileItem(item: AutocompleteItem): AutocompleteItem {
+  if (item.trigger !== "@") return item;
+  const match = AT_COLLIDING_FILE_RE.exec(item.value);
+  if (!match) return item;
+  const quote = match[1]!;
+  return {
+    ...item,
+    value: `@${quote}./${item.value.slice(1 + quote.length)}`,
+  };
+}
+
 export interface InlineSkillsAutocompleteController {
   wrap(current: AutocompleteProvider): AutocompleteProvider;
   shouldSupplementTrigger(lines: readonly string[], cursorLine: number, cursorCol: number, allowCjkAutoTrigger: boolean): boolean;
@@ -89,6 +102,8 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
 
     wrap(current: AutocompleteProvider): AutocompleteProvider {
       const triggerCharacters = [...new Set([...(current.triggerCharacters ?? []), "$", "＄", "￥"])];
+      const ownedSkillItems = new WeakSet<AutocompleteItem>();
+      const delegatedItems = new WeakSet<AutocompleteItem>();
       return {
         triggerCharacters,
 
@@ -96,7 +111,21 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
           const trig = getActiveTriggerContext(lines, cursorLine, cursorCol);
           if (!trig) {
             suppressedEscape = undefined;
-            return current.getSuggestions(lines, cursorLine, cursorCol, options);
+            const delegated = await current.getSuggestions(lines, cursorLine, cursorCol, options);
+            if (!delegated) return delegated;
+            if (!delegated.prefix.startsWith("@")) {
+              for (const item of delegated.items) delegatedItems.add(item);
+              return delegated;
+            }
+            const items = delegated.items.map((item) => {
+              const protectedItem = protectCollidingAtFileItem(item);
+              // Clone items carrying `trigger` so refusing a stale cross-source accept can clear it
+              // without mutating objects cached by the wrapped provider.
+              const ownedItem = protectedItem !== item ? protectedItem : (item.trigger ? { ...item } : item);
+              delegatedItems.add(ownedItem);
+              return ownedItem;
+            });
+            return { ...delegated, items };
           }
 
           if (!options.force && isSuppressedFor(cursorLine, trig)) {
@@ -150,16 +179,35 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
             if (s.manualOnly) tags.push("manual");
             if (draftMentions.has(s.name)) tags.push("(in use)");
             const desc = s.description ? `${tags.join(" · ")} ${s.description}` : tags.join(" · ");
-            return {
+            const item: AutocompleteItem = {
               value: `$${s.name}`,
               label: `$${s.name}`,
               description: desc,
             };
+            ownedSkillItems.add(item);
+            return item;
           });
           return { items, prefix: trig.prefix };
         },
 
         applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+          const activeTrig = getActiveTriggerContext(lines, cursorLine, cursorCol);
+          if (ownedSkillItems.has(item)) {
+            // Only apply a skill item while the cursor remains on the exact active skill prefix
+            // (prevents stale cross-token or cross-source replacements such as `$rep @README` + Ctrl+E + Tab).
+            if (!activeTrig || activeTrig.prefix !== prefix) {
+              return { lines, cursorLine, cursorCol };
+            }
+          } else if (delegatedItems.has(item)) {
+            // Never apply a stale delegated item once the cursor moved onto a `$skill` trigger.
+            if (activeTrig) {
+              // Clear trigger on our cloned ephemeral item so Pi's Editor.insertCompletion does not
+              // strip the leading `@` or record a bogus `removedTrigger` when refusing the stale item.
+              if (item.trigger) delete (item as { trigger?: string }).trigger;
+              return { lines, cursorLine, cursorCol };
+            }
+            return current.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
+          }
           if (prefix.startsWith("$") || prefix.startsWith("＄") || prefix.startsWith("￥")) {
             suppressedEscape = undefined;
             const line = lines[cursorLine] ?? "";

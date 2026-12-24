@@ -240,4 +240,88 @@ describe("inline-skills autocomplete provider", () => {
     const manualItem = res?.items.find((item) => item.value === "$manual-audit");
     expect(manualItem?.description).toContain("manual");
   });
+
+  test("guards @ file completions starting with $ or ＄ while preserving trigger, quotes, directories, @types, and !demo", async () => {
+    const fileItems = [
+      { value: "@$tiny-audit", label: "$tiny-audit", trigger: "@", description: "file" },
+      { value: '@"$tiny audit.txt"', label: "$tiny audit.txt", trigger: "@" },
+      { value: "@＄tiny-audit", label: "＄tiny-audit", trigger: "@" },
+      { value: '@"＄tiny audit"', label: "＄tiny audit", trigger: "@" },
+      { value: "@$tiny-audit/", label: "$tiny-audit/", trigger: "@" },
+      { value: "@./$tiny-audit/global.d.ts", label: "global.d.ts", trigger: "@" },
+      { value: "@@types/global.d.ts", label: "@types/global.d.ts", trigger: "@" },
+      { value: "@./!demo", label: "!demo", trigger: "@" },
+      { value: "@$no-trigger", label: "$no-trigger" },
+    ];
+    const fileProvider: AutocompleteProvider = {
+      triggerCharacters: ["@"],
+      async getSuggestions(_lines, _line, _col) {
+        return { prefix: "@tiny", items: fileItems };
+      },
+      applyCompletion(lines, cursorLine, cursorCol, item, prefix) {
+        const line = lines[cursorLine] ?? "";
+        const before = line.slice(0, cursorCol - prefix.length);
+        const after = line.slice(cursorCol);
+        const inserted = item.trigger && item.value.startsWith(item.trigger)
+          ? item.value.slice(item.trigger.length)
+          : item.value;
+        const next = [...lines];
+        next[cursorLine] = `${before}${inserted}${after}`;
+        return { lines: next, cursorLine, cursorCol: before.length + inserted.length };
+      },
+    };
+    const ctrl = createAutocompleteController(makeFakeCatalog([
+      ...sampleSkills,
+      {
+        name: "tiny-audit",
+        description: "Tiny audit skill",
+        location: "/skills/tiny-audit/SKILL.md",
+        baseDir: "/skills/tiny-audit",
+        scope: "project",
+        manualOnly: false,
+      },
+    ]));
+    const provider = ctrl.wrap(fileProvider);
+    const signal = new AbortController().signal;
+
+    const res = await provider.getSuggestions(["@tiny tail"], 0, 5, { signal });
+    expect(res?.prefix).toBe("@tiny");
+    expect(res?.items.map((item) => item.value)).toEqual([
+      "@./$tiny-audit",
+      '@"./$tiny audit.txt"',
+      "@./＄tiny-audit",
+      '@"./＄tiny audit"',
+      "@./$tiny-audit/",
+      "@./$tiny-audit/global.d.ts",
+      "@@types/global.d.ts",
+      "@./!demo",
+      "@$no-trigger",
+    ]);
+    // Trigger and metadata survive copying untouched; source items are not mutated.
+    expect(res?.items[0]).toEqual({ value: "@./$tiny-audit", label: "$tiny-audit", trigger: "@", description: "file" });
+    expect(fileItems[0]?.value).toBe("@$tiny-audit");
+
+    // Accepting the guarded file candidate preserves trailing text after cursor and never triggers skill syntax.
+    const applied = provider.applyCompletion(["@tiny tail"], 0, 5, res!.items[0]!, res!.prefix);
+    expect(applied.lines[0]).toBe("./$tiny-audit tail");
+    expect(findMentions(applied.lines[0]!, makeCatalogMap([{
+      name: "tiny-audit",
+      description: "Tiny audit skill",
+      location: "/skills/tiny-audit/SKILL.md",
+      baseDir: "/skills/tiny-audit",
+      scope: "project",
+      manualOnly: false,
+    }]))).toEqual([]);
+
+    // Stale cross-source accept: skill item must not overwrite an @file or /cmd query, and vice versa.
+    const skillRes = await provider.getSuggestions(["$rep"], 0, 4, { signal });
+    expect(skillRes?.items[0]?.value).toBe("$report-gen");
+    const staleSkillOnFile = provider.applyCompletion(["@tiny-au"], 0, 8, skillRes!.items[0]!, "@tiny-au");
+    expect(staleSkillOnFile).toEqual({ lines: ["@tiny-au"], cursorLine: 0, cursorCol: 8 });
+    const staleSkillOnSlash = provider.applyCompletion(["/help"], 0, 5, skillRes!.items[0]!, "/help");
+    expect(staleSkillOnSlash).toEqual({ lines: ["/help"], cursorLine: 0, cursorCol: 5 });
+
+    const staleFileOnSkill = provider.applyCompletion(["$rep"], 0, 4, res!.items[0]!, "$rep");
+    expect(staleFileOnSkill).toEqual({ lines: ["$rep"], cursorLine: 0, cursorCol: 4 });
+  });
 });

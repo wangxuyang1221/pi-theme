@@ -20,12 +20,23 @@ BASE = Path(__file__).resolve().parent
 REPO = BASE.parents[3]
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
+sys.path.insert(0, str(REPO / '.cursor/skills/verify-pi-inline-skills/scripts'))
+from file_collision import BODY_MARKER, FILE_DRAFT, MANUAL_DRAFT, install_collision_fixture, pick_colliding_file
 from live_event_records import read_records
 from pty_journey import PtyJourney
 
 PI_VERSION = json.loads((REPO / 'package.json').read_text())['devDependencies']['@earendil-works/pi-coding-agent']
 EVIDENCE = REPO / '.tmp/verify-pi-fast-mode'
-THEMES = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code'}
+THEMES = {'codex-ui': 'codex-pi', 'claude-code-ui': 'claude-code', 'antigravity-ui': 'antigravity-pi'}
+COMBINED = {
+    'combined-stock': ('inline-skills', 'fast-mode'),
+    'combined-codex': ('codex-ui', 'inline-skills', 'fast-mode'),
+    'combined-codex-reverse': ('fast-mode', 'inline-skills', 'codex-ui'),
+    'combined-claude': ('claude-code-ui', 'inline-skills', 'fast-mode'),
+    'combined-claude-reverse': ('fast-mode', 'inline-skills', 'claude-code-ui'),
+    'combined-antigravity': ('antigravity-ui', 'inline-skills', 'fast-mode'),
+    'combined-antigravity-reverse': ('fast-mode', 'inline-skills', 'antigravity-ui'),
+}
 CASES = {
     'offline': ('fast-mode',),
     'stock': ('fast-mode',),
@@ -50,6 +61,7 @@ CASES = {
     'catalog-retry-success': ('fast-mode',),
     'catalog-retry-failure': ('fast-mode',),
     'catalog-auto-recovery': ('fast-mode',),
+    **COMBINED,
 }
 SOL, ASTRA, PLAIN = 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-plain'
 BOLT = '\U000f140b'
@@ -78,7 +90,7 @@ def doctor():
     if set(host['versions'].values()) != {PI_VERSION}:
         raise RuntimeError(f'Fast Mode acceptance needs the Pi {PI_VERSION} host and adapters')
     plugins = {}
-    for name in ('fast-mode', *THEMES):
+    for name in ('fast-mode', 'inline-skills', *THEMES):
         path = REPO / 'extensions' / name
         manifest = json.loads((path / 'package.json').read_text())
         resources = manifest['pi']
@@ -795,7 +807,37 @@ def theme(j):
     j.stop()
 
 
+def combined(j):
+    install_collision_fixture(j.root)
+    j.env['VERIFY_SKILL_MARKER'] = BODY_MARKER
+    j.start()
+    j.seen(FAST_BADGE, 'combined-fast-ready')
+    j.set_tier('ultra', 'ultrafast')
+    j.observe_badge(2, 'combined-ultra-wide')
+    pick_colliding_file(j)
+    j.keys(ENTER, 'Submit the guarded path')
+    j.expect_reply('combined-file-reply')
+    j.submit(MANUAL_DRAFT, 'combined-skill-reply')
+    j.width(48)
+    j.observe_badge(2, 'combined-ultra-narrow')
+    j.stop()
+
+    actual = [(e['tier'], e['status'], e['skillBodies']) for e in j.requests()]
+    j.observe(actual == [('ultrafast', 200, 0), ('ultrafast', 200, 1)],
+              f'Exactly two Ultrafast POSTs, no skill body for the path and one for manual mentions: {actual}')
+    entries = [e for path in (j.root / 'sessions').rglob('*.jsonl') for e in read_records(path, final=True)]
+    users = [e['message'] for e in entries if e.get('message', {}).get('role') == 'user']
+    activations = [e['data'] for e in entries if e.get('customType') == 'inline-skills/activation']
+    j.check(len(users) == 2 and j.reply_count() == 2, 'Both user turns have exactly one successful reply')
+    j.observe(all(m['content'] == text or m['content'] == [{'type': 'text', 'text': text}]
+                  for m, text in zip(users, [FILE_DRAFT, MANUAL_DRAFT])), 'The session stores both original drafts')
+    j.observe(len(activations) == 1 and activations[0]['messageTimestamp'] == users[1]['timestamp']
+              and [(s['name'], s['status']) for s in activations[0]['skills']] == [('tiny-audit', 'loaded')],
+              'Only the manual message activates tiny-audit, exactly once')
+
+
 JOURNEYS = {
+    **dict.fromkeys(COMBINED, combined),
     'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
     'partial-settings': partial_settings, 'cli-overrides': cli_overrides,
     'invalid-settings': invalid_settings, 'standard-only': standard_only,

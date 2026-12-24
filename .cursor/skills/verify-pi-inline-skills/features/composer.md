@@ -11,6 +11,12 @@
 | `inline-cjk` | 逐字输入 `先用$lo` 直接弹出菜单；完整输入 `先用$log-analyzer`（唯一精确匹配）不弹出；Backspace 成 `先用$log-analyze` 重新弹出；Esc 关闭后再 Backspace 不会重新弹出。 |
 | `inline-false-positive` | 草稿 `echo $PATH costs $100`、`https://x.com/中$log-analyzer`、`` `$log-analyzer` ``、`\$log-analyzer`、`!echo $log-analyzer` 及粘贴的 fenced code block 均无 bar、无着色、无菜单。把这些写法合成一条消息提交后，会话中不新增激活记录，模型收到的用户消息不含 `<skill`。 |
 
+## Native files and rapid acceptance
+
+`stock` 用 `@tiny-au` 选中 `$tiny-audit` 文件。Tab 后草稿恰为 `./$tiny-audit`，没有请求。Enter 提交后检查会话原文、零激活及零技能正文。接着手输 `$tiny-audit and $tiny-audit`，核对一次激活和一次正文。与速度档位组合时另跑 [Fast Mode 联合旅程](../../verify-pi-fast-mode/features/README.md#combined-extensions)。
+
+词中补全时，光标位于 `alpha $rep-old next` 的 `p` 后。等待 `→ $report-gen`，同一次 PTY 写入发送 `o` 和 Tab。草稿须为 `alpha $report-gen next`，保留后文、只含一个 `$`，不产生请求。
+
 ## How to get to it (user POV)
 
 安装 `extensions/inline-skills` 后启动 Pi，把 Skill 放在 `<agent-dir>/skills/<name>/SKILL.md`。在输入框任意位置输入 `$` 加 Skill 名前缀，用 Enter 或 Tab 接受补全，再继续书写或提交。

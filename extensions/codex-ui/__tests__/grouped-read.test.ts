@@ -106,48 +106,53 @@ test("image results keep their own host row so attachments remain next to their 
   } finally { h.dispose(); }
 });
 
-test("image reads show non-vision model warnings when collapsed and expanded", () => {
+test("image reads show non-vision model warnings when collapsed and expanded for both legacy and Pi 1.11 filename formats", () => {
   const h = harness();
   try {
-    const row = h.row("photo", { path: "photo.png" });
-    row.updateResult({
-      content: [
-        { type: "text", text: "Read image file [image/png]" },
-        { type: "image", data: "", mimeType: "image/png" },
-      ],
-      details: { imageUnsupportedByModel: "gpt-text-only" },
-      isError: false,
-    });
-    assert.equal(plain(row), [
-      "",
-      " • Explored",
-      "   └ Read photo.png (Image loaded)",
-      "     [gpt-text-only does not support images; it saw a placeholder instead]",
-    ].join("\n"));
-    row.setExpanded(true);
-    assert.equal(plain(row), [
-      "",
-      " • Explored",
-      "   └ Read photo.png (Image loaded)",
-      "     1  Read image file [image/png]",
-      "     [gpt-text-only does not support images; it saw a placeholder instead]",
-    ].join("\n"));
-    for (const width of [16, 30, 40, 80]) {
-      const lines = row.render(width);
-      assert.ok(lines.every(line => visibleWidth(line) <= width));
-    }
-    for (const expanded of [false, true]) {
-      row.setExpanded(expanded);
-      const wrapped = row.render(40);
-      assert.ok(wrapped.every(line => visibleWidth(line) <= 40));
-      const normalized = wrapped.map(line => stripTerminalSequences(line).trim()).join(" ").replace(/\s+/gu, " ");
-      assert.match(normalized, /\[gpt-text-only does not support images; it saw a placeholder instead\]/u);
-      const warningRows = wrapped.slice(expanded ? 4 : 3);
-      const darkTheme = themeModule.getThemeByName("dark");
-      assert.ok(warningRows.length >= 2);
-      for (const line of warningRows) {
-        const text = stripTerminalSequences(line).replace(/^ {5}/u, "").trimEnd();
-        assert.ok(text.length > 0 && line.includes(darkTheme.fg("warning", text)));
+    for (const [id, filePath, readLabel] of [
+      ["photo", "photo.png", "Read image file [image/png]"],
+      ["pixel", "pixel.png", "Read image file pixel.png [image/png]"],
+    ] as const) {
+      const row = h.row(id, { path: filePath });
+      row.updateResult({
+        content: [
+          { type: "text", text: readLabel },
+          { type: "image", data: "", mimeType: "image/png" },
+        ],
+        details: { imageUnsupportedByModel: "gpt-text-only" },
+        isError: false,
+      });
+      assert.equal(plain(row), [
+        "",
+        " • Explored",
+        `   └ Read ${filePath} (Image loaded)`,
+        "     [gpt-text-only does not support images; it saw a placeholder instead]",
+      ].join("\n"));
+      row.setExpanded(true);
+      assert.equal(plain(row), [
+        "",
+        " • Explored",
+        `   └ Read ${filePath} (Image loaded)`,
+        `     1  ${readLabel}`,
+        "     [gpt-text-only does not support images; it saw a placeholder instead]",
+      ].join("\n"));
+      for (const width of [16, 30, 40, 80]) {
+        const lines = row.render(width);
+        assert.ok(lines.every(line => visibleWidth(line) <= width));
+      }
+      for (const expanded of [false, true]) {
+        row.setExpanded(expanded);
+        const wrapped = row.render(40);
+        assert.ok(wrapped.every(line => visibleWidth(line) <= 40));
+        const normalized = wrapped.map(line => stripTerminalSequences(line).trim()).join(" ").replace(/\s+/gu, " ");
+        assert.match(normalized, /\[gpt-text-only does not support images; it saw a placeholder instead\]/u);
+        const warningRows = wrapped.slice(expanded ? 4 : 3);
+        const darkTheme = themeModule.getThemeByName("dark");
+        assert.ok(warningRows.length >= 2);
+        for (const line of warningRows) {
+          const text = stripTerminalSequences(line).replace(/^ {5}/u, "").trimEnd();
+          assert.ok(text.length > 0 && line.includes(darkTheme.fg("warning", text)));
+        }
       }
     }
   } finally { h.dispose(); }

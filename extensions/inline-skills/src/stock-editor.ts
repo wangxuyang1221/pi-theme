@@ -2,9 +2,9 @@ import { CustomEditor, type KeybindingsManager, type Theme } from "@earendil-wor
 import { getKeybindings, setKeybindings, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import {
   paintEditorFrameMentions,
+  readEditorVisualLines,
   resolveMentionPaintSequences,
   type InlineSkillsHandle,
-  type VisualLineSlice,
 } from "../../../shared/ui/skill-mentions.js";
 
 const BOTTOM_BORDER_SENTINEL = "\x1b_pi:editor-bottom-border\x07";
@@ -32,27 +32,18 @@ export class StockInlineSkillsEditor extends CustomEditor {
     lines: string[];
     cursorLine: number;
     cursorCol: number;
-    lastWidth: number;
-    paddingX: number;
     tryTriggerAutocomplete?: () => void;
-    buildVisualLineMap?: (width: number) => VisualLineSlice[];
   } {
     const raw = this as unknown as {
       state?: { lines: string[]; cursorLine: number; cursorCol: number };
-      lastWidth?: number;
-      getPaddingX?: () => number;
       tryTriggerAutocomplete?: () => void;
-      buildVisualLineMap?: (width: number) => VisualLineSlice[];
     };
     const cursor = this.getCursor();
     return {
       lines: raw.state?.lines ?? this.getLines(),
       cursorLine: raw.state?.cursorLine ?? cursor.line,
       cursorCol: raw.state?.cursorCol ?? cursor.col,
-      lastWidth: typeof raw.lastWidth === "number" ? raw.lastWidth : 80,
-      paddingX: typeof raw.getPaddingX === "function" ? raw.getPaddingX() : 0,
       tryTriggerAutocomplete: typeof raw.tryTriggerAutocomplete === "function" ? () => raw.tryTriggerAutocomplete!.call(this) : undefined,
-      buildVisualLineMap: typeof raw.buildVisualLineMap === "function" ? (w) => raw.buildVisualLineMap!.call(this, w) : undefined,
     };
   }
 
@@ -114,8 +105,8 @@ export class StockInlineSkillsEditor extends CustomEditor {
     if (mentions.length === 0) return lines;
 
     const maxPad = Math.max(0, Math.floor((width - 1) / 2));
-    const effectivePad = Math.min(state.paddingX, maxPad);
-    const visualLines = state.buildVisualLineMap?.(state.lastWidth);
+    const effectivePad = Math.min(this.getPaddingX(), maxPad);
+    const visualLines = readEditorVisualLines(this, state.lines);
     return paintEditorFrameMentions({
       lines,
       bottomBorderIndex: bottomIdx,

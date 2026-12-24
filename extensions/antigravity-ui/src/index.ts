@@ -21,11 +21,14 @@ export type { UiOptions as AntigravityUiOptions };
 
 export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOptions = {}): void {
   let getActiveTheme: (() => Theme | undefined) | undefined;
+  let getSessionCwd: (() => string | undefined) | undefined;
   pi.on("session_start", (_event, ctx) => {
     getActiveTheme = ctx.mode === "tui" ? () => ctx.ui.theme : undefined;
+    getSessionCwd = ctx.mode === "tui" ? () => ctx.sessionManager?.getCwd?.() ?? ctx.cwd : undefined;
   });
   pi.on("session_shutdown", () => {
     getActiveTheme = undefined;
+    getSessionCwd = undefined;
   });
 
   registerProfile(pi, {
@@ -42,7 +45,13 @@ export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOpti
       frameKey: workingFrameKey,
     },
     registerToolRenderers: registerAntigravityToolRenderers,
-    transformMarkdown: createAntigravityMarkdownTransformer(() => getActiveTheme?.()),
+    transformMarkdown: createAntigravityMarkdownTransformer(
+      () => getActiveTheme?.(),
+      () => ({
+        cwd: getSessionCwd?.(),
+        showLinkUrls: Boolean(pi.getSettings?.().markdown?.showLinkUrls),
+      }),
+    ),
     hiddenThinkingLabel: (key) => (key ? `✧ Thinking · ${key} to show` : "✧ Thinking"),
     inlineSkillsSkin: {
       themeName: ANTIGRAVITY_THEME_NAME,

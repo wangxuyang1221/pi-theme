@@ -80,6 +80,8 @@ export interface EditState {
   settledStatus?: ToolStatus;
   cache?: RenderCacheScope;
   path?: string;
+  rawPath?: string;
+  resolvedPath?: string;
   settledTitle?: string;
   callComponent?: ResponsiveLinesComponent;
   preparedPatch?: string;
@@ -308,6 +310,7 @@ export function registerTools(
   };
   pi.registerTool(readTool);
 
+  const isBuiltinEdit = factories.edit === createEditToolDefinition;
   const baseEdit = getEditDefinition(process.cwd());
   const editTool: typeof baseEdit = {
     ...baseEdit,
@@ -317,10 +320,13 @@ export function registerTools(
     },
     renderCall(args, theme, context) {
       const state = context.state as unknown as EditState;
-      const path = formatToolPath(args.path, context.cwd);
+      const rawPath = typeof args.path === "string" ? args.path : "";
+      const path = formatToolPath(rawPath, context.cwd);
       const outputPad = normalizeOutputPad(context.outputPad);
-      if (state.path !== path) {
+      if (state.path !== path || state.rawPath !== rawPath) {
         state.path = path;
+        state.rawPath = rawPath;
+        state.resolvedPath = undefined;
         state.settledTitle = undefined;
       }
       const component = getResponsiveComponent(context.lastComponent ?? state.callComponent);
@@ -329,7 +335,7 @@ export function registerTools(
         (width) => {
           const pad = resolveOutputPad(width, outputPad);
           const innerWidth = width - pad * 2;
-          return padOutputLines([layout.editHeading(state, path, theme, innerWidth, context.executionStarted)], width, pad);
+          return padOutputLines([layout.editHeading(state, state.resolvedPath ?? path, theme, innerWidth, context.executionStarted)], width, pad);
         },
         { linesAlreadyFit: true },
       );
@@ -337,9 +343,10 @@ export function registerTools(
     },
     renderResult(result, options, theme, context) {
       const state = context.state as unknown as EditState;
-      const path = state.path ?? formatToolPath(context.args.path, context.cwd);
+      const rawPath = typeof context.args?.path === "string" ? context.args.path : (state.rawPath ?? "");
+      const path = state.path ?? formatToolPath(rawPath, context.cwd);
       return renderMutationResult(layout, state, result, result.details, options, path, "Edited", "edit",
-        theme, context, renderCache, formatExpandKeys(services, context));
+        theme, context, renderCache, formatExpandKeys(services, context), isBuiltinEdit ? { rawPath, cwd: context.cwd } : undefined);
     },
   };
   pi.registerTool(editTool);
@@ -548,6 +555,85 @@ function updateComponent(
   return component;
 }
 
+const UNICODE_SPACES_RE = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/gu;
+const PATCH_PATH_CONTROL_RE = /[\x00-\x1f\x7f-\x9f]/u;
+const PATCH_HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
+
+function normalizePathSpellingForComparison(path: string): string {
+  let decoded = path;
+  if (decoded.startsWith("file://")) {
+    try {
+      const url = new URL(decoded);
+      decoded = `${url.origin}${url.pathname.split("/").map((seg) => decodeURIComponent(seg)).join("/")}`;
+    } catch {
+      // Keep raw string when URL parsing fails.
+    }
+  }
+  return decoded
+    .normalize("NFC")
+    .replace(UNICODE_SPACES_RE, " ")
+    .replace(/\u2019/gu, "'");
+}
+
+/**
+ * Extract the host-resolved file path from a built-in single-file unified edit patch.
+ * Validates identical `---`/`+++` headers, clean path text, strict single-file hunk framing,
+ * and spelling equivalence with the requested path; returns undefined on any ambiguity.
+ */
+export function extractTrustedEditPatchPath(
+  patch: string,
+  requestPath: string,
+  cwd: string,
+): string | undefined {
+  if (!patch || !requestPath) return undefined;
+  const lines = patch.replace(/\r\n/gu, "\n").split("\n");
+  if (lines.length < 3) return undefined;
+  const oldHeader = lines[0]!;
+  const newHeader = lines[1]!;
+  if (!oldHeader.startsWith("--- ") || !newHeader.startsWith("+++ ")) return undefined;
+  const oldPath = oldHeader.slice(4);
+  const newPath = newHeader.slice(4);
+  if (!oldPath || oldPath !== newPath || oldPath === "/dev/null" || PATCH_PATH_CONTROL_RE.test(oldPath)) {
+    return undefined;
+  }
+
+  let hunkCount = 0;
+  let remOld = 0;
+  let remNew = 0;
+  const lastIndex = lines.length - 1;
+  for (let i = 2; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (hunkCount > 0 && line.startsWith("\\ No newline at end of file")) continue;
+    if (remOld === 0 && remNew === 0) {
+      if (i === lastIndex && line === "") continue;
+      const match = PATCH_HUNK_HEADER_RE.exec(line);
+      if (!match) return undefined;
+      remOld = match[2] === undefined ? 1 : Number.parseInt(match[2], 10);
+      remNew = match[4] === undefined ? 1 : Number.parseInt(match[4], 10);
+      hunkCount += 1;
+      continue;
+    }
+    const marker = line[0];
+    if (marker === " ") {
+      remOld -= 1;
+      remNew -= 1;
+    } else if (marker === "-") {
+      remOld -= 1;
+    } else if (marker === "+") {
+      remNew -= 1;
+    } else {
+      return undefined;
+    }
+    if (remOld < 0 || remNew < 0) return undefined;
+  }
+  if (hunkCount === 0 || remOld !== 0 || remNew !== 0) return undefined;
+
+  if (normalizePathSpellingForComparison(oldPath) !== normalizePathSpellingForComparison(requestPath)) {
+    return undefined;
+  }
+  return formatToolPath(oldPath, cwd);
+}
+
 function renderMutationResult(
   layout: ToolLayout,
   state: EditState,
@@ -561,12 +647,14 @@ function renderMutationResult(
   context: { isError: boolean; lastComponent?: Component; outputPad?: number },
   renderCache: ToolRenderCache,
   expandKeys: string,
+  builtinEditTarget?: { readonly rawPath: string; readonly cwd: string },
 ): ResponsiveLinesComponent {
   const outputPad = normalizeOutputPad(context.outputPad);
-  const updateHeading = (status?: ToolStatus, title?: string) => {
-    if (state.settledStatus !== status || state.settledTitle !== title) {
+  const updateHeading = (status?: ToolStatus, title?: string, resolvedPath?: string) => {
+    if (state.settledStatus !== status || state.settledTitle !== title || state.resolvedPath !== resolvedPath) {
       state.settledStatus = status;
       state.settledTitle = title;
+      state.resolvedPath = resolvedPath;
       state.callComponent?.invalidate();
     }
   };
@@ -588,7 +676,11 @@ function renderMutationResult(
   }
   state.cache ??= renderCache.scope();
   const diff = details && (details.patch || details.diff) ? getPreparedEditDiff(state, details) : undefined;
-  updateHeading("completed", layout.successTitle?.(action, path, theme, diff ? state.preparedStats : undefined));
+  const resolvedPath = builtinEditTarget && typeof details?.patch === "string"
+    ? extractTrustedEditPatchPath(details.patch, builtinEditTarget.rawPath, builtinEditTarget.cwd)
+    : undefined;
+  const displayPath = resolvedPath ?? path;
+  updateHeading("completed", layout.successTitle?.(action, displayPath, theme, diff ? state.preparedStats : undefined), resolvedPath);
   if (tool === "write" && !diff) {
     return updateComponent(context.lastComponent, (width) => {
       const pad = resolveOutputPad(width, outputPad);
@@ -599,7 +691,7 @@ function renderMutationResult(
   return updateComponent(context.lastComponent, (width) => {
     const pad = resolveOutputPad(width, outputPad);
     return padOutputLines(
-      getEditResultLayout(layout, state, diff, options.expanded, path, theme, width - pad * 2, expandKeys, tool),
+      getEditResultLayout(layout, state, diff, options.expanded, displayPath, theme, width - pad * 2, expandKeys, tool),
       width,
       pad,
     );

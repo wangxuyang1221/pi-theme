@@ -1,5 +1,5 @@
 #!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.10.0.
+"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.11.0.
 
 Only the model boundary is substituted (fauxProvider via test-support/terminal/model-provider.ts);
 packaging, installation, skill discovery, editor, transcript, session storage and resume are real.
@@ -16,6 +16,7 @@ from inline_journey import (ALT_ENTER, BACKSPACE, CTRL_O, ENTER, ESC, EVIDENCE_R
                             InlineJourney)
 from antigravity import (check_active_bar, check_card, check_fallbacks, check_menu, manual_card, mixed_card, query,
                          styled_name)
+from file_collision import BODY_MARKER, FILE_DRAFT, MANUAL_DRAFT, install_collision_fixture, pick_colliding_file
 from pi_host_journey import verify_editor_inputs, verify_tree_leaf
 
 THEMES = {
@@ -103,18 +104,47 @@ def draft_paint(j, marker, name, expected_fg, label):
 # Stock case
 # ---------------------------------------------------------------------------
 
+def verify_file_collision(j):
+    pick_colliding_file(j)
+    for prompt, count in ((FILE_DRAFT, 0), (MANUAL_DRAFT, 1)):
+        requests = j.submit_and_settle('' if prompt == FILE_DRAFT else prompt, label=f'collision: {prompt}')
+        users = j.user_texts([entry['message'] for entry in j.session_entries() if entry['type'] == 'message'])
+        activations = j.activations()
+        j.observe('inline-runtime', len(requests) == 1 and json.dumps(requests[0]).count(BODY_MARKER) == count
+                  and j.last_user_text(requests[0]).endswith(prompt),
+                  f'{prompt}: one model request with {count} tiny-audit bodies')
+        j.observe('inline-transcript', users[-1:] == [prompt] and len(activations) == count
+                  and (not count or [s['name'] for s in activations[0]['skills']] == ['tiny-audit']),
+                  f'{prompt}: unchanged user text and {count} activation records')
+
+
+def verify_rapid_accept(j):
+    before = len(j.requests())
+    j.keys(b'alpha -old next' + LEFT * len('-old next') + b'$rep', 'Open a skill query before a word fragment')
+    j.wait(lambda: any(row.strip().startswith('→ $report-gen ') for row in j.rows()),
+           'Mid-word $report-gen selected', seconds=6)
+    j.keys(b'o' + TAB, 'Extend the prefix and accept in the same PTY write')
+    j.wait(lambda: not j.has_pending_menu() and 'alpha $' in j.view(), 'Rapid Tab accepted', seconds=5)
+    j.observe('inline-autocomplete', j.editor_line('alpha').strip() == 'alpha $report-gen next'
+              and len(j.requests()) == before, 'Rapid Tab replaces the word once and preserves the following text')
+    j.clear_editor()
+
+
 def stock_case(j):
     j.install_packages(['inline-skills'])
+    install_collision_fixture(j.root)
     j.start()
     commands = [e['data'] for e in j.records() if e['type'] == 'commands'][-1]
     names = [c['name'] for c in commands]
-    j.check('inline-skills' in names and all(f'skill:{n}' in names for n in SKILLS),
+    j.check('inline-skills' in names and all(f'skill:{n}' in names for n in (*SKILLS, 'tiny-audit')),
             'Pi registers /inline-skills and a /skill:<name> command for every fixture skill')
     themes = [e['data'] for e in j.records() if e['type'] == 'themes'][-1]
     external = [t for t in themes if t['name'] not in ('dark', 'light')]
     j.observe('inline-lifecycle', external == [], f'inline-skills ships no theme; only built-in themes are discovered ({external})')
 
     verify_editor_inputs(j, '')
+    verify_rapid_accept(j)
+    verify_file_collision(j)
 
     # -- autocomplete at an arbitrary cursor position; Enter inserts without submitting --
     baseline = len(j.requests())
@@ -306,7 +336,7 @@ def stock_case(j):
     # -- configuration command --
     j.command('/inline-skills status')
     j.settle(.8)
-    j.observe('inline-config', 'inline-skills v0.1.0 | style=fg bar=true cjk=true | skills=4' in j.view(),
+    j.observe('inline-config', 'inline-skills v0.1.0 | style=fg bar=true cjk=true | skills=5' in j.view(),
               '/inline-skills status reports version, style, bar, cjk and skill count')
     j.command('/inline-skills style chip')
     j.settle(.5)

@@ -10,6 +10,9 @@ import traceback
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / 'test-support/terminal'))
+sys.path.insert(0, str(REPO / '.cursor/skills/verify-pi-codex-ui/scripts'))
+from edit_target import verify_edit_target
+from live_event_records import read_records
 from package_health import doctor
 from pi_host_journey import context_observation, verify_pi_host
 from pty_journey import PtyJourney
@@ -138,6 +141,59 @@ def verify(journey):
         cells = journey.screen.buffer[y]
         return (cells[1].data == '▎' and cells[1].fg == tone('borderAccent')
                 and all(cells[x].bg == tone('userBg') for x in range(1, journey.screen.columns - 1)))
+
+    def verify_link_strips():
+        settings = json.loads((root / 'agent/settings.json').read_text())
+        local = workspace / 'design.md'
+        local.write_text('Local design document\n')
+        url = 'https://pi.dev'
+        for width, href, tail, show, enabled in [
+            (20, local.name, 'now', False, True),
+            (35, url, 'and more text', True, True),
+            (20, url, 'now', True, True),
+            (20, url, 'now', False, False),
+        ]:
+            # Separate processes keep earlier OSC 8 targets out of the current redraw.
+            journey.env['PI_HYPERLINKS'] = '1' if enabled else '0'
+            journey.save_settings({**settings, 'markdown': {'showLinkUrls': show}})
+            journey.start()
+            journey.resize(width)
+            stage = f'Link {href} at {width} columns (show={show}, clickable={enabled})'
+            prompt = f'See [doc]({href}) {tail}'
+            offset, before = len(journey.raw), len(journey.records())
+            journey.request(prompt, {'reply': 'LINK-DONE'})
+            journey.snap(stage)
+            rows = journey.screen.display
+            start = next((i for i, row in enumerate(rows) if row.startswith(' ▎ > See')), None)
+            journey.check(start is not None and 'LINK-DONE' in journey.view(), f'{stage}: user strip and reply visible')
+            end = next(i for i in range(start + 1, len(rows)) if not rows[i].strip())
+            body = [row[5:].strip() for row in rows[start:end]]
+            visible = f'See doc ({href}) {tail}' if show or not enabled else f'See doc {tail}'
+            # A break may replace a space or split the URL, but spaces within a row are significant.
+            observe(re.fullmatch(' ?'.join(map(re.escape, body)), visible)
+                    and (len(body) > 1 if show or not enabled else body == [visible]),
+                    f'{stage}: complete text and correct URL visibility across wrapped lines')
+            observe(all(strip_row(i) and rows[i][-1] == ' ' and rows[i].startswith(' ▎ > ' if i == start else ' ▎   ')
+                        for i in range(start, end)),
+                    f'{stage}: each row keeps the rail, surface and both output margins')
+            target = local.as_uri() if href == local.name else href
+            raw = journey.raw[offset:]
+            osc = re.escape(b'\x1b]8;;' + target.encode() + b'\x1b\\')
+            sgr = rb'(?:\x1b\[[0-9;:]*m)*'
+            linked = re.search(osc + sgr + b'doc' + sgr + re.escape(b'\x1b]8;;\x1b\\'), raw)
+            observe(bool(linked) if enabled else not re.search(rb'\x1b]8;;[^\x07\x1b]', raw),
+                    f'{stage}: OSC 8 around the label matches the target and terminal capability')
+            requests = [e['data'] for e in journey.records()[before:] if e['type'] == 'request']
+            journey.check(len(requests) == 1, f'{stage}: exactly one model request')
+            session = Path(context_observation(journey)['sessionFile'])
+            journey.stop()
+            saved = [e['message'] for e in read_records(session, final=True) if e['type'] == 'message']
+            for source, messages in [('model', requests[0]), ('session', saved)]:
+                users = [m['content'] for m in messages if m['role'] == 'user']
+                observe(len(users) == 1 and (users[0] == prompt or users[0] == [{'type': 'text', 'text': prompt}]),
+                        f'{stage}: {source} retains the original Markdown')
+        del journey.env['PI_HYPERLINKS']
+        journey.save_settings(settings)
 
     def verify_multiline_strip():
         bullet = '- The bullet should wrap to a second row inside the blue rail'
@@ -271,6 +327,7 @@ def verify(journey):
         observe(len(emblem) == 5 and all(hint in emblem[4] for hint in hints),
                 f'{columns} columns displays the appropriate header key hints')
 
+    verify_link_strips()
     journey.start(['--thinking', 'medium'])
     themes = [e['data'] for e in journey.records() if e['type'] == 'themes'][-1]
     external = [item for item in themes if item['name'] not in ('dark', 'light')]
@@ -434,6 +491,7 @@ def verify(journey):
     observe('SECOND-READ-PROOF' in journey.view() and 'edited-11' in journey.view(),
             'Ctrl+O reveals both the Read body and the final Edit line')
     drive(EXPAND, 'Ctrl+O recollapses tools')
+    verify_edit_target(journey, r'^\s*▸ Edited\s+{}\s+\+1 -1')
 
     for label, command, heading, error in [
         ('successful', 'printf BASH-PROOF', r'▸ Ran', False),

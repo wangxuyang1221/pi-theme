@@ -145,6 +145,7 @@ jobs:
             conda run -n codex-py312 python scripts/working-pty.py ".tmp/test-results/working-antigravity-$mode" --mode "$mode" --extension extensions/antigravity-ui/dist/index.js
           done
           conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular --no-color
+          conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --mode regular --case stock
       - name: Upload host evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -152,6 +153,7 @@ jobs:
           name: unix-host
           path: |
             .tmp/test-results/
+            .tmp/verify-pi-inline-skills/
             .tmp/codemode-*.ansi
             .tmp/codemode-*.json
             .tmp/tool-status-*.ansi

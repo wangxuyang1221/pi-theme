@@ -11,17 +11,19 @@ import {
   type ExtensionFactory,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
+import { CombinedAutocompleteProvider, Editor, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { withEnv } from "../../../test-support/env.js";
 import {
   paintEditorFrameMentions,
   paintLineSpans,
+  readEditorVisualLines,
   resolveMentionPaintSequences,
   type ComposerStyle,
   type InlineSkillsHandle,
 } from "../../../shared/ui/skill-mentions.js";
 import { createActiveSkillsBarComponent } from "../src/bar.js";
 import inlineSkillsExtension from "../src/index.js";
+import { createAutocompleteController } from "../src/provider.js";
 import { ACTIVATION_ENTRY_TYPE, registerInlineSkillsRuntime, type ActivationEntryV1 } from "../src/runtime.js";
 import { StockInlineSkillsEditor } from "../src/stock-editor.js";
 import { registerInlineSkillsTranscript } from "../src/transcript.js";
@@ -546,5 +548,275 @@ describe("composer zero-width mention painter", () => {
     expect(firstPass).toBe("Run `\x1b[3mverify-aside\x1b[23m` and keep $unknown literal.");
     // Running the registered transformer second (theme-first order) is a strict no-op.
     expect(transformers[0]!(firstPass, {})).toBe(firstPass);
+  });
+
+  test("readEditorVisualLines reads validated Pi 1.11 cached layout across multiline, CJK, combining marks, resize, and malformed fallback", () => {
+    const editor = new Editor(
+      { requestRender: () => {}, terminal: { rows: 12, columns: 40 } } as any,
+      {
+        borderColor: (t: string) => t,
+        selectList: {
+          selectedPrefix: (t: string) => t,
+          selectedText: (t: string) => t,
+          description: (t: string) => t,
+          scrollInfo: (t: string) => t,
+          noMatch: (t: string) => t,
+        },
+      },
+      { paddingX: 1 },
+    );
+    const logical = ["", "先用 $tiny-audit 检查 e\u0301 和 long-wrapping-token", "second $report-gen line"];
+    editor.setText(logical.join("\n"));
+
+    for (const width of [20, 40, 24]) {
+      editor.render(width);
+      const rawBefore = (editor as any).getVisualLayout((editor as any).lastWidth);
+      const slices = readEditorVisualLines(editor, logical);
+      expect(slices).toBeDefined();
+      expect(slices!.length).toBe(rawBefore.rows.length);
+      expect((editor as any).getVisualLayout((editor as any).lastWidth)).toBe(rawBefore);
+      // Mutating returned array does not touch host cache.
+      (slices as any[]).push({ logicalLine: 99, startCol: 0, length: 1 });
+      expect(rawBefore.rows.length).toBe(slices!.length - 1);
+      for (let i = 0; i < rawBefore.rows.length; i++) {
+        const s = slices![i]!;
+        expect(logical[s.logicalLine]!.slice(s.startCol, s.startCol + s.length)).toBe(rawBefore.rows[i].text);
+      }
+    }
+
+    // StockInlineSkillsEditor paints mentions on real Pi 1.11 Editor at 40 cols without touching APC cursor markers.
+    const handle: InlineSkillsHandle = {
+      protocol: 1,
+      version: "0.1.0",
+      findMentions: (text) => {
+        const idx = text.indexOf("$tiny-audit");
+        return idx >= 0 ? [{ start: idx, end: idx + "$tiny-audit".length, name: "tiny-audit", manualOnly: false }] : [];
+      },
+      isCjkTriggerContext: () => false,
+      notifyAutocompleteEscape: () => {},
+      getStyle: () => ({ paint: "fg", cjkAutoTrigger: true, showBar: true }),
+      onStyleChange: () => () => {},
+      registerSkin: () => () => {},
+    };
+    const stock = new StockInlineSkillsEditor(
+      { requestRender: () => {}, terminal: { rows: 12, columns: 40 } } as any,
+      { borderColor: (t: string) => t, selectList: {} as any },
+      { matches: () => false } as any,
+      () => mockTheme,
+      handle,
+    );
+    stock.setText("先用 $tiny-audit 检查宽行折行效果");
+    const rendered = withEnv({ NO_COLOR: undefined }, () => stock.render(20));
+    expect(rendered.some((line) => line.includes("\x1b[38;2;99;168;248m"))).toBe(true);
+
+    // Malformed host layout falls back safely to undefined.
+    expect(readEditorVisualLines({ lastWidth: 20, getVisualLayout: () => ({ rows: [{ logicalLine: 5, startCol: 0, length: 1 }] }) }, ["ok"])).toBeUndefined();
+    expect(readEditorVisualLines({ lastWidth: 20, getVisualLayout: () => ({ rows: [{ logicalLine: 0, startCol: 0, length: 2, text: "zz" }] }) }, ["ok"])).toBeUndefined();
+    expect(readEditorVisualLines({ lastWidth: 20, getVisualLayout: () => { throw new Error("boom"); } }, ["ok"])).toBeUndefined();
+  });
+
+  test("selecting a $tiny-audit file via @ autocomplete inserts ./$tiny-audit with zero skill activation while manual $tiny-audit activates once", async () => {
+    const root = createTempDir("pi-inline-b2-");
+    const skillsDir = join(root, "skills");
+    mkdirSync(join(root, "$tiny-audit"), { recursive: true });
+    writeFileSync(join(root, "$tiny-audit-file"), "file-body\n", "utf8");
+    writeFileSync(join(root, "$tiny-audit", "global.d.ts"), "export {};\n", "utf8");
+    const sentinel = "SENTINEL-TINY-AUDIT-BODY-1110";
+    writeSkill(skillsDir, "tiny-audit-file", sentinel);
+
+    const catalog = new SkillCatalog(() => [
+      {
+        name: "skill:tiny-audit-file",
+        description: "Colliding skill",
+        source: "skill",
+        sourceInfo: { path: join(skillsDir, "tiny-audit-file", "SKILL.md"), scope: "project" },
+      } as any,
+    ]);
+    const ctrl = createAutocompleteController(catalog);
+    const combined = new CombinedAutocompleteProvider([], root);
+    const nativeAtProvider = {
+      triggerCharacters: ["@"],
+      async getSuggestions(lines: string[], cursorLine: number, cursorCol: number, opts: { signal: AbortSignal; force?: boolean }) {
+        const line = lines[cursorLine] ?? "";
+        const prefix = line.slice(0, cursorCol);
+        if (prefix === "@tiny-audit-f") {
+          return {
+            prefix,
+            items: [{ value: "@$tiny-audit-file", label: "$tiny-audit-file", trigger: "@" }],
+          };
+        }
+        return combined.getSuggestions(lines, cursorLine, cursorCol, opts);
+      },
+      applyCompletion: combined.applyCompletion.bind(combined),
+    };
+    const wrapped = ctrl.wrap(nativeAtProvider);
+
+    const editor = new Editor(
+      { requestRender: () => {}, terminal: { rows: 12, columns: 60 } } as any,
+      {
+        borderColor: (t: string) => t,
+        selectList: {
+          selectedPrefix: (t: string) => t,
+          selectedText: (t: string) => t,
+          description: (t: string) => t,
+          scrollInfo: (t: string) => t,
+          noMatch: (t: string) => t,
+        },
+      },
+      { paddingX: 1 },
+    );
+    editor.setAutocompleteProvider(wrapped);
+    editor.setText("@tiny-audit-f");
+    editor.handleInput("\t");
+    // Wait for async getSuggestions + selection menu to populate, then accept with Tab.
+    await new Promise((r) => setTimeout(r, 20));
+    if (editor.isShowingAutocomplete()) {
+      editor.handleInput("\t");
+    }
+    const editorInserted = editor.getText().trim();
+    expect(editorInserted).toBe("./$tiny-audit-file");
+
+    const seenRequests: Message[][] = [];
+    const faux = fauxProvider({
+      api: "inline-b2-api",
+      provider: "inline-b2",
+      models: [{ id: "b2-model" }],
+    });
+    faux.setResponses([
+      async (ctx) => { seenRequests.push(ctx.messages); return fauxAssistantMessage("OK-1"); },
+      async (ctx) => { seenRequests.push(ctx.messages); return fauxAssistantMessage("OK-2"); },
+    ]);
+    const registerFaux: ExtensionFactory = (pi) => { pi.registerProvider(faux.provider); };
+    const loader = new DefaultResourceLoader({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      settingsManager: SettingsManager.inMemory(),
+      noExtensions: true,
+      noSkills: true,
+      noThemes: true,
+      noContextFiles: true,
+      noPromptTemplates: true,
+      additionalSkillPaths: [skillsDir],
+      extensionFactories: [registerFaux, inlineSkillsExtension],
+    });
+    await loader.reload();
+
+    const sessionManager = SessionManager.inMemory(root);
+    const { session } = await createAgentSession({
+      cwd: root,
+      agentDir: join(root, "agent"),
+      model: faux.getModel(),
+      thinkingLevel: "off",
+      resourceLoader: loader,
+      sessionManager,
+      settingsManager: SettingsManager.inMemory(),
+      noTools: "all",
+    });
+
+    await session.prompt(editorInserted);
+    const firstUser = extractText(seenRequests[0]!.find((m) => m.role === "user"));
+    expect(firstUser).toBe("./$tiny-audit-file");
+    expect(firstUser.includes(sentinel)).toBe(false);
+    expect(sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === ACTIVATION_ENTRY_TYPE)).toHaveLength(0);
+
+    await session.prompt("Run $tiny-audit-file and $tiny-audit-file");
+    const secondUser = extractText(seenRequests[1]!.filter((m) => m.role === "user").at(-1));
+    expect(secondUser.split(sentinel).length - 1).toBe(1);
+    expect(sessionManager.getBranch().filter((e) => e.type === "custom" && e.customType === ACTIVATION_ENTRY_TYPE)).toHaveLength(1);
+
+    session.dispose();
+  });
+
+  test("real Editor blocks stale cross-token Ctrl+E + Tab acceptance in both skill-to-file and file-to-skill directions", async () => {
+    const catalog = new SkillCatalog(() => [
+      {
+        name: "skill:report-gen",
+        description: "Report generator",
+        source: "skill",
+        sourceInfo: { path: "/skills/report-gen/SKILL.md", scope: "user" },
+      } as any,
+      {
+        name: "skill:report-summary",
+        description: "Report summary",
+        source: "skill",
+        sourceInfo: { path: "/skills/report-summary/SKILL.md", scope: "user" },
+      } as any,
+    ]);
+    const ctrl = createAutocompleteController(catalog);
+    const nativeProvider = {
+      triggerCharacters: ["@"],
+      async getSuggestions(lines: string[], cursorLine: number, cursorCol: number) {
+        const prefix = (lines[cursorLine] ?? "").slice(0, cursorCol);
+        if (prefix.startsWith("@READ")) {
+          return {
+            prefix,
+            items: [
+              { value: "@README.md", label: "README.md", trigger: "@" },
+              { value: "@README.en.md", label: "README.en.md", trigger: "@" },
+            ],
+          };
+        }
+        return null;
+      },
+      applyCompletion(lines: string[], cursorLine: number, cursorCol: number, item: { value: string }, prefix: string) {
+        const line = lines[cursorLine] ?? "";
+        const before = line.slice(0, cursorCol - prefix.length);
+        const after = line.slice(cursorCol);
+        const next = [...lines];
+        next[cursorLine] = `${before}${item.value}${after}`;
+        return { lines: next, cursorLine, cursorCol: before.length + item.value.length };
+      },
+    };
+    const wrapped = ctrl.wrap(nativeProvider);
+
+    const makeEditor = () => {
+      const ed = new Editor(
+        { requestRender: () => {}, terminal: { rows: 12, columns: 60 } } as any,
+        {
+          borderColor: (t: string) => t,
+          selectList: {
+            selectedPrefix: (t: string) => t,
+            selectedText: (t: string) => t,
+            description: (t: string) => t,
+            scrollInfo: (t: string) => t,
+            noMatch: (t: string) => t,
+          },
+        },
+        { paddingX: 1 },
+      );
+      ed.setAutocompleteProvider(wrapped);
+      return ed;
+    };
+
+    // Direction 1: skill menu open on `$rep`, then cursor jumps to end of `$rep @README` via Ctrl+E and hits Tab.
+    const ed1 = makeEditor();
+    ed1.setText("$rep @README");
+    for (let i = 0; i < " @README".length; i++) ed1.handleInput("\x1b[D");
+    ed1.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed1.isShowingAutocomplete()).toBe(true);
+    ed1.handleInput("\x05"); // Ctrl+E to end of line
+    ed1.handleInput("\t");
+    expect(ed1.getText()).toBe("$rep @README");
+
+    // Direction 2a: file menu open on `@README`, then Ctrl+U + `$rep` + Tab leaves `$rep` completely intact.
+    const ed2 = makeEditor();
+    ed2.setText("@README");
+    ed2.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed2.isShowingAutocomplete()).toBe(true);
+    for (const key of ["\x15", "$", "r", "e", "p", "\t"]) ed2.handleInput(key);
+    expect(ed2.getText()).toBe("$rep");
+
+    // Direction 2b: file menu open on `@README`, then Ctrl+E past `$rep` + Tab leaves `@README $rep` completely intact.
+    const ed3 = makeEditor();
+    ed3.setText("@README $rep");
+    for (let i = 0; i < " $rep".length; i++) ed3.handleInput("\x1b[D");
+    ed3.handleInput("\t");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ed3.isShowingAutocomplete()).toBe(true);
+    ed3.handleInput("\x05"); // Ctrl+E to end of line
+    ed3.handleInput("\t");
+    expect(ed3.getText()).toBe("@README $rep");
   });
 });
