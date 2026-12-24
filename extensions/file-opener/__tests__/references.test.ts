@@ -106,17 +106,19 @@ describe("file-opener references", () => {
     ]);
   });
 
-  it("handles inline code spaces, multi-path lists, and rejects shell commands", () => {
+  it("handles inline code spaces and commas as single paths and rejects shell commands", () => {
     expect(scanLeaf("docs/My Design.pdf:3", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "docs/My Design.pdf:3", path: "docs/My Design.pdf", place: { kind: "line", line: 3 } },
     ]);
-    // Regression: filenames containing spaces after an extension must never be split into two wrong paths.
+    // Regression: filenames containing spaces or commas must never split into two wrong paths.
     expect(scanLeaf("docs/notes.md draft.md", "code", "darwin").map((h) => h.ref)).toEqual([
       { origin: "code", raw: "docs/notes.md draft.md", path: "docs/notes.md draft.md" },
     ]);
-    expect(scanLeaf("src/a.ts:1, src/b.ts:2", "code", "darwin").map((h) => h.ref.raw)).toEqual([
-      "src/a.ts:1",
-      "src/b.ts:2",
+    expect(scanLeaf("special/notes.md,appendix.md", "code", "darwin").map((h) => h.ref)).toEqual([
+      { origin: "code", raw: "special/notes.md,appendix.md", path: "special/notes.md,appendix.md" },
+    ]);
+    expect(scanLeaf("My Project/note.md", "code", "darwin").map((h) => h.ref)).toEqual([
+      { origin: "code", raw: "My Project/note.md", path: "My Project/note.md" },
     ]);
     expect(scanLeaf("pnpm test src/main.ts", "code", "darwin")).toEqual([]);
     expect(scanLeaf("echo src/main.ts\n", "code", "darwin")).toEqual([]);

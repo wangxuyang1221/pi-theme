@@ -162,12 +162,19 @@ function validatePathSegments(pathText: string, origin: Origin, platform: NodeJS
   const segments = body.split(sepRe);
   if (segments.some((seg) => seg.length === 0)) return false;
 
-  // Reject unprefixed command invocations like `pnpm test src/main.ts` where spaces appear
-  // before the first path separator, while allowing `docs/My Design.pdf` and `./My Dir/a.ts`.
-  if (origin === "code" && !hasPrefix && segments.length > 1 && /\s/.test(segments[0]!)) {
+  // Reject obvious command invocations (`pnpm test src/main.ts`, `git --stat src/a.ts`) and shell
+  // operators inside inline code, while allowing real paths with spaces (`My Project/note.md`, `docs/My Design.pdf`).
+  if (origin === "code" && /(?:&&|\|\||[;|<>]|\$\()/.test(pathText)) {
     return false;
   }
-  if (origin === "code" && /(?:&&|\|\||[;|<>]|\$\()/.test(pathText)) {
+  if (
+    origin === "code"
+    && !hasPrefix
+    && (
+      /(?:^|\s)--?[A-Za-z]/.test(segments[0]!)
+      || /^(?:pnpm|npm|npx|yarn|bun|node|python3?|pip3?|uv|git|gh|sh|bash|zsh|fish|echo|cat|ls|cd|cp|mv|rm|mkdir|touch|curl|wget|grep|rg|find|sed|awk|chmod|chown|sudo|make|cargo|go|docker|kubectl)\s/.test(segments[0]!)
+    )
+  ) {
     return false;
   }
 
@@ -425,35 +432,8 @@ export function scanLeaf(
     const trimmed = text.trim();
     if (!trimmed || trimmed.length > MAX_CANDIDATE_LENGTH) return [];
 
-    // Multi-path inline code: split only on explicit commas (`src/a.ts, src/b.ts`),
-    // preserving filenames containing spaces like `docs/notes.md draft.md` or `docs/My Design.pdf:3`.
-    if (/[,，]/.test(trimmed)) {
-      const parts: Array<{ raw: string; start: number; end: number }> = [];
-      let cursor = 0;
-      for (const seg of text.split(/[,，]/)) {
-        const leading = seg.length - seg.trimStart().length;
-        const raw = seg.trim();
-        if (raw) {
-          parts.push({ raw, start: cursor + leading, end: cursor + leading + raw.length });
-        }
-        cursor += seg.length + 1;
-      }
-      if (parts.length >= 2) {
-        const parsedAll: Omit<Hit, "leaf">[] = [];
-        let allValid = true;
-        for (const part of parts) {
-          const ref = parseReference(part.raw, "code", platform);
-          if (!ref) {
-            allValid = false;
-            break;
-          }
-          parsedAll.push({ start: part.start, end: part.end, ref });
-        }
-        if (allValid) return parsedAll;
-      }
-    }
-
-    // Single path (may contain spaces or parentheses, e.g. `docs/My Design.pdf`).
+    // Treat each inline-code span strictly as a single path so filenames containing spaces or commas
+    // (e.g. `docs/notes.md draft.md`, `special/notes.md,appendix.md`, `My Project/note.md`) never split into wrong files.
     const single = parseReference(trimmed, "code", platform);
     if (single) {
       return [{ start: trimmedStart, end: trimmedStart + trimmed.length, ref: single }];
