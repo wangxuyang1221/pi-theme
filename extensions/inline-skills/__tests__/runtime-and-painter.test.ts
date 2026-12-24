@@ -808,7 +808,7 @@ describe("composer zero-width mention painter", () => {
     for (const key of ["\x15", "$", "r", "e", "p", "\t"]) ed2.handleInput(key);
     expect(ed2.getText()).toBe("$rep");
 
-    // Direction 2b: file menu open on `@README`, then Ctrl+E past `$rep` + Tab never replaces `$rep` with `README.md`.
+    // Direction 2b: file menu open on `@README`, then Ctrl+E past `$rep` + Tab leaves `@README $rep` completely intact.
     const ed3 = makeEditor();
     ed3.setText("@README $rep");
     for (let i = 0; i < " $rep".length; i++) ed3.handleInput("\x1b[D");
@@ -817,7 +817,6 @@ describe("composer zero-width mention painter", () => {
     expect(ed3.isShowingAutocomplete()).toBe(true);
     ed3.handleInput("\x05"); // Ctrl+E to end of line
     ed3.handleInput("\t");
-    expect(ed3.getText()).toContain("$rep");
-    expect(ed3.getText()).not.toContain("README.md");
+    expect(ed3.getText()).toBe("@README $rep");
   });
 });

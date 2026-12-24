@@ -117,14 +117,15 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
               for (const item of delegated.items) delegatedItems.add(item);
               return delegated;
             }
-            let changed = false;
             const items = delegated.items.map((item) => {
               const protectedItem = protectCollidingAtFileItem(item);
-              if (protectedItem !== item) changed = true;
-              delegatedItems.add(protectedItem);
-              return protectedItem;
+              // Clone items carrying `trigger` so refusing a stale cross-source accept can clear it
+              // without mutating objects cached by the wrapped provider.
+              const ownedItem = protectedItem !== item ? protectedItem : (item.trigger ? { ...item } : item);
+              delegatedItems.add(ownedItem);
+              return ownedItem;
             });
-            return changed ? { ...delegated, items } : delegated;
+            return { ...delegated, items };
           }
 
           if (!options.force && isSuppressedFor(cursorLine, trig)) {
@@ -200,6 +201,9 @@ export function createAutocompleteController(catalog: SkillCatalog): InlineSkill
           } else if (delegatedItems.has(item)) {
             // Never apply a stale delegated item once the cursor moved onto a `$skill` trigger.
             if (activeTrig) {
+              // Clear trigger on our cloned ephemeral item so Pi's Editor.insertCompletion does not
+              // strip the leading `@` or record a bogus `removedTrigger` when refusing the stale item.
+              if (item.trigger) delete (item as { trigger?: string }).trigger;
               return { lines, cursorLine, cursorCol };
             }
             return current.applyCompletion(lines, cursorLine, cursorCol, item, prefix);
