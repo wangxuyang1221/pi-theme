@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -45,7 +45,40 @@ describe("file-opener launch revalidation", () => {
     });
   });
 
-  it("launches once when file identity and settings match, and blocks when file is deleted, changed, or chmodded", async () => {
+  it("allows metadata-only changes but rejects same-size edits after selection", async () => {
+    const file = join(dir, "notes.md");
+    writeFileSync(file, "One\n");
+    // Pin the original mtime so the rewrite is detectable even on coarse filesystems.
+    utimesSync(file, 1_600_000_000, 1_600_000_000);
+    const settings = compileSettings({ version: 1 }, "/cfg.json", 1, false);
+    const info = await inspectTarget(file, scope);
+    if (!info.ok) throw new Error(info.reason);
+    const plan = createOpenPlan({ origin: "plain", raw: "notes.md", path: "notes.md" }, info.value, settings, scope.platform);
+    if (!plan.ok) throw new Error(plan.reason);
+
+    const calls: Invocation[] = [];
+    const activate = () => activatePlan(plan.value, {
+      scope,
+      settings,
+      signal: new AbortController().signal,
+      current: () => true,
+      run: async (call) => {
+        calls.push(call);
+        return { ok: true, value: undefined };
+      },
+    });
+
+    // Like a last-used xattr update, a non-executable mode change preserves mtime.
+    chmodSync(file, 0o600);
+    expect(await activate()).toMatchObject({ ok: true });
+    expect(calls).toHaveLength(1);
+
+    writeFileSync(file, "Two\n");
+    expect(await activate()).toMatchObject({ ok: false, reason: "changed" });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("launches once when file identity and settings match, and blocks when file is deleted, changed, or made executable", async () => {
     const file = join(dir, "main.ts");
     writeFileSync(file, "export const v = 1;\n", "utf8");
     const settings = compileSettings({ version: 1 }, "/cfg.json", 1, false);
@@ -98,7 +131,7 @@ describe("file-opener launch revalidation", () => {
     expect(changedRes).toMatchObject({ ok: false, reason: "changed" });
     expect(calls.length).toBe(1);
 
-    // Re-inspect then chmod +x -> access changes from view -> editorOnly -> blocked for system!
+    // An execute bit must still block activation after selection.
     const info2 = await inspectTarget(file, scope);
     expect(info2.ok).toBe(true);
     if (!info2.ok) return;
@@ -114,7 +147,7 @@ describe("file-opener launch revalidation", () => {
       current: () => true,
       run,
     });
-    expect(chmodRes.ok).toBe(false);
+    expect(chmodRes).toMatchObject({ ok: false, reason: "unsafe" });
     expect(calls.length).toBe(1);
 
     // Delete file -> missing, 0 launches.

@@ -280,7 +280,7 @@ export function bindScreens(
     const actionKey = plan.action.kind === "uri"
       ? `uri:${plan.action.url}`
       : `exec:${plan.action.exe}\0${plan.action.argv.join("\0")}`;
-    return `${plan.revision}\0${plan.file.real}\0${plan.file.id.dev}:${plan.file.id.ino}:${plan.file.id.ctimeNs}:${plan.file.id.size}\0${actionKey}`;
+    return `${plan.revision}\0${plan.file.real}\0${plan.file.id.dev}:${plan.file.id.ino}:${plan.file.id.mtimeNs}:${plan.file.id.size}\0${actionKey}`;
   };
 
   const issue = (owner: Markdown, plan: OpenPlan): string | undefined => {

@@ -10,7 +10,7 @@ function makeFile(real: string, access: "view" | "editorOnly" = "view"): FileInf
   return {
     absolute: real,
     real,
-    id: { dev: 1n, ino: 10n, ctimeNs: 100n, size: 50n },
+    id: { dev: 1n, ino: 10n, mtimeNs: 100n, size: 50n },
     access,
   };
 }

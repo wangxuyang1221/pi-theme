@@ -76,7 +76,8 @@ export interface Scope {
 export interface FileId {
   readonly dev: bigint;
   readonly ino: bigint;
-  readonly ctimeNs: bigint;
+  /** Opening a document can update its last-used metadata and ctime without changing its contents. */
+  readonly mtimeNs: bigint;
   readonly size: bigint;
 }
 
