@@ -171,13 +171,18 @@ describe("bundled jiti virtual module isolation and lazy deferred chunks", () =>
 
     antigravityFactory(fakePi);
 
-    // Empty session_start must NOT eagerly load dist/deferred.cjs.
+    // Pi seeds fresh sessions (including --no-session) with metadata entries before session_start.
+    // Metadata-only entries must NOT eagerly load dist/deferred.cjs.
+    const metadataOnlyEntries = [
+      { type: "model_change", id: "e1", parentId: null, timestamp: "2026-01-01T00:00:00Z", provider: "openai-codex", modelId: "gpt-5.4" },
+      { type: "thinking_level_change", id: "e2", parentId: "e1", timestamp: "2026-01-01T00:00:00Z", thinkingLevel: "medium" },
+    ];
     const emptyCtx = {
       mode: "tui",
       cwd: repoRoot,
       model: undefined,
       isIdle: () => true,
-      sessionManager: { buildContextEntries: () => [], getCwd: () => repoRoot },
+      sessionManager: { buildContextEntries: () => metadataOnlyEntries, getCwd: () => repoRoot },
       ui: {
         theme: { name: "antigravity-pi", fg: (_c: string, t: string) => t, bold: (t: string) => t },
         getTheme: () => undefined,

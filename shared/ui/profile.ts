@@ -4,6 +4,7 @@ import {
   createEditToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
+  sessionEntryToContextMessages,
   type ExtensionAPI,
   type ExtensionContext,
   type KeybindingsManager,
@@ -58,7 +59,10 @@ function hasSessionHistory(ctx: ExtensionContext): boolean {
   if (ctx.mode !== "tui") return false;
   try {
     const entries = ctx.sessionManager?.buildContextEntries?.();
-    return Array.isArray(entries) && entries.length > 0;
+    if (!Array.isArray(entries) || entries.length === 0) return false;
+    // Pi seeds fresh sessions (including --no-session) with metadata entries like
+    // model_change and thinking_level_change; only actual context messages need deferred tools.
+    return entries.some((entry) => sessionEntryToContextMessages(entry).length > 0);
   } catch {
     return true;
   }
