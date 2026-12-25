@@ -16,9 +16,7 @@ if (hasDeferred && !existsSync(deferredEntryFile)) {
 
 /** Wrap esbuild CJS output so host packages are injected from the ESM shim instead of native require(). */
 function wrapCjsModule(code, withChunkLoader) {
-  const params = withChunkLoader
-    ? "__piHost,__baseRequire,__loadChunk,__filename,__dirname"
-    : "__piHost,__baseRequire,__filename,__dirname";
+  const params = withChunkLoader ? "__piHost,__baseRequire,__loadChunk" : "__piHost,__baseRequire";
   return [
     `module.exports=function(${params}){`,
     "const require=(id)=>Object.prototype.hasOwnProperty.call(__piHost,id)?__piHost[id]:__baseRequire(id);",
@@ -114,11 +112,7 @@ const hostEntries = sortedHosts.map((specifier, index) => `${JSON.stringify(spec
 
 const shimLines = [
   'import { createRequire } from "node:module";',
-  'import { dirname } from "node:path";',
-  'import { fileURLToPath } from "node:url";',
   ...hostImports,
-  "const __file = fileURLToPath(import.meta.url);",
-  "const __dir = dirname(__file);",
   "const __req = createRequire(import.meta.url);",
   `const __host = { ${hostEntries.join(", ")} };`,
 ];
@@ -126,11 +120,11 @@ const shimLines = [
 if (hasDeferred) {
   shimLines.push(
     "const __chunks = Object.create(null);",
-    "const __loadChunk = (id) => __chunks[id] ?? (__chunks[id] = __req(id)(__host, __req, __file, __dir));",
-    'const __mod = __req("./runtime.cjs")(__host, __req, __loadChunk, __file, __dir);',
+    "const __loadChunk = (id) => __chunks[id] ?? (__chunks[id] = __req(id)(__host, __req));",
+    'const __mod = __req("./runtime.cjs")(__host, __req, __loadChunk);',
   );
 } else {
-  shimLines.push('const __mod = __req("./runtime.cjs")(__host, __req, __file, __dir);');
+  shimLines.push('const __mod = __req("./runtime.cjs")(__host, __req);');
 }
 
 shimLines.push("export default __mod.default;");

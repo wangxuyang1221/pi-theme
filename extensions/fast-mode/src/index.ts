@@ -18,7 +18,6 @@ import {
   CATALOG_STORE_MAX_PARTITIONS,
   CatalogManager,
   CatalogSnapshotStore,
-  isOfflineMode,
   type CatalogOutcome,
   type VerifiedSubscriptionRoute,
 } from "./catalog.js";
@@ -26,7 +25,6 @@ import { loadDeferred } from "./deferred-entry.js";
 import { isActiveTier, parseCliServiceTier, parseCommandTier, resolvePolicy, tightenCap } from "./policy.js";
 import type { RequestController } from "./request.js";
 import { loadFastModeSettings, saveFastModeDesired, type SettingsStoreOptions } from "./settings.js";
-import { maybeBuildSpeculativeCodexRoute, type SpeculativePrefetchOptions } from "./speculative.js";
 
 const INTERACTIVE_SLOW_HINT_MS = 1_500;
 const SESSION_REPLACEMENT_REASONS: ReadonlySet<string> = new Set(["new", "resume", "fork"]);
@@ -50,7 +48,6 @@ export interface FastModeExtensionOptions {
   isOffline?: () => boolean;
   builtinProvidersLoader?: () => ReturnType<typeof import("@earendil-works/pi-ai/providers/all").builtinProviders>;
   getStdoutColumns?: () => number | undefined;
-  speculative?: SpeculativePrefetchOptions;
 }
 
 function capKey(partitionKey: string, modelId: string): string {
@@ -97,7 +94,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
     const sessionCaps = new Map<string, ServiceTier>();
     const listeners = new Set<() => void>();
     const slowHintCleanups = new Set<() => void>();
-    let speculativeRoute: VerifiedSubscriptionRoute | undefined;
 
     const effectiveDesired = (): ServiceTier => cliOverride ?? persistedDesired;
 
@@ -163,13 +159,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         return catalog.resolveRoute(model, ctx.modelRegistry);
       },
     });
-
-    function discardSpeculative(): void {
-      if (!speculativeRoute) return;
-      const stale = speculativeRoute;
-      speculativeRoute = undefined;
-      catalog.invalidatePartition(stale.partitionKey);
-    }
 
     const handle: SpeedHandleV1 = {
       protocol: 1,
@@ -255,7 +244,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         || !catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry)
         || !getRequestController().ensureInstalledForProvider(model.provider)
       ) {
-        discardSpeculative();
         if (myEpoch === sessionEpoch) {
           currentRoute = undefined;
           catalog.setActivePartition(null);
@@ -265,34 +253,18 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       }
 
       const route = await catalog.resolveRoute(model, ctx.modelRegistry);
-      if (myEpoch !== sessionEpoch) {
-        discardSpeculative();
-        return { status: "stale" };
-      }
+      if (myEpoch !== sessionEpoch) return { status: "stale" };
 
       const selectedNow = activeCtx?.model;
       if (!selectedNow || !isSameModel(selectedNow, model)) {
-        discardSpeculative();
         return { status: "stale" };
       }
 
       if (!route) {
-        discardSpeculative();
         currentRoute = undefined;
         catalog.setActivePartition(null);
         recomputeAndPublish();
         return { status: "ineligible" };
-      }
-
-      if (speculativeRoute) {
-        if (
-          speculativeRoute.partitionKey === route.partitionKey
-          && speculativeRoute.accessToken === route.accessToken
-        ) {
-          speculativeRoute = undefined;
-        } else {
-          discardSpeculative();
-        }
       }
 
       currentRoute = route;
@@ -672,7 +644,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
 
     pi.on("session_shutdown", (event: SessionShutdownEvent | undefined) => {
       sessionEpoch += 1;
-      speculativeRoute = undefined;
       for (const cleanup of [...slowHintCleanups]) {
         cleanup();
       }
@@ -696,30 +667,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       sessionCaps.clear();
       activeCtx = undefined;
     });
-
-    const hasInjectedTestDeps = Boolean(
-      options.settings
-      || options.fetchImpl
-      || options.now
-      || options.isOffline
-      || options.builtinProvidersLoader
-      || options.getStdoutColumns,
-    );
-    const shouldSpeculate = options.speculative?.enabled !== undefined
-      ? options.speculative.enabled
-      : !hasInjectedTestDeps;
-    if (shouldSpeculate) {
-      const candidate = maybeBuildSpeculativeCodexRoute({
-        store: catalogStore,
-        initialSettings,
-        isOffline: options.isOffline ?? isOfflineMode,
-        options: options.speculative,
-      });
-      if (candidate) {
-        speculativeRoute = candidate;
-        catalog.startSpeculativePrefetch(candidate);
-      }
-    }
   };
 }
 
