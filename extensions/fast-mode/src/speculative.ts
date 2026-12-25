@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
@@ -47,6 +47,47 @@ export interface SpeculativePrefetchOptions {
   readonly agentDir?: string;
   readonly cwd?: string;
   readonly nowWallMs?: () => number;
+  readonly selfPackageDir?: string;
+}
+
+const MAX_INSPECTED_BUNDLE_BYTES = 512 * 1024;
+const PROVIDER_REGISTRATION_RE = /\bregister(?:Native)?Provider\b/;
+
+function resolveSelfPackageDir(override?: string): string | undefined {
+  if (override) return override;
+  // Built dist/runtime.cjs receives __dirname pointing to `<pkg>/dist`.
+  if (typeof __dirname === "string" && __dirname.length > 0) {
+    return resolve(__dirname, "..");
+  }
+  return undefined;
+}
+
+function safeRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+function readBoundedFile(path: string): string | undefined {
+  try {
+    const st = statSync(path);
+    if (!st.isFile() || st.size > MAX_INSPECTED_BUNDLE_BYTES) return undefined;
+    return readFileSync(path, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
+function hasManifestExtensions(dir: string): boolean {
+  const manifest = readOptionalJsonObject(join(dir, "package.json"));
+  if (manifest.status === "invalid") return true;
+  if (manifest.status === "ok" && isPlainRecord(manifest.value.pi)) {
+    const exts = manifest.value.pi.extensions;
+    if (Array.isArray(exts) && exts.length > 0) return true;
+  }
+  return false;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -102,11 +143,13 @@ function isLoadableExtensionFilename(name: string): boolean {
 }
 
 /**
- * Mirrors Pi's `discoverExtensionsInDir` so any loadable extension in `<agentDir>/extensions`
- * or `<cwd>/.pi/extensions` blocks speculative prefetch while ignoring non-extension files.
+ * Mirrors Pi's `discoverExtensionsInDir` (including root `package.json` `pi.extensions`)
+ * so any loadable extension in `<agentDir>/extensions` or `<cwd>/.pi/extensions` blocks
+ * speculative prefetch while ignoring non-extension files.
  */
 function hasDiscoverableExtensionsInDir(dir: string): boolean {
   if (!existsSync(dir)) return false;
+  if (hasManifestExtensions(dir)) return true;
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
@@ -134,18 +177,19 @@ function hasDiscoverableExtensionsInDir(dir: string): boolean {
       if (existsSync(join(entryPath, "index.ts")) || existsSync(join(entryPath, "index.js"))) {
         return true;
       }
-      const manifest = readOptionalJsonObject(join(entryPath, "package.json"));
-      if (manifest.status === "invalid") return true;
-      if (manifest.status === "ok" && isPlainRecord(manifest.value.pi)) {
-        const exts = manifest.value.pi.extensions;
-        if (Array.isArray(exts) && exts.length > 0) return true;
+      if (hasManifestExtensions(entryPath)) {
+        return true;
       }
     }
   }
   return false;
 }
 
-function isKnownSafePackageEntry(entry: unknown, baseDir: string): boolean {
+function isKnownSafePackageEntry(
+  entry: unknown,
+  baseDir: string,
+  selfRealDir: string | undefined,
+): boolean {
   if (typeof entry !== "string" || entry.trim().length === 0) return false;
   const raw = entry.trim();
   // Reject non-local specs (npm:/git:/https:) because their installed contents are not verified locally.
@@ -157,15 +201,44 @@ function isKnownSafePackageEntry(entry: unknown, baseDir: string): boolean {
   if (typeof pkgName !== "string" || !SAFE_COMPANION_PACKAGES.has(pkgName)) {
     return false;
   }
+  // Require explicit single-entry `pi.extensions: ["./dist/index.js"]` so Pi never falls back
+  // to convention-based `<pkg>/extensions/` discovery, and also verify `<pkg>/extensions/` is clear.
   const piField = manifest.value.pi;
-  if (piField !== undefined) {
-    if (!isPlainRecord(piField)) return false;
-    const exts = piField.extensions;
-    if (exts !== undefined) {
-      if (!Array.isArray(exts)) return false;
-      if (exts.length > 1 || (exts.length === 1 && exts[0] !== "./dist/index.js")) {
-        return false;
-      }
+  if (!isPlainRecord(piField)) return false;
+  const exts = piField.extensions;
+  if (!Array.isArray(exts) || exts.length !== 1 || exts[0] !== "./dist/index.js") {
+    return false;
+  }
+  if (hasDiscoverableExtensionsInDir(join(resolvedDir, "extensions"))) {
+    return false;
+  }
+
+  // Verify the built dist/ artifacts rather than trusting package.json metadata alone.
+  const distPkg = readOptionalJsonObject(join(resolvedDir, "dist", "package.json"));
+  if (distPkg.status !== "ok" || Object.keys(distPkg.value).length !== 0) {
+    return false;
+  }
+  const indexSrc = readBoundedFile(join(resolvedDir, "dist", "index.js"));
+  const runtimeSrc = readBoundedFile(join(resolvedDir, "dist", "runtime.cjs"));
+  if (!indexSrc || !runtimeSrc) return false;
+  if (PROVIDER_REGISTRATION_RE.test(indexSrc) || PROVIDER_REGISTRATION_RE.test(runtimeSrc)) {
+    return false;
+  }
+
+  if (pkgName === "fast-mode") {
+    // Only the exact running fast-mode package directory may match "fast-mode".
+    const entryRealDir = safeRealpath(resolvedDir);
+    if (!selfRealDir || !entryRealDir || entryRealDir !== selfRealDir) {
+      return false;
+    }
+    return true;
+  }
+
+  const deferredPath = join(resolvedDir, "dist", "deferred.cjs");
+  if (existsSync(deferredPath)) {
+    const deferredSrc = readBoundedFile(deferredPath);
+    if (!deferredSrc || PROVIDER_REGISTRATION_RE.test(deferredSrc)) {
+      return false;
     }
   }
   return true;
@@ -174,6 +247,7 @@ function isKnownSafePackageEntry(entry: unknown, baseDir: string): boolean {
 function hasUnknownConfiguredExtensionsOrPackages(
   settingsObj: Record<string, unknown>,
   baseDir: string,
+  selfRealDir: string | undefined,
 ): boolean {
   if (settingsObj.extensions !== undefined) {
     if (!Array.isArray(settingsObj.extensions) || settingsObj.extensions.length > 0) {
@@ -185,7 +259,7 @@ function hasUnknownConfiguredExtensionsOrPackages(
       return true;
     }
     for (const pkg of settingsObj.packages) {
-      if (!isKnownSafePackageEntry(pkg, baseDir)) {
+      if (!isKnownSafePackageEntry(pkg, baseDir, selfRealDir)) {
         return true;
       }
     }
@@ -224,10 +298,13 @@ export function maybeBuildSpeculativeCodexRoute(params: {
   if (globalSettings.value.defaultProvider !== "openai-codex") return undefined;
   const rawDefaultModel = globalSettings.value.defaultModel;
   if (typeof rawDefaultModel !== "string" || rawDefaultModel.trim().length === 0) return undefined;
+  const selfPackageDir = resolveSelfPackageDir(options?.selfPackageDir);
+  const selfRealDir = selfPackageDir ? safeRealpath(selfPackageDir) : undefined;
+
   if (Array.isArray(globalSettings.value.enabledModels) && globalSettings.value.enabledModels.length > 0) {
     return undefined;
   }
-  if (hasUnknownConfiguredExtensionsOrPackages(globalSettings.value, agentDir)) {
+  if (hasUnknownConfiguredExtensionsOrPackages(globalSettings.value, agentDir, selfRealDir)) {
     return undefined;
   }
 
@@ -239,7 +316,7 @@ export function maybeBuildSpeculativeCodexRoute(params: {
       pv.defaultProvider !== undefined
       || pv.defaultModel !== undefined
       || (Array.isArray(pv.enabledModels) && pv.enabledModels.length > 0)
-      || hasUnknownConfiguredExtensionsOrPackages(pv, join(cwd, ".pi"))
+      || hasUnknownConfiguredExtensionsOrPackages(pv, join(cwd, ".pi"), selfRealDir)
     ) {
       return undefined;
     }

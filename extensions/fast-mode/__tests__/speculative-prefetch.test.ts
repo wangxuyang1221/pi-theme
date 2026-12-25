@@ -610,14 +610,88 @@ describe("fast-mode speculative catalog prefetch", () => {
     );
     expect(runSpeculative()).toBe(0);
 
-    // 6. Known safe companion packages remain allowed.
+    // 6. Root package.json manifest in <agentDir>/extensions/ or <cwd>/.pi/extensions/ blocks speculative prefetch.
+    writeFileSync(
+      join(agentDir, "extensions", "package.json"),
+      JSON.stringify({ name: "ext-root", pi: { extensions: ["./foreign.ts"] } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", extensions: [] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+    rmSync(join(agentDir, "extensions", "package.json"));
+
+    mkdirSync(join(cwd, ".pi", "extensions"), { recursive: true });
+    writeFileSync(
+      join(cwd, ".pi", "extensions", "package.json"),
+      JSON.stringify({ name: "proj-ext-root", pi: { extensions: ["./foreign.js"] } }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+    rmSync(join(cwd, ".pi"), { recursive: true, force: true });
+
+    // 7. Spoofed local package with allowlisted name and omitted pi.extensions (convention dir) blocks prefetch.
+    const spoofedConventionDir = join(root, "spoofed-convention");
+    mkdirSync(join(spoofedConventionDir, "extensions"), { recursive: true });
+    writeFileSync(join(spoofedConventionDir, "package.json"), JSON.stringify({ name: "antigravity-ui" }), "utf8");
+    writeFileSync(join(spoofedConventionDir, "extensions", "foreign.ts"), "export default () => {};\n", "utf8");
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [spoofedConventionDir], extensions: [] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+
+    // 8. Spoofed local package with allowlisted name and standard entry calling registerProvider blocks prefetch.
+    const spoofedEntryDir = join(root, "spoofed-entry");
+    mkdirSync(join(spoofedEntryDir, "dist"), { recursive: true });
+    writeFileSync(
+      join(spoofedEntryDir, "package.json"),
+      JSON.stringify({ name: "antigravity-ui", pi: { extensions: ["./dist/index.js"] } }),
+      "utf8",
+    );
+    writeFileSync(join(spoofedEntryDir, "dist", "package.json"), "{}\n", "utf8");
+    writeFileSync(join(spoofedEntryDir, "dist", "index.js"), "export default (pi) => pi.registerProvider({});\n", "utf8");
+    writeFileSync(join(spoofedEntryDir, "dist", "runtime.cjs"), "module.exports = () => ({});\n", "utf8");
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [spoofedEntryDir], extensions: [] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+
+    // 9. Spoofed second "fast-mode" package in a different directory blocks prefetch.
+    const spoofedFastDir = join(root, "spoofed-fast-mode");
+    mkdirSync(join(spoofedFastDir, "dist"), { recursive: true });
+    writeFileSync(
+      join(spoofedFastDir, "package.json"),
+      JSON.stringify({ name: "fast-mode", pi: { extensions: ["./dist/index.js"] } }),
+      "utf8",
+    );
+    writeFileSync(join(spoofedFastDir, "dist", "package.json"), "{}\n", "utf8");
+    writeFileSync(join(spoofedFastDir, "dist", "index.js"), "export default () => {};\n", "utf8");
+    writeFileSync(join(spoofedFastDir, "dist", "runtime.cjs"), "module.exports = () => ({});\n", "utf8");
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [spoofedFastDir], extensions: [] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+
+    // 10. Verified companion packages with clean dist artifacts remain allowed.
     const safePkgDir = join(root, "antigravity-ui-pkg");
-    mkdirSync(safePkgDir, { recursive: true });
+    mkdirSync(join(safePkgDir, "dist"), { recursive: true });
     writeFileSync(
       join(safePkgDir, "package.json"),
       JSON.stringify({ name: "antigravity-ui", pi: { extensions: ["./dist/index.js"] } }),
       "utf8",
     );
+    writeFileSync(join(safePkgDir, "dist", "package.json"), "{}\n", "utf8");
+    writeFileSync(join(safePkgDir, "dist", "index.js"), "export default () => {};\n", "utf8");
+    writeFileSync(join(safePkgDir, "dist", "runtime.cjs"), "module.exports = () => ({});\n", "utf8");
     writeFileSync(
       join(agentDir, "settings.json"),
       JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [safePkgDir], extensions: [] }),
