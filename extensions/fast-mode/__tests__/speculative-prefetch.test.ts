@@ -549,4 +549,80 @@ describe("fast-mode speculative catalog prefetch", () => {
     // Confirm baseline valid setup still prefetches once all blockers are removed.
     expect(runCase({})).toBe(1);
   });
+
+  test("blocks speculative prefetch when any unknown extension or package could claim openai-codex", () => {
+    const token = makeCodexJwt();
+    writeValidDefaultSetup(token);
+
+    const runSpeculative = () => {
+      let fetches = 0;
+      const pi = makeFakePi();
+      createFastModeExtension({
+        settings: { getConfigPath: () => join(agentDir, "fast-mode.json") },
+        fetchImpl: async () => {
+          fetches += 1;
+          return new Response(JSON.stringify({ models: [] }), { status: 200 });
+        },
+        now: () => nowMono,
+        isOffline: () => false,
+        speculative: { enabled: true, argv: [], isTTY: true, agentDir, cwd, nowWallMs: () => nowWall },
+      })(pi as never);
+      return fetches;
+    };
+
+    // 1. Non-extension leftovers in <agentDir>/extensions/ (e.g. config.json / .DS_Store) stay allowed.
+    mkdirSync(join(agentDir, "extensions", "legacy-config-only"), { recursive: true });
+    writeFileSync(join(agentDir, "extensions", ".DS_Store"), "", "utf8");
+    writeFileSync(join(agentDir, "extensions", "legacy-config-only", "config.json"), "{}", "utf8");
+    expect(runSpeculative()).toBe(1);
+
+    // 2. Direct loadable extension in <agentDir>/extensions/ blocks speculative prefetch.
+    writeFileSync(join(agentDir, "extensions", "foreign-provider.ts"), "export default () => {};\n", "utf8");
+    expect(runSpeculative()).toBe(0);
+    rmSync(join(agentDir, "extensions", "foreign-provider.ts"));
+
+    // 3. Subdirectory extension in <cwd>/.pi/extensions/ blocks speculative prefetch.
+    mkdirSync(join(cwd, ".pi", "extensions", "custom-provider"), { recursive: true });
+    writeFileSync(join(cwd, ".pi", "extensions", "custom-provider", "index.js"), "export default () => {};\n", "utf8");
+    expect(runSpeculative()).toBe(0);
+    rmSync(join(cwd, ".pi"), { recursive: true, force: true });
+
+    // 4. Configured settings.extensions blocks speculative prefetch.
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", extensions: ["./foreign.ts"] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+
+    // 5. Unknown third-party package in settings.packages blocks speculative prefetch.
+    const foreignPkgDir = join(root, "foreign-provider-pkg");
+    mkdirSync(foreignPkgDir, { recursive: true });
+    writeFileSync(
+      join(foreignPkgDir, "package.json"),
+      JSON.stringify({ name: "foreign-codex-provider", pi: { extensions: ["./dist/index.js"] } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [foreignPkgDir] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(0);
+
+    // 6. Known safe companion packages remain allowed.
+    const safePkgDir = join(root, "antigravity-ui-pkg");
+    mkdirSync(safePkgDir, { recursive: true });
+    writeFileSync(
+      join(safePkgDir, "package.json"),
+      JSON.stringify({ name: "antigravity-ui", pi: { extensions: ["./dist/index.js"] } }),
+      "utf8",
+    );
+    writeFileSync(
+      join(agentDir, "settings.json"),
+      JSON.stringify({ defaultProvider: "openai-codex", defaultModel: "gpt-5.4", packages: [safePkgDir], extensions: [] }),
+      "utf8",
+    );
+    expect(runSpeculative()).toBe(1);
+  });
 });

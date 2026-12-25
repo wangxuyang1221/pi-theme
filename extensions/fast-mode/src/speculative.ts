@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import {
   CODEX_BASE_URL,
@@ -26,6 +26,18 @@ const SAFE_BOOLEAN_FLAGS: ReadonlySet<string> = new Set([
 const SAFE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--thinking",
   "--use-theme",
+]);
+
+// Known companion packages guaranteed not to register or override `openai-codex` providers.
+// Any other configured package or extension fails closed so speculative prefetch never
+// fires before a third-party provider extension can claim `openai-codex`.
+const SAFE_COMPANION_PACKAGES: ReadonlySet<string> = new Set([
+  "fast-mode",
+  "inline-skills",
+  "antigravity-ui",
+  "claude-code-ui",
+  "codex-ui",
+  "file-opener",
 ]);
 
 export interface SpeculativePrefetchOptions {
@@ -85,6 +97,102 @@ function hasCustomCodexProviderOverride(path: string): boolean {
   return Object.hasOwn(providers, "openai-codex") && providers["openai-codex"] !== undefined;
 }
 
+function isLoadableExtensionFilename(name: string): boolean {
+  return name.endsWith(".ts") || name.endsWith(".js");
+}
+
+/**
+ * Mirrors Pi's `discoverExtensionsInDir` so any loadable extension in `<agentDir>/extensions`
+ * or `<cwd>/.pi/extensions` blocks speculative prefetch while ignoring non-extension files.
+ */
+function hasDiscoverableExtensionsInDir(dir: string): boolean {
+  if (!existsSync(dir)) return false;
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return true;
+  }
+  for (const entry of entries) {
+    const entryPath = join(dir, entry.name);
+    let isFile = entry.isFile();
+    let isDir = entry.isDirectory();
+    if (entry.isSymbolicLink()) {
+      try {
+        const st = statSync(entryPath);
+        isFile = st.isFile();
+        isDir = st.isDirectory();
+      } catch {
+        // Broken symlink cannot load an extension, ignore.
+        continue;
+      }
+    }
+    if (isFile && isLoadableExtensionFilename(entry.name)) {
+      return true;
+    }
+    if (isDir) {
+      if (existsSync(join(entryPath, "index.ts")) || existsSync(join(entryPath, "index.js"))) {
+        return true;
+      }
+      const manifest = readOptionalJsonObject(join(entryPath, "package.json"));
+      if (manifest.status === "invalid") return true;
+      if (manifest.status === "ok" && isPlainRecord(manifest.value.pi)) {
+        const exts = manifest.value.pi.extensions;
+        if (Array.isArray(exts) && exts.length > 0) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isKnownSafePackageEntry(entry: unknown, baseDir: string): boolean {
+  if (typeof entry !== "string" || entry.trim().length === 0) return false;
+  const raw = entry.trim();
+  // Reject non-local specs (npm:/git:/https:) because their installed contents are not verified locally.
+  if (/^(?:npm:|git:|https?:|ssh:|github:)/i.test(raw)) return false;
+  const resolvedDir = isAbsolute(raw) ? raw : resolve(baseDir, raw);
+  const manifest = readOptionalJsonObject(join(resolvedDir, "package.json"));
+  if (manifest.status !== "ok") return false;
+  const pkgName = manifest.value.name;
+  if (typeof pkgName !== "string" || !SAFE_COMPANION_PACKAGES.has(pkgName)) {
+    return false;
+  }
+  const piField = manifest.value.pi;
+  if (piField !== undefined) {
+    if (!isPlainRecord(piField)) return false;
+    const exts = piField.extensions;
+    if (exts !== undefined) {
+      if (!Array.isArray(exts)) return false;
+      if (exts.length > 1 || (exts.length === 1 && exts[0] !== "./dist/index.js")) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function hasUnknownConfiguredExtensionsOrPackages(
+  settingsObj: Record<string, unknown>,
+  baseDir: string,
+): boolean {
+  if (settingsObj.extensions !== undefined) {
+    if (!Array.isArray(settingsObj.extensions) || settingsObj.extensions.length > 0) {
+      return true;
+    }
+  }
+  if (settingsObj.packages !== undefined) {
+    if (!Array.isArray(settingsObj.packages)) {
+      return true;
+    }
+    for (const pkg of settingsObj.packages) {
+      if (!isKnownSafePackageEntry(pkg, baseDir)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * Conservatively pre-verify whether an interactive startup is guaranteed to target the
  * official default `openai-codex` ChatGPT OAuth route so the read-only catalog GET can
@@ -119,6 +227,9 @@ export function maybeBuildSpeculativeCodexRoute(params: {
   if (Array.isArray(globalSettings.value.enabledModels) && globalSettings.value.enabledModels.length > 0) {
     return undefined;
   }
+  if (hasUnknownConfiguredExtensionsOrPackages(globalSettings.value, agentDir)) {
+    return undefined;
+  }
 
   const projectSettings = readOptionalJsonObject(join(cwd, ".pi", "settings.json"));
   if (projectSettings.status === "invalid") return undefined;
@@ -128,9 +239,17 @@ export function maybeBuildSpeculativeCodexRoute(params: {
       pv.defaultProvider !== undefined
       || pv.defaultModel !== undefined
       || (Array.isArray(pv.enabledModels) && pv.enabledModels.length > 0)
+      || hasUnknownConfiguredExtensionsOrPackages(pv, join(cwd, ".pi"))
     ) {
       return undefined;
     }
+  }
+
+  if (
+    hasDiscoverableExtensionsInDir(join(agentDir, "extensions"))
+    || hasDiscoverableExtensionsInDir(join(cwd, ".pi", "extensions"))
+  ) {
+    return undefined;
   }
 
   if (
