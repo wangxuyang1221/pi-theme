@@ -29,7 +29,10 @@
     "service-tier"
   ],
   "files": [
-    "dist/index.js"
+    "dist/index.js",
+    "dist/package.json",
+    "dist/runtime.cjs",
+    "dist/deferred.cjs"
   ],
   "pi": {
     "extensions": [
@@ -37,7 +40,7 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --packages=external --target=node22 --outfile=dist/index.js",
+    "build": "node ../../scripts/build-extension.mjs",
     "prepack": "pnpm run build"
   }
 }

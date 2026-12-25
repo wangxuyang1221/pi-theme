@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 import subprocess
 import sys
@@ -37,6 +38,14 @@ COMBINED = {
     'combined-antigravity': ('antigravity-ui', 'inline-skills', 'fast-mode'),
     'combined-antigravity-reverse': ('fast-mode', 'inline-skills', 'antigravity-ui'),
 }
+CATALOG_STARTUP = {
+    'catalog-startup': ('fast-mode',),
+    'catalog-startup-combined': ('inline-skills', 'fast-mode', 'antigravity-ui', 'file-opener'),
+    'catalog-startup-override': ('fast-mode',),
+    'catalog-startup-offline': ('fast-mode',),
+    'catalog-startup-observed': ('fast-mode',),
+    'catalog-startup-foreign': ('fast-mode',),
+}
 CASES = {
     'offline': ('fast-mode',),
     'stock': ('fast-mode',),
@@ -61,6 +70,7 @@ CASES = {
     'catalog-retry-success': ('fast-mode',),
     'catalog-retry-failure': ('fast-mode',),
     'catalog-auto-recovery': ('fast-mode',),
+    **CATALOG_STARTUP,
     **COMBINED,
 }
 SOL, ASTRA, PLAIN = 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-plain'
@@ -90,7 +100,7 @@ def doctor():
     if set(host['versions'].values()) != {PI_VERSION}:
         raise RuntimeError(f'Fast Mode acceptance needs the Pi {PI_VERSION} host and adapters')
     plugins = {}
-    for name in ('fast-mode', 'inline-skills', *THEMES):
+    for name in ('fast-mode', 'inline-skills', 'file-opener', *THEMES):
         path = REPO / 'extensions' / name
         manifest = json.loads((path / 'package.json').read_text())
         resources = manifest['pi']
@@ -100,9 +110,10 @@ def doctor():
         for entry in resources['extensions'] + expected_themes:
             if not (path / entry).is_file():
                 raise FileNotFoundError(f'{name}: {entry} is missing; run pnpm run build')
+        digests = {file: hashlib.sha256((path / file).read_bytes()).hexdigest() for file in manifest['files']}
         plugins[name] = {
             'resources': resources, 'dependencies': manifest.get('dependencies', {}),
-            'sha256': hashlib.sha256((path / 'dist/index.js').read_bytes()).hexdigest(),
+            'sha256': digests['dist/index.js'], 'filesSha256': digests,
         }
     return {'host': host, 'plugins': plugins}
 
@@ -138,6 +149,7 @@ class Journey(PtyJourney):
         self.root = self.evidence / old_root.name
         self.env = {key: value.replace(str(old_root), str(self.root)) for key, value in self.env.items()}
         self.case = case
+        self.plugins = health['plugins']
         self.agent = self.root / 'agent'
         self.config = self.agent / 'fast-mode.json'
         self.host = ['node', '--import', str(BASE / 'transport.mjs'), health['host']['cli']]
@@ -179,6 +191,9 @@ class Journey(PtyJourney):
             with tarfile.open(tarball) as archive:
                 archive.extractall(destination, filter='data')
             package = destination / 'package'
+            self.check(all(hashlib.sha256((package / file).read_bytes()).hexdigest() == sha
+                           for file, sha in self.plugins[name]['filesSha256'].items()),
+                       f'Packed {name} matches the inspected build, including deferred files')
             self.run_install_step([*self.host, 'install', str(package)], self.root / 'workspace', f'install-{index}-{name}')
             expected.append(package)
         recorded = json.loads((self.agent / 'settings.json').read_text())['packages']
@@ -202,6 +217,14 @@ class Journey(PtyJourney):
                     '--thinking', 'low']
         self.ready_from = len(self.records())
         super().start(extra)
+
+    def start_default(self, args):
+        self.model = SOL
+        self.ready_from = len(self.records())
+        # The shared launcher appends --tui-mode. Select the mode via settings instead so
+        # Pi receives the same argv as a plain interactive launch, preserving the PTY PID.
+        self.cli = ['/bin/sh', '-c', 'exec ' + shlex.join([*self.host, *args]), 'pi-default']
+        super().start()
 
     def wait(self, predicate, label, seconds=30):
         # The shared driver defaults to an extension's readiness event. This journey
@@ -730,6 +753,99 @@ def catalog_auto_recovery(j):
     j.stop()
 
 
+def observe_startup_writes(j, events):
+    writes = {e['path'] for e in events if e['type'] == 'file_write'}
+    allowed = re.compile(r'agent/(?:models-store|settings)\.json|agent/sessions/[^/]+/[^/]+\.jsonl|tmp/jiti/[^/]+\.[cm]?js')
+    unexpected = sorted(path for path in writes if not allowed.fullmatch(path))
+    j.observe(bool(writes) and not unexpected, f'Observed {len(writes)} write paths, unexpected={unexpected}')
+    # A randomized catalog-only slug also catches payloads co-located with normal host data.
+    marker = j.env['VERIFY_CATALOG_MARKER'].encode()
+    leaked = [str(path.relative_to(j.root)) for path in j.root.rglob('*')
+              if path.name != 'events.jsonl' and not path.is_symlink() and path.is_file() and marker in path.read_bytes()]
+    j.observe(not leaked, f'No catalog marker on disk: {leaked}')
+
+
+def catalog_startup(j):
+    combined = j.case == 'catalog-startup-combined'
+    offline = j.case == 'catalog-startup-offline'
+    override = j.case == 'catalog-startup-override'
+    observed = j.case == 'catalog-startup-observed'
+    foreign = j.case == 'catalog-startup-foreign'
+    (j.agent / 'models.json').unlink()
+    settings = json.loads((j.agent / 'settings.json').read_text())
+    # Keep the plain and four-package launches free of extra extensions.
+    if observed:
+        settings['packages'].insert(0, str(BASE / 'startup-observer.ts'))
+    if foreign:
+        settings['extensions'] = [str(BASE / 'foreign-provider.ts')]
+    j.save_settings({**settings, 'defaultProvider': 'openai-codex', 'defaultModel': SOL, 'tuiMode': j.mode})
+    j.configure_transport('offline' if offline else 'pro-200', catalog=({'hold': True},))
+    j.env['VERIFY_CATALOG_STARTUP'] = '1'
+    j.env['VERIFY_CATALOG_MARKER'] = f'probe-{secrets.token_hex(16)}'
+    j.env['JITI_RESPECT_TMPDIR_ENV'] = '1'
+    args = ['--model', SOL] if override else []
+    j.start_default(['--no-session'] if combined else args)
+    j.check((b'\x1b[?1049h' in j.raw) == (j.mode == 'fullscreen'), 'Pi uses the requested screen mode')
+    j.observe_badge(0, 'pending-catalog')
+    j.check(BOLT.encode() not in j.raw and not j.catalog_responses(), 'No transient badge before catalog release')
+    if offline or foreign:
+        j.command('/fast')
+        j.seen(UNAVAILABLE, 'catalog-unavailable')
+        if foreign:
+            j.command('Verify the replacement provider stays at Standard')
+            j.seen(REPLY, 'foreign-reply')
+    else:
+        j.wait(lambda: j.catalog_gets(), 'catalog-get', seconds=5)
+        (j.root / 'release-catalog').touch()
+        j.wait_frame(lambda: j.badge_rows(), 'confirmed-badge')
+        j.observe_badge(1, 'confirmed-fast')
+        j.command('Check the first confirmed turn')
+        j.seen(REPLY, 'confirmed-reply')
+    if combined:
+        j.check('Welcome to Pi' in j.view(), 'Antigravity UI is mounted')
+        j.choose_command('/inline-skills status')
+        j.seen('inline-skills v', 'inline-skills-ready')
+        j.choose_command('/open status')
+        j.wait_frame(lambda: f'defaultEditor=system|associations=0|mode={j.mode}' in ''.join(j.view().split()),
+                     'opener-ready')
+        j.check('file-opener|config=' in ''.join(j.view().split()), 'File Opener reports its configuration')
+    j.stop()
+    events = j.records(final=True)[j.ready_from:]
+    observe_startup_writes(j, events)
+    order = [e['type'] for e in events if e['type'] in ('terminal_start', 'session_start', 'first_bolt', 'catalog_response')
+             or (e['type'] == 'fetch' and e['pathname'] == '/backend-api/codex/models')]
+    expected = ['terminal_start']
+    if observed:
+        expected.append('session_start')
+        j.observe([(e['provider'], e['model']) for e in events if e['type'] == 'session_start']
+                  == [('openai-codex', SOL)], 'The session starts with the configured Codex model')
+    if not (offline or foreign):
+        expected.extend(['fetch', 'catalog_response', 'first_bolt'])
+    j.observe(order == expected, f'Startup order: {order}, expected {expected}')
+    j.observe_catalog([] if offline or foreign else [200])
+    if offline:
+        j.check(not any(e['type'] in ('fetch', 'blocked', 'first_bolt') for e in events),
+                'Offline default startup and /fast never attempt a request or paint a badge')
+    elif foreign:
+        j.observe([e['model'] for e in events if e['type'] == 'foreign_provider_request'] == [SOL],
+                  'The sibling provider handles the first message')
+        j.observe([(e['model'], e['hasTier'], e['status']) for e in j.requests()] == [(SOL, False, 200)],
+                  'The replacement provider sends one POST without service_tier')
+    else:
+        j.observe([(e['model'], e['tier'], e['hasTier'], e['status']) for e in j.requests()]
+                  == [(SOL, 'priority', True, 200)], 'Only the first message sends a priority POST')
+    sessions = list((j.agent / 'sessions').rglob('*.jsonl'))
+    replies = [r['message']['stopReason'] for p in sessions
+               for r in read_records(p, final=True)
+               if r.get('type') == 'message' and r['message'].get('role') == 'assistant']
+    if combined:
+        j.observe(not sessions, '--no-session creates no session files')
+    else:
+        j.observe(replies == ([] if offline else ['stop']), 'Default sessions store exactly the completed replies')
+    j.observe(not j.config.exists(), 'Default startup leaves fast-mode.json absent')
+    j.observe(not ALERT.search(SGR.sub(b'', j.raw).decode('utf-8', 'replace')), 'No startup or first-turn errors')
+
+
 def switch_to_light_theme(j):
     before = j.footer_bolt_colors()
     event_offset = len(j.records())
@@ -837,6 +953,7 @@ def combined(j):
 
 
 JOURNEYS = {
+    **dict.fromkeys(CATALOG_STARTUP, catalog_startup),
     **dict.fromkeys(COMBINED, combined),
     'offline': offline, 'stock': stock, 'nocolor': nocolor, 'duplicate': duplicate,
     'partial-settings': partial_settings, 'cli-overrides': cli_overrides,

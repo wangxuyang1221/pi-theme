@@ -1,11 +1,9 @@
 import type { ExtensionAPI, Theme } from "@earendil-works/pi-coding-agent";
 import { registerProfile, type UiOptions } from "../../../shared/ui/profile.js";
-import { createAntigravityNestedExtraRenderers, registerAntigravityToolRenderers } from "./discovery-tools.js";
+import { loadDeferred } from "./deferred-entry.js";
 import { AntigravityEditor } from "./editor.js";
 import { AntigravityFooter } from "./footer.js";
 import { AntigravityHeader } from "./header.js";
-import { createAntigravityMarkdownTransformer } from "./markdown.js";
-import { antigravityToolPresentation } from "./remote-tools.js";
 import {
   formatAntigravitySentUserMention,
   renderAntigravityActiveSkillsBar,
@@ -13,7 +11,6 @@ import {
   resolveAntigravityActiveTriggerPaint,
   resolveAntigravityMentionSpans,
 } from "./skill-ui.js";
-import { antigravityTools } from "./tools.js";
 import { Working, workingFrameKey } from "./working.js";
 
 export const ANTIGRAVITY_THEME_NAME = "antigravity-pi";
@@ -36,22 +33,19 @@ export default function antigravityUiExtension(pi: ExtensionAPI, options: UiOpti
     Header: AntigravityHeader,
     Editor: AntigravityEditor,
     Footer: AntigravityFooter,
-    tools: antigravityTools,
-    toolPresentation: antigravityToolPresentation,
-    createNestedExtraRenderers: createAntigravityNestedExtraRenderers,
     working: {
       widgetKey: "antigravity-ui-working",
       Working,
       frameKey: workingFrameKey,
     },
-    registerToolRenderers: registerAntigravityToolRenderers,
-    transformMarkdown: createAntigravityMarkdownTransformer(
-      () => getActiveTheme?.(),
-      () => ({
-        cwd: getSessionCwd?.(),
-        showLinkUrls: Boolean(pi.getSettings?.().markdown?.showLinkUrls),
-      }),
-    ),
+    activateDeferred: (api, deferredOptions, getCurrentKeybindings) =>
+      loadDeferred().activateAntigravityDeferred(
+        api,
+        deferredOptions,
+        getCurrentKeybindings,
+        () => getActiveTheme?.(),
+        () => getSessionCwd?.(),
+      ),
     hiddenThinkingLabel: (key) => (key ? `✧ Thinking · ${key} to show` : "✧ Thinking"),
     inlineSkillsSkin: {
       themeName: ANTIGRAVITY_THEME_NAME,

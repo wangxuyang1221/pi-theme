@@ -140,22 +140,33 @@ class PtyJourney:
             'rawOffset': len(self.raw), 'process': len(self.processes), 'styleRuns': rows,
         }
 
+    def _read_available(self, timeout):
+        if not select.select([self.fd], [], [], timeout)[0]:
+            return False
+        try:
+            data = os.read(self.fd, 65536)
+        except OSError as error:
+            if error.errno != errno.EIO:
+                raise
+            return False
+        if not data:
+            return False
+        self.raw.extend(data)
+        if self.status is None and b'\x1b[6n' in data:
+            os.write(self.fd, b'\x1b[1;1R')
+        self.stream.feed(self.decoder.decode(data))
+        return True
+
     def pump(self):
-        if select.select([self.fd], [], [], .04)[0]:
-            try:
-                data = os.read(self.fd, 65536)
-            except OSError as error:
-                if error.errno != errno.EIO:
-                    raise
-                data = b''
-            self.raw.extend(data)
-            if b'\x1b[6n' in data:
-                os.write(self.fd, b'\x1b[1;1R')
-            self.stream.feed(self.decoder.decode(data))
+        self._read_available(.04)
         if self.status is None:
             done, status = os.waitpid(self.pid, os.WNOHANG)
             if done:
                 self.status = status
+                # Drain any remaining output buffered in the PTY before exit predicates run.
+                for _ in range(64):
+                    if not self._read_available(0):
+                        break
 
     def settle(self, seconds=.35):
         deadline = time.monotonic() + seconds

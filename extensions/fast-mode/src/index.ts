@@ -1,4 +1,5 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import {
@@ -21,8 +22,9 @@ import {
   type CatalogOutcome,
   type VerifiedSubscriptionRoute,
 } from "./catalog.js";
+import { loadDeferred } from "./deferred-entry.js";
 import { isActiveTier, parseCliServiceTier, parseCommandTier, resolvePolicy, tightenCap } from "./policy.js";
-import { RequestController } from "./request.js";
+import type { RequestController } from "./request.js";
 import { loadFastModeSettings, saveFastModeDesired, type SettingsStoreOptions } from "./settings.js";
 
 const INTERACTIVE_SLOW_HINT_MS = 1_500;
@@ -93,8 +95,94 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
     const sessionCaps = new Map<string, ServiceTier>();
     const listeners = new Set<() => void>();
     const slowHintCleanups = new Set<() => void>();
+    const installedProviders = new Map<string, Provider>();
+    let cachedBuiltins: Map<string, Provider> | undefined;
 
     const effectiveDesired = (): ServiceTier => cliOverride ?? persistedDesired;
+
+    let requestController: RequestController | undefined;
+    const getRequestController = (): RequestController => {
+      if (!requestController) {
+        const { RequestController: Controller } = loadDeferred();
+        requestController = new Controller({
+          pi,
+          catalog,
+          getModelRegistry: () => activeCtx?.modelRegistry,
+          getSelectedModel: () => activeCtx?.model,
+          getDesired: effectiveDesired,
+          getSessionCap: (partitionKey, modelId) => sessionCaps.get(capKey(partitionKey, modelId)),
+          setSessionCap: (partitionKey, modelId, cap) => {
+            const key = capKey(partitionKey, modelId);
+            const tightened = tightenCap(sessionCaps.get(key), cap);
+            sessionCaps.set(key, tightened);
+            recomputeAndPublish();
+          },
+          setExternalOverrideHidden: (hidden) => {
+            if (externalOverrideHidden !== hidden) {
+              externalOverrideHidden = hidden;
+              recomputeAndPublish();
+            }
+          },
+          onRouteResolved: (route) => {
+            if (
+              currentRoute?.partitionKey !== route?.partitionKey
+              || currentRoute?.modelId !== route?.modelId
+              || currentRoute?.provider !== route?.provider
+            ) {
+              currentRoute = route;
+              catalog.setActivePartition(route?.partitionKey ?? null);
+              recomputeAndPublish();
+              notifySubscribers();
+            }
+          },
+          getEpoch: () => sessionEpoch,
+          builtinProvidersLoader: options.builtinProvidersLoader,
+        });
+      }
+      return requestController;
+    };
+
+    // Keep provider ownership checks and thin wrapper registration in runtime.cjs so
+    // session_start never instantiates RequestController (deferred.cjs) before a turn starts.
+    const ensureInstalledForProvider = (providerId: string): boolean => {
+      if (providerId !== "openai-codex" && providerId !== "openai") return false;
+      const registry = activeCtx?.modelRegistry;
+      if (!registry) return false;
+      if (registry.getRegisteredProviderConfig(providerId)) return false;
+
+      const existingWrapped = installedProviders.get(providerId);
+      const activeNative = registry.getRegisteredNativeProvider(providerId);
+      if (existingWrapped) {
+        return activeNative === existingWrapped;
+      }
+      if (activeNative) return false;
+
+      if (!cachedBuiltins) {
+        const loader = options.builtinProvidersLoader ?? builtinProviders;
+        cachedBuiltins = new Map(loader().map((provider) => [provider.id, provider]));
+      }
+      const base = cachedBuiltins.get(providerId);
+      if (!base) return false;
+
+      const wrapped: Provider = {
+        ...base,
+        streamSimple: (model, context, streamOptions) =>
+          getRequestController().handleStreamSimple(base, model, context, streamOptions),
+      };
+      pi.registerProvider(wrapped);
+      installedProviders.set(providerId, wrapped);
+      return true;
+    };
+
+    const uninstallInstalledProviders = (): void => {
+      const registry = activeCtx?.modelRegistry;
+      for (const [providerId, wrapped] of installedProviders.entries()) {
+        if (!registry || registry.getRegisteredNativeProvider(providerId) === wrapped) {
+          pi.unregisterProvider(providerId);
+        }
+      }
+      installedProviders.clear();
+    };
 
     const catalog: CatalogManager = new CatalogManager({
       store: catalogStore,
@@ -109,47 +197,12 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
           || !model
           || model.provider !== staleRoute.provider
           || model.api !== staleRoute.api
-          || !requestController.ensureInstalledForProvider(model.provider)
+          || !ensureInstalledForProvider(model.provider)
         ) {
           return undefined;
         }
         return catalog.resolveRoute(model, ctx.modelRegistry);
       },
-    });
-
-    const requestController = new RequestController({
-      pi,
-      catalog,
-      getModelRegistry: () => activeCtx?.modelRegistry,
-      getSelectedModel: () => activeCtx?.model,
-      getDesired: effectiveDesired,
-      getSessionCap: (partitionKey, modelId) => sessionCaps.get(capKey(partitionKey, modelId)),
-      setSessionCap: (partitionKey, modelId, cap) => {
-        const key = capKey(partitionKey, modelId);
-        const tightened = tightenCap(sessionCaps.get(key), cap);
-        sessionCaps.set(key, tightened);
-        recomputeAndPublish();
-      },
-      setExternalOverrideHidden: (hidden) => {
-        if (externalOverrideHidden !== hidden) {
-          externalOverrideHidden = hidden;
-          recomputeAndPublish();
-        }
-      },
-      onRouteResolved: (route) => {
-        if (
-          currentRoute?.partitionKey !== route?.partitionKey
-          || currentRoute?.modelId !== route?.modelId
-          || currentRoute?.provider !== route?.provider
-        ) {
-          currentRoute = route;
-          catalog.setActivePartition(route?.partitionKey ?? null);
-          recomputeAndPublish();
-          notifySubscribers();
-        }
-      },
-      getEpoch: () => sessionEpoch,
-      builtinProvidersLoader: options.builtinProvidersLoader,
     });
 
     const handle: SpeedHandleV1 = {
@@ -234,7 +287,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       if (
         !model
         || !catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry)
-        || !requestController.ensureInstalledForProvider(model.provider)
+        || !ensureInstalledForProvider(model.provider)
       ) {
         if (myEpoch === sessionEpoch) {
           currentRoute = undefined;
@@ -276,7 +329,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         !modelAfter
         || !isSameModel(modelAfter, model)
         || currentRoute?.partitionKey !== route.partitionKey
-        || !requestController.ensureInstalledForProvider(route.provider)
+        || !ensureInstalledForProvider(route.provider)
       ) {
         return { status: "stale" };
       }
@@ -548,8 +601,8 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       currentRoute = undefined;
       catalog.setActivePartition(null);
       externalOverrideHidden = false;
-      requestController.clearForegroundTurn();
-      requestController.resetWarmingTracking();
+      requestController?.clearForegroundTurn();
+      requestController?.resetWarmingTracking();
 
       const reloaded = loadFastModeSettings(options.settings);
       persistedDesired = reloaded.desired;
@@ -572,7 +625,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       currentRoute = undefined;
       catalog.setActivePartition(null);
       externalOverrideHidden = false;
-      requestController.resetWarmingTracking();
+      requestController?.resetWarmingTracking();
       recomputeAndPublish();
       void refreshRouteAndCatalog(ctx, event.model, { mode: "background" });
     });
@@ -586,8 +639,8 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       }
       const model = ctx.model;
       if (!model) {
-        requestController.clearForegroundTurn();
-        requestController.resetWarmingTracking();
+        requestController?.clearForegroundTurn();
+        requestController?.resetWarmingTracking();
         if (currentRoute) {
           currentRoute = undefined;
           catalog.setActivePartition(null);
@@ -596,9 +649,9 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         }
         return;
       }
-      if (!requestController.ensureInstalledForProvider(model.provider)) {
-        requestController.clearForegroundTurn();
-        requestController.resetWarmingTracking();
+      if (!catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry) || !ensureInstalledForProvider(model.provider)) {
+        requestController?.clearForegroundTurn();
+        requestController?.resetWarmingTracking();
         if (currentRoute) {
           currentRoute = undefined;
           catalog.setActivePartition(null);
@@ -607,7 +660,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         }
         return;
       }
-      requestController.armForegroundTurn({
+      getRequestController().armForegroundTurn({
         epoch: sessionEpoch,
         provider: model.provider,
         api: model.api,
@@ -619,16 +672,16 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
 
     pi.on("message_end", (event) => {
       if (event.message?.role === "assistant") {
-        requestController.clearForegroundTurn();
+        requestController?.clearForegroundTurn();
       }
     });
 
     pi.on("turn_end", () => {
-      requestController.clearForegroundTurn();
+      requestController?.clearForegroundTurn();
     });
 
     pi.on("cache_warming_decision", () => {
-      if (requestController.shouldStopCacheWarming()) {
+      if (requestController?.shouldStopCacheWarming()) {
         return { action: "stop" };
       }
       return undefined;
@@ -651,7 +704,8 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       externalOverrideHidden = false;
       notifySubscribers();
 
-      requestController.uninstallAll();
+      uninstallInstalledProviders();
+      requestController?.uninstallAll();
       catalog.dispose();
       if (!SESSION_REPLACEMENT_REASONS.has(String(event?.reason))) {
         catalogStore.clear();

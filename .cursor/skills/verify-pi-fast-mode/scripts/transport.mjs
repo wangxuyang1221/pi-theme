@@ -1,6 +1,9 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { Socket, Server } from "node:net";
+import { relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { zstdDecompressSync } from "node:zlib";
 
 const root = process.env.AUDIT_ROOT;
@@ -14,6 +17,57 @@ function record(type, details = {}) {
   appendFileSync(`${root}/events.jsonl`, `${JSON.stringify({ type, elapsedMs: performance.now(), ...details })}\n`);
 }
 
+// Record destinations even if a file is removed before the final scan. Never log its contents.
+function observeWrites() {
+  const seen = new Set();
+  const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
+  function destination(target) {
+    if (typeof target !== "string" && !Buffer.isBuffer(target) && !(target instanceof URL)) return;
+    const path = relative(root, target instanceof URL ? fileURLToPath(target) : String(target));
+    if (path === "events.jsonl" || path.startsWith("../") || seen.has(path)) return;
+    seen.add(path);
+    record("file_write", { path });
+  }
+  for (const api of [fs, fs.promises]) {
+    for (const key of Object.keys(api)) {
+      const op = key.replace(/Sync$/, "");
+      if (!["open", "writeFile", "appendFile", "createWriteStream", "rename", "copyFile", "cp"].includes(op)) continue;
+      const index = ["rename", "copyFile", "cp"].includes(op) ? 1 : 0;
+      const original = api[key];
+      api[key] = function (...args) {
+        const flags = args[1];
+        const writes = op !== "open" || (typeof flags === "number"
+          ? flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)
+          : /[wa+]/.test(flags ?? "r"));
+        if (writes) destination(args[index]);
+        return original.apply(this, args);
+      };
+    }
+  }
+  syncBuiltinESMExports();
+}
+
+// Observe Pi's first bracketed-paste enable and badge on the same timeline as fetch.
+if (process.env.VERIFY_CATALOG_STARTUP === "1") {
+  observeWrites();
+  const write = process.stdout.write;
+  const markers = new Map([["terminal_start", Buffer.from("\x1b[?2004h")], ["first_bolt", Buffer.from("\u{f140b}")]]);
+  let tail = Buffer.alloc(0);
+  process.stdout.write = function (chunk, ...args) {
+    if (markers.size) {
+      const bytes = Buffer.concat([tail, Buffer.from(chunk)]);
+      for (const [name, marker] of markers) {
+        if (bytes.includes(marker)) {
+          record(name);
+          markers.delete(name);
+        }
+      }
+      tail = bytes.subarray(-8);
+    }
+    return write.call(this, chunk, ...args);
+  };
+}
+
 function unexpected(details) {
   record("blocked", details);
   throw new Error("Unexpected network operation in the offline fixture");
@@ -25,11 +79,13 @@ Server.prototype.listen = () => unexpected({ operation: "listen" });
 
 function catalog() {
   const sol = fixture.plan === "pro-100" ? ["fast"] : ["fast", "ultrafast"];
+  const marker = process.env.VERIFY_CATALOG_MARKER;
   return Response.json({
     models: [
       { slug: "gpt-6.2-sol", service_tiers: sol.map(id => ({ id })) },
       { slug: "gpt-6.2-astra", service_tiers: [{ id: "fast" }] },
       { slug: "gpt-plain", service_tiers: [] },
+      ...(marker ? [{ slug: marker, service_tiers: sol.map(id => ({ id })) }] : []),
     ],
   });
 }
@@ -100,8 +156,11 @@ async function fixtureFetch(input, init) {
       url.search === "?client_version=0.177.3" && (redirect === "manual" || redirect === "error")) {
     // Leave time for a cold-start footer paint before a restart catalog resolves.
     const attempt = ++catalogNumber;
-    const { delayMs = 300, status = 200 } = fixture.catalog?.[attempt - 1] ?? {};
+    const { delayMs = 300, status = 200, hold } = fixture.catalog?.[attempt - 1] ?? {};
     try {
+      while (hold && !existsSync(`${root}/release-catalog`)) {
+        await delay(10, undefined, { signal: request.signal });
+      }
       await delay(delayMs, undefined, { signal: request.signal });
     } catch (error) {
       if (request.signal.aborted) record("catalog_aborted", { attempt });

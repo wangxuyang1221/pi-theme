@@ -19,7 +19,7 @@ description: Verify local file references, editor routing, click and selection s
 conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --doctor
 ```
 
-只读核对 Pi 四包版本、插件清单、无主题声明、入口和主题 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和各次启动前复核哈希。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
+只读核对 Pi 四包版本、插件清单、无主题声明，以及发布清单中入口、运行时、延迟模块、包元数据和主题的 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和各次启动前复核哈希。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
 
 ## Drive
 
