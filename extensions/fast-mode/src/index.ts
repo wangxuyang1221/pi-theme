@@ -1,4 +1,5 @@
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, SessionShutdownEvent } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import {
@@ -94,6 +95,8 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
     const sessionCaps = new Map<string, ServiceTier>();
     const listeners = new Set<() => void>();
     const slowHintCleanups = new Set<() => void>();
+    const installedProviders = new Map<string, Provider>();
+    let cachedBuiltins: Map<string, Provider> | undefined;
 
     const effectiveDesired = (): ServiceTier => cliOverride ?? persistedDesired;
 
@@ -139,6 +142,48 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       return requestController;
     };
 
+    // Keep provider ownership checks and thin wrapper registration in runtime.cjs so
+    // session_start never instantiates RequestController (deferred.cjs) before a turn starts.
+    const ensureInstalledForProvider = (providerId: string): boolean => {
+      if (providerId !== "openai-codex" && providerId !== "openai") return false;
+      const registry = activeCtx?.modelRegistry;
+      if (!registry) return false;
+      if (registry.getRegisteredProviderConfig(providerId)) return false;
+
+      const existingWrapped = installedProviders.get(providerId);
+      const activeNative = registry.getRegisteredNativeProvider(providerId);
+      if (existingWrapped) {
+        return activeNative === existingWrapped;
+      }
+      if (activeNative) return false;
+
+      if (!cachedBuiltins) {
+        const loader = options.builtinProvidersLoader ?? builtinProviders;
+        cachedBuiltins = new Map(loader().map((provider) => [provider.id, provider]));
+      }
+      const base = cachedBuiltins.get(providerId);
+      if (!base) return false;
+
+      const wrapped: Provider = {
+        ...base,
+        streamSimple: (model, context, streamOptions) =>
+          getRequestController().handleStreamSimple(base, model, context, streamOptions),
+      };
+      pi.registerProvider(wrapped);
+      installedProviders.set(providerId, wrapped);
+      return true;
+    };
+
+    const uninstallInstalledProviders = (): void => {
+      const registry = activeCtx?.modelRegistry;
+      for (const [providerId, wrapped] of installedProviders.entries()) {
+        if (!registry || registry.getRegisteredNativeProvider(providerId) === wrapped) {
+          pi.unregisterProvider(providerId);
+        }
+      }
+      installedProviders.clear();
+    };
+
     const catalog: CatalogManager = new CatalogManager({
       store: catalogStore,
       fetchImpl: options.fetchImpl,
@@ -152,7 +197,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
           || !model
           || model.provider !== staleRoute.provider
           || model.api !== staleRoute.api
-          || !getRequestController().ensureInstalledForProvider(model.provider)
+          || !ensureInstalledForProvider(model.provider)
         ) {
           return undefined;
         }
@@ -242,7 +287,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       if (
         !model
         || !catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry)
-        || !getRequestController().ensureInstalledForProvider(model.provider)
+        || !ensureInstalledForProvider(model.provider)
       ) {
         if (myEpoch === sessionEpoch) {
           currentRoute = undefined;
@@ -284,7 +329,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         !modelAfter
         || !isSameModel(modelAfter, model)
         || currentRoute?.partitionKey !== route.partitionKey
-        || !getRequestController().ensureInstalledForProvider(route.provider)
+        || !ensureInstalledForProvider(route.provider)
       ) {
         return { status: "stale" };
       }
@@ -604,7 +649,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
         }
         return;
       }
-      if (!catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry) || !getRequestController().ensureInstalledForProvider(model.provider)) {
+      if (!catalog.isEligibleSubscriptionModel(model, ctx.modelRegistry) || !ensureInstalledForProvider(model.provider)) {
         requestController?.clearForegroundTurn();
         requestController?.resetWarmingTracking();
         if (currentRoute) {
@@ -659,6 +704,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       externalOverrideHidden = false;
       notifySubscribers();
 
+      uninstallInstalledProviders();
       requestController?.uninstallAll();
       catalog.dispose();
       if (!SESSION_REPLACEMENT_REASONS.has(String(event?.reason))) {

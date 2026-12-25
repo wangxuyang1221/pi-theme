@@ -1,6 +1,7 @@
+import { lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
-import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { join, resolve } from "node:path";
+import { getAgentDir, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, type Component, type Markdown, type TUI } from "@earendil-works/pi-tui";
 import type { DecorationLinks, LeafRange } from "./decoration.js";
 import { loadDeferred } from "./deferred-entry.js";
@@ -136,7 +137,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   }
 
   private getConfigPath(): string {
-    return (this.getConfigPathOverride ?? loadDeferred().configPath)();
+    return this.getConfigPathOverride ? this.getConfigPathOverride() : join(getAgentDir(), "file-opener.json");
   }
 
   private getInspectFn(): typeof inspectTarget {
@@ -290,8 +291,31 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   }
 
   private async loadInitialConfig(epoch: number, path: string): Promise<void> {
-    const { defaultSettings, loadConfig } = loadDeferred();
     const nextRevision = this.configRevision + 1;
+    // Fast-path missing config file on empty startup so deferred.cjs stays unloaded
+    // until a config file exists, historical slots appear, or /open is invoked.
+    let missing = false;
+    try {
+      lstatSync(path);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") {
+        missing = true;
+      }
+    }
+    if (missing) {
+      if (!this.isSessionActive(epoch)) return;
+      this.configReady = true;
+      this.configRevision = nextRevision;
+      this.settings = undefined;
+      this.configBrokenDetail = undefined;
+      if (this.slots.size > 0) {
+        this.recomputeAllSlots(epoch);
+      }
+      return;
+    }
+
+    const { defaultSettings, loadConfig } = loadDeferred();
     const loaded = await loadConfig(path, this.platform, nextRevision);
     if (!this.isSessionActive(epoch)) return;
 

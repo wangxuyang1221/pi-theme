@@ -235,4 +235,134 @@ describe("bundled jiti virtual module isolation and lazy deferred chunks", () =>
     comp.render(80);
     expect(highlightCalls).toBeGreaterThan(0);
   });
+
+  test("file-opener and fast-mode deferred chunks stay unloaded on empty startup and load on first command or turn", async () => {
+    const cacheDir = mkdtempSync(join(tmpdir(), "pi-ext-jiti-companions-"));
+    const emptyAgentDir = mkdtempSync(join(tmpdir(), "pi-ext-empty-agent-"));
+    tempDirs.push(cacheDir, emptyAgentDir);
+
+    const prevAgentDir = process.env.PI_CODING_AGENT_DIR;
+    const prevOffline = process.env.PI_OFFLINE;
+    process.env.PI_CODING_AGENT_DIR = emptyAgentDir;
+    process.env.PI_OFFLINE = "1";
+
+    const req = createRequire(import.meta.url);
+    const fileOpenerDeferred = resolve(repoRoot, "extensions/file-opener/dist/deferred.cjs");
+    const fastModeDeferred = resolve(repoRoot, "extensions/fast-mode/dist/deferred.cjs");
+    delete req.cache[fileOpenerDeferred];
+    delete req.cache[fastModeDeferred];
+
+    try {
+      const jiti = createJiti(import.meta.url, {
+        moduleCache: false,
+        fsCache: cacheDir,
+        tryNative: false,
+        virtualModules: {
+          "@earendil-works/pi-coding-agent": piCodingAgent,
+          "@earendil-works/pi-tui": piTui,
+          "@earendil-works/pi-ai": piAi,
+          "@earendil-works/pi-ai/providers/all": piAiProvidersAll,
+        },
+      });
+
+      const fileOpenerFactory = (await jiti.import(
+        resolve(repoRoot, "extensions/file-opener/dist/index.js"),
+        { default: true },
+      )) as (pi: unknown) => void;
+      const fastModeFactory = (await jiti.import(
+        resolve(repoRoot, "extensions/fast-mode/dist/index.js"),
+        { default: true },
+      )) as (pi: unknown) => void;
+
+      const makePi = () => {
+        const handlers = new Map<string, Array<(...args: unknown[]) => unknown>>();
+        const commands = new Map<string, { handler: (args: string, ctx: unknown) => Promise<void> }>();
+        const registeredProviders = new Map<string, unknown>();
+        return {
+          events: { on: () => {}, emit: () => {} },
+          on: (event: string, fn: (...args: unknown[]) => unknown) => {
+            const list = handlers.get(event) ?? [];
+            list.push(fn);
+            handlers.set(event, list);
+          },
+          registerCommand: (name: string, cmd: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+            commands.set(name, cmd);
+          },
+          registerFlag: () => {},
+          getFlag: () => undefined,
+          registerShortcut: () => {},
+          registerProvider: (provider: { id: string }) => {
+            registeredProviders.set(provider.id, provider);
+          },
+          unregisterProvider: (id: string) => {
+            registeredProviders.delete(id);
+          },
+          emit: (event: string, ...args: unknown[]) => {
+            for (const fn of handlers.get(event) ?? []) fn(...args);
+          },
+          commands,
+          registeredProviders,
+        };
+      };
+
+      // 1. file-opener: empty session with no config file keeps deferred.cjs unloaded even after setImmediate.
+      const foPi = makePi();
+      fileOpenerFactory(foPi);
+      const notices: string[] = [];
+      const foCtx = {
+        mode: "tui",
+        hasUI: true,
+        cwd: repoRoot,
+        sessionManager: { getCwd: () => repoRoot, buildContextEntries: () => [] },
+        ui: { setWidget: () => {}, notify: (msg: string) => notices.push(msg) },
+      };
+      foPi.emit("session_start", { reason: "startup" }, foCtx);
+      await new Promise<void>((resolveTick) => setImmediate(resolveTick));
+      expect(req.cache[fileOpenerDeferred], "file-opener deferred.cjs should stay unloaded on empty startup").toBeUndefined();
+
+      await foPi.commands.get("open")!.handler("status", foCtx);
+      expect(req.cache[fileOpenerDeferred], "file-opener deferred.cjs should load on first /open status").toBeDefined();
+      expect(notices.some((n) => n.includes("file-opener |"))).toBe(true);
+      foPi.emit("session_shutdown", { reason: "exit" }, foCtx);
+
+      // 2. fast-mode: eligible OAuth model on session_start (even offline) keeps deferred.cjs unloaded until turn_start.
+      const fmPi = makePi();
+      fastModeFactory(fmPi);
+      const codexModel = {
+        id: "gpt-5.4",
+        provider: "openai-codex",
+        api: "openai-codex-responses",
+        baseUrl: "https://chatgpt.com/backend-api",
+      };
+      const fmCtx = {
+        mode: "tui",
+        hasUI: true,
+        model: codexModel,
+        signal: new AbortController().signal,
+        sessionManager: { getSessionId: () => "sess-1" },
+        modelRegistry: {
+          getProviderAuthStatus: () => ({ configured: true, source: "stored" }),
+          isUsingOAuth: () => true,
+          getProvider: () => ({ auth: { oauth: { isSubscription: true } } }),
+          getRegisteredProviderConfig: () => undefined,
+          getRegisteredNativeProvider: (id: string) => fmPi.registeredProviders.get(id),
+        },
+        ui: { setStatus: () => {}, notify: () => {} },
+      };
+      fmPi.emit("session_start", { reason: "startup" }, fmCtx);
+      await Promise.resolve();
+      expect(fmPi.registeredProviders.has("openai-codex")).toBe(true);
+      expect(req.cache[fastModeDeferred], "fast-mode deferred.cjs should stay unloaded on session_start").toBeUndefined();
+
+      fmPi.emit("turn_start", {}, fmCtx);
+      expect(req.cache[fastModeDeferred], "fast-mode deferred.cjs should load on first turn_start").toBeDefined();
+      fmPi.emit("session_shutdown", { reason: "exit" }, fmCtx);
+      expect(fmPi.registeredProviders.has("openai-codex")).toBe(false);
+    } finally {
+      if (prevAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = prevAgentDir;
+      if (prevOffline === undefined) delete process.env.PI_OFFLINE;
+      else process.env.PI_OFFLINE = prevOffline;
+    }
+  });
 });

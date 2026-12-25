@@ -557,7 +557,7 @@ export class RequestController {
     return slot;
   }
 
-  private handleStreamSimple(
+  handleStreamSimple(
     base: Provider,
     model: Model<Api>,
     context: TranscriptContext,

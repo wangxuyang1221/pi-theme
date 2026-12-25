@@ -119,8 +119,7 @@ const shimLines = [
 
 if (hasDeferred) {
   shimLines.push(
-    "const __chunks = Object.create(null);",
-    "const __loadChunk = (id) => __chunks[id] ?? (__chunks[id] = __req(id)(__host, __req));",
+    "const __loadChunk = (id) => __req(id)(__host, __req);",
     'const __mod = __req("./runtime.cjs")(__host, __req, __loadChunk);',
   );
 } else {
