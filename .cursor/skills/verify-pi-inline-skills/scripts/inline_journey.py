@@ -1,4 +1,5 @@
 """Isolated stock-Pi PTY journey for inline-skills, alone or combined with a theme plugin."""
+import hashlib
 import json
 import re
 import shutil
@@ -58,7 +59,9 @@ def doctor_payload(packages):
         expected_themes = [f'./themes/{theme}.json'] if theme else []
         if resources.get('themes', []) != expected_themes:
             raise ValueError(f'Unexpected themes in {name}: {resources.get("themes")}')
-        manifests[name] = {'resources': resources, 'distBytes': (package / 'dist/index.js').stat().st_size,
+        digests = {file: hashlib.sha256((package / file).read_bytes()).hexdigest() for file in manifest['files']}
+        manifests[name] = {'resources': resources, 'filesSha256': digests,
+                           'distBytes': (package / 'dist/index.js').stat().st_size,
                            'distMtime': (package / 'dist/index.js').stat().st_mtime}
     return {'host': json.loads(host.stdout), 'packages': manifests, 'pyte': pyte.__file__}
 
@@ -139,6 +142,7 @@ class InlineJourney(PtyJourney):
 
     def install_packages(self, names):
         preflight = self.preflight(self.evidence, 'install')
+        inspected = json.loads((self.evidence / preflight).read_text())['packages']
         installed = []
         for name in names:
             tarball = self.root / f'{name}.tgz'
@@ -154,6 +158,9 @@ class InlineJourney(PtyJourney):
             with tarfile.open(tarball) as archive:
                 archive.extractall(target, filter='data')
             package = target / 'package'
+            self.check(all(hashlib.sha256((package / file).read_bytes()).hexdigest() == sha
+                           for file, sha in inspected[name]['filesSha256'].items()),
+                       f'Packed {name} matches all inspected build files')
             args = [*HOST, 'install', str(package)]
             result = subprocess.run(args, cwd=self.root / 'workspace', env=self.env, capture_output=True, timeout=60)
             (self.evidence / f'install-{name}.stdout').write_bytes(result.stdout)

@@ -1,20 +1,19 @@
 import {
   VERSION,
-  sessionEntryToContextMessages,
+  createBashToolDefinition,
+  createEditToolDefinition,
+  createReadToolDefinition,
+  createWriteToolDefinition,
   type ExtensionAPI,
   type ExtensionContext,
   type KeybindingsManager,
   type Theme,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
-import { registerCodemodeUi } from "./codemode.js";
 import { bindingText } from "./keybinding-hints.js";
-import type { NestedExtraRenderer, ToolPresentationSkin } from "./mcp-tool-preview.js";
-import { registerRemoteToolRenderers } from "./mcp-tool-renderers.js";
-import { ToolRenderCache } from "./render-cache.js";
 import { registerTerminalTitleSpinner } from "./terminal-title.js";
 import { registerWorking } from "./working-session.js";
 import { createContextUsageReader } from "./context-usage.js";
-import { copyLastReply } from "./reply-copy.js";
 import type { Component } from "@earendil-works/pi-tui";
 import type { ProfileEditor } from "./profile-editor.js";
 import {
@@ -33,23 +32,57 @@ import {
   type SpeedHandleV1,
 } from "./service-tier.js";
 import type { HeaderOptions, FooterOptions } from "./ui-options.js";
-import { registerTools, type ToolFactories, type ToolLayout, type ToolRenderServices } from "./native-tools.js";
+import type { ToolFactories, ToolRenderServices } from "./native-tools.js";
+import type { ActivatedDeferredProfile, DeferredProfileOptions } from "./profile-deferred.js";
 import type { WorkingView } from "./working-session.js";
 
 type Footer = Component & { setBranchSubscription(unsubscribe: () => void): void; dispose(): void };
+export type DeferredProfileActivator = (
+  pi: ExtensionAPI,
+  options: DeferredProfileOptions,
+  getCurrentKeybindings: () => KeybindingsManager | undefined,
+) => ActivatedDeferredProfile;
+
 interface Profile {
   themeName: string;
   Header: new (options: HeaderOptions) => Component;
   Editor: new (...args: ConstructorParameters<typeof ProfileEditor>) => ProfileEditor;
   Footer: new (options: FooterOptions) => Footer;
   working: WorkingView;
-  tools: ToolLayout;
-  toolPresentation?: ToolPresentationSkin;
-  createNestedExtraRenderers?(getKeys: () => Pick<KeybindingsManager, "getKeys"> | undefined): ReadonlyMap<string, NestedExtraRenderer>;
-  transformMarkdown: Parameters<ExtensionAPI["registerMarkdownTransformer"]>[0];
+  activateDeferred: DeferredProfileActivator;
   hiddenThinkingLabel?: (toggleKey: string) => string;
-  registerToolRenderers?(pi: ExtensionAPI, getKeys: () => KeybindingsManager | undefined): void;
   inlineSkillsSkin?: InlineSkillsSkin;
+}
+
+function hasSessionHistory(ctx: ExtensionContext): boolean {
+  if (ctx.mode !== "tui") return false;
+  try {
+    const entries = ctx.sessionManager?.buildContextEntries?.();
+    return Array.isArray(entries) && entries.length > 0;
+  } catch {
+    return true;
+  }
+}
+
+function registerLazyNativeToolShell(
+  pi: ExtensionAPI,
+  base: ToolDefinition,
+  ensureDeferred: () => ActivatedDeferredProfile,
+): void {
+  const name = base.name;
+  pi.registerTool({
+    ...base,
+    renderShell: "self",
+    execute(toolCallId, params, signal, onUpdate, ctx) {
+      return ensureDeferred().tools.get(name)!.execute(toolCallId, params, signal, onUpdate, ctx);
+    },
+    renderCall(args, theme, context) {
+      return ensureDeferred().tools.get(name)!.renderCall!(args, theme, context);
+    },
+    renderResult(result, options, theme, context) {
+      return ensureDeferred().tools.get(name)!.renderResult!(result, options, theme, context);
+    },
+  });
 }
 
 function applyProfileTheme(
@@ -86,55 +119,93 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
   const installTitleSpinner = registerTerminalTitleSpinner(pi);
   const installWorking = registerWorking(pi, profile.working);
 
-  const contextSnapshots = new WeakMap<object, { manager: unknown; messages: Array<{ role: string; content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean }> }>();
-  const readContextMessages = (event: unknown, ctx: ExtensionContext) => {
-    const manager = ctx.sessionManager;
-    if (event && typeof event === "object") {
-      const cached = contextSnapshots.get(event);
-      if (cached && cached.manager === manager) return cached.messages;
-    }
-    const messages: Array<{ role: string; content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean }> = [];
-    for (const entry of manager.buildContextEntries()) {
-      for (const message of sessionEntryToContextMessages(entry)) {
-        messages.push(message as unknown as { role: string; content?: unknown; toolCallId?: string; toolName?: string; isError?: boolean });
+  const getCurrentKeybindings = () => currentKeybindings;
+  let deferred: ActivatedDeferredProfile | undefined;
+  let pendingSessionStart: { event: unknown; ctx: ExtensionContext } | undefined;
+
+  const ensureDeferred = (): ActivatedDeferredProfile => {
+    if (!deferred) {
+      deferred = profile.activateDeferred(pi, options, getCurrentKeybindings);
+      if (pendingSessionStart) {
+        const replay = pendingSessionStart;
+        pendingSessionStart = undefined;
+        deferred.emit("session_start", replay.event, replay.ctx);
       }
     }
-    if (event && typeof event === "object") {
-      contextSnapshots.set(event, { manager, messages });
-    }
-    return messages;
+    return deferred;
   };
 
-  const renderCache = new ToolRenderCache();
-  const clearRenderCache = (): void => { renderCache.clear(); };
-  pi.on("session_start", clearRenderCache);
-  pi.on("session_tree", clearRenderCache);
-  pi.on("session_compact", clearRenderCache);
-  pi.on("session_shutdown", clearRenderCache);
+  // When custom SDK/test tool factories are injected, activate immediately so factory
+  // invocation counts and custom schemas match synchronous registration identically.
+  if (options.toolFactories) {
+    const activated = ensureDeferred();
+    for (const tool of activated.tools.values()) {
+      pi.registerTool(tool);
+    }
+  } else {
+    const cwd = process.cwd();
+    registerLazyNativeToolShell(pi, createReadToolDefinition(cwd) as unknown as ToolDefinition, ensureDeferred);
+    registerLazyNativeToolShell(pi, createEditToolDefinition(cwd) as unknown as ToolDefinition, ensureDeferred);
+    registerLazyNativeToolShell(pi, createWriteToolDefinition(cwd) as unknown as ToolDefinition, ensureDeferred);
+    registerLazyNativeToolShell(pi, createBashToolDefinition(cwd) as unknown as ToolDefinition, ensureDeferred);
+  }
 
-  const getCurrentKeybindings = () => currentKeybindings;
-  const nativeRenderers = registerTools(profile.tools, pi, options.toolFactories, {
-    getExecutionOptions: options.getExecutionOptions,
-    getKeybindings: getCurrentKeybindings,
-    renderCache,
-    readContextMessages,
-  });
-
-  if (profile.toolPresentation) {
-    registerRemoteToolRenderers(pi, profile.toolPresentation, {
-      getKeybindings: getCurrentKeybindings,
-      renderCache,
-      readContextMessages,
+  if (typeof pi.registerToolRenderer === "function") {
+    pi.registerToolRenderer((toolName, next) => ensureDeferred().resolveToolRenderer(toolName, next));
+    pi.registerCommand("inspect", {
+      description: "Inspect the latest codemode execution on this branch",
+      handler: async (args, ctx) => {
+        await ensureDeferred().runCommand("inspect", args, ctx);
+      },
     });
   }
 
-  registerCodemodeUi(pi, {
-    nativeRenderers,
-    layout: profile.tools,
-    skin: profile.toolPresentation,
-    nestedExtraRenderers: profile.createNestedExtraRenderers?.(getCurrentKeybindings),
-    getKeybindings: getCurrentKeybindings,
-    readContextMessages,
+  pi.on("session_start", (event, ctx) => {
+    if (deferred) {
+      pendingSessionStart = undefined;
+      deferred.emit("session_start", event, ctx);
+    } else if (hasSessionHistory(ctx)) {
+      pendingSessionStart = undefined;
+      ensureDeferred().emit("session_start", event, ctx);
+    } else {
+      pendingSessionStart = { event, ctx };
+    }
+  });
+  pi.on("session_tree", (event, ctx) => {
+    if (deferred || hasSessionHistory(ctx)) {
+      ensureDeferred().emit("session_tree", event, ctx);
+    } else {
+      pendingSessionStart = { event, ctx };
+    }
+  });
+  pi.on("session_compact", (event, ctx) => {
+    if (deferred || hasSessionHistory(ctx)) {
+      ensureDeferred().emit("session_compact", event, ctx);
+    } else {
+      pendingSessionStart = { event, ctx };
+    }
+  });
+  pi.on("session_shutdown", (event, ctx) => {
+    pendingSessionStart = undefined;
+    deferred?.emit("session_shutdown", event, ctx);
+  });
+  pi.on("message_start", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("message_start", event, ctx);
+  });
+  pi.on("message_update", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("message_update", event, ctx);
+  });
+  pi.on("message_end", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("message_end", event, ctx);
+  });
+  pi.on("tool_execution_start", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("tool_execution_start", event, ctx);
+  });
+  pi.on("tool_execution_update", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("tool_execution_update", event, ctx);
+  });
+  pi.on("tool_execution_end", (event, ctx) => {
+    if (ctx?.mode === "tui") ensureDeferred().emit("tool_execution_end", event, ctx);
   });
 
   let currentModelId: string | undefined;
@@ -220,13 +291,12 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
     bindInlineSkillsHandle(payload.handle);
   };
 
-  profile.registerToolRenderers?.(pi, () => currentKeybindings);
   pi.registerMarkdownTransformer((markdown, context) => {
     const prepared =
       context.messageType === "user" && inlineSkillsHandle?.formatUserMarkdown
         ? inlineSkillsHandle.formatUserMarkdown(markdown, context.messageId)
         : markdown;
-    return profile.transformMarkdown(prepared, context);
+    return ensureDeferred().transformMarkdown(prepared, context);
   });
 
   pi.on("model_select", (event) => {
@@ -388,7 +458,7 @@ export function registerProfile(pi: ExtensionAPI, profile: Profile, options: UiO
         editorTheme,
         keybindings,
         getTheme,
-        () => { void copyLastReply(ctx); },
+        () => { void ensureDeferred().copyLastReply(ctx); },
         () => {
           activeFooter?.invalidate();
           tui.requestRender();

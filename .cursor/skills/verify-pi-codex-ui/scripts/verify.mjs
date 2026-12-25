@@ -33,7 +33,10 @@ function doctor() {
   assert.ok(major > 22 || major === 22 && minor >= 19, "Node 22.19+ required");
   const pnpm = execFileSync("pnpm", ["--version"], { encoding: "utf8" }).trim();
   assert.equal(`pnpm@${pnpm}`, manifest.packageManager, "Use the repository pnpm version");
-  for (const path of ["extensions/codex-ui/dist/index.js"]) assert.ok(existsSync(path), `Build missing: ${path}`);
+  const plugin = "extensions/codex-ui";
+  const { files } = JSON.parse(readFileSync(join(plugin, "package.json"), "utf8"));
+  assert.ok(files.includes("dist/index.js"), "Missing Codex UI entry in published files");
+  for (const path of files) assert.ok(existsSync(join(plugin, path)), `Build missing: ${plugin}/${path}`);
   const pythonInfo = inspectPython();
   const gitRoot = realpathSync(execFileSync("git", ["rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim());
   const dependencyRoot = realpathSync("node_modules");

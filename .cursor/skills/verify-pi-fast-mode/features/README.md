@@ -6,6 +6,7 @@
 | [Speed badge](footer.md) | `nocolor`, `codex-theme-first`, `codex-fast-first`, `claude-theme-first`, `claude-fast-first` |
 | [Same-turn recovery](recovery.md) | `fallback` |
 | [Catalog availability](catalog.md) | `catalog-lifecycle`, `catalog-slow-picker`, `catalog-slow-turn`, `catalog-retry-success`, `catalog-retry-failure`, `catalog-auto-recovery` |
+| [Default route startup](catalog.md#default-route-startup) | `catalog-prefetch`, `catalog-prefetch-combined`, `catalog-prefetch-override`, `catalog-prefetch-offline` |
 | [Combined extensions](#combined-extensions) | `combined-stock`, `combined-codex`, `combined-codex-reverse`, `combined-claude`, `combined-claude-reverse`, `combined-antigravity`, `combined-antigravity-reverse` |
 
 ## Combined extensions

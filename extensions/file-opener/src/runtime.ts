@@ -2,10 +2,9 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, type Component, type Markdown, type TUI } from "@earendil-works/pi-tui";
-import { configPath, defaultSettings, loadConfig } from "./config.js";
-import { pairSourceAndDisplay, type DecorationLinks, type LeafRange } from "./decoration.js";
+import type { DecorationLinks, LeafRange } from "./decoration.js";
+import { loadDeferred } from "./deferred-entry.js";
 import { bindScreens, type FullscreenScreens } from "./fullscreen.js";
-import { activatePlan } from "./launch.js";
 import {
   err,
   ok,
@@ -26,16 +25,8 @@ import {
   type AssistantBodyUpdate,
   type TranscriptPaintBridge,
 } from "./pi-markdown.js";
-import { runOpenCommand, type PickerSessionBridge } from "./picker.js";
-import { createOpenPlan } from "./plans.js";
-import { collectReferences } from "./references.js";
-import {
-  createTargetChecks,
-  defaultPathExt,
-  inspectTarget,
-  resolveLocal,
-  type TargetChecks,
-} from "./targets.js";
+import type { PickerSessionBridge } from "./picker.js";
+import type { inspectTarget, TargetChecks } from "./targets.js";
 
 const MAX_UNIQUE_PATHS_PER_SLOT = 256;
 const WIDGET_KEY = "file-opener:binding";
@@ -105,13 +96,13 @@ function formatActivationError(result: { readonly reason: string; readonly detai
 
 export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBridge {
   private ctx: ExtensionContext | undefined;
-  private activeScope: Scope;
+  private activeScope: Scope | undefined;
   private activeEpoch = 0;
   private configRevision = 0;
   private configReady = false;
-  private settings: Settings;
+  private settings: Settings | undefined;
   private configBrokenDetail: string | undefined;
-  private checks: TargetChecks;
+  private checks: TargetChecks | undefined;
   private abortController = new AbortController();
   private tui: TUI | undefined;
   private screens: FullscreenScreens | undefined;
@@ -123,31 +114,58 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   private warnedCliOnlyRegular = false;
   private warnedMountFailure = false;
   private disposed = false;
+  private pendingConfigTimer: ReturnType<typeof setImmediate> | undefined;
+  private pendingConfigPromise: { epoch: number; promise: Promise<void> } | undefined;
 
-  private readonly getConfigPathFn: () => string;
+  private readonly getConfigPathOverride: (() => string) | undefined;
   private readonly platform: NodeJS.Platform;
   private readonly home: string;
   private readonly now: () => number;
   private readonly runFn: RunInvocation | undefined;
-  private readonly inspectFn: typeof inspectTarget;
+  private readonly inspectOverride: typeof inspectTarget | undefined;
   private readonly doubleClickDelayMs: number | undefined;
 
   constructor(deps: RuntimeDeps = {}) {
-    this.getConfigPathFn = deps.getConfigPath ?? configPath;
+    this.getConfigPathOverride = deps.getConfigPath;
     this.platform = deps.platform ?? process.platform;
     this.home = deps.home ?? homedir();
     this.now = deps.now ?? Date.now;
     this.runFn = deps.run;
-    this.inspectFn = deps.inspect ?? inspectTarget;
+    this.inspectOverride = deps.inspect;
     this.doubleClickDelayMs = deps.doubleClickDelayMs;
+  }
 
-    this.activeScope = this.makeScope(process.cwd());
-    this.settings = defaultSettings(this.getConfigPathFn(), 0, false);
-    this.checks = createTargetChecks(this.inspectFn, this.activeScope, this.now);
+  private getConfigPath(): string {
+    return (this.getConfigPathOverride ?? loadDeferred().configPath)();
+  }
+
+  private getInspectFn(): typeof inspectTarget {
+    return this.inspectOverride ?? loadDeferred().inspectTarget;
+  }
+
+  private ensureScope(): Scope {
+    if (!this.activeScope) {
+      this.activeScope = this.makeScope(this.ctx ? this.resolveSessionCwd(this.ctx) : process.cwd());
+    }
+    return this.activeScope;
+  }
+
+  private ensureChecks(): TargetChecks {
+    if (!this.checks) {
+      this.checks = loadDeferred().createTargetChecks(this.getInspectFn(), this.ensureScope(), this.now);
+    }
+    return this.checks;
+  }
+
+  private ensureSettings(): Settings {
+    if (!this.settings) {
+      this.settings = loadDeferred().defaultSettings(this.getConfigPath(), this.configRevision, false);
+    }
+    return this.settings;
   }
 
   get scope(): Scope {
-    return this.activeScope;
+    return this.ensureScope();
   }
 
   get epoch(): number {
@@ -167,7 +185,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       cwd: resolve(cwd),
       home: this.home,
       platform: this.platform,
-      pathExt: defaultPathExt(this.platform),
+      pathExt: loadDeferred().defaultPathExt(this.platform),
     };
   }
 
@@ -213,7 +231,16 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.tui = undefined;
   }
 
+  private cancelPendingConfigTimer(): void {
+    if (this.pendingConfigTimer !== undefined) {
+      clearImmediate(this.pendingConfigTimer);
+      this.pendingConfigTimer = undefined;
+    }
+  }
+
   private cancelInflight(): void {
+    this.cancelPendingConfigTimer();
+    this.pendingConfigPromise = undefined;
     this.abortController.abort();
     this.abortController = new AbortController();
   }
@@ -224,26 +251,46 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.teardownUiBindings();
     this.activeEpoch++;
     this.ctx = ctx;
-    this.activeScope = this.makeScope(this.resolveSessionCwd(ctx));
-    this.checks = createTargetChecks(this.inspectFn, this.activeScope, this.now);
+    this.activeScope = undefined;
+    this.checks = undefined;
+    this.settings = undefined;
     this.configBrokenDetail = undefined;
     this.warnedCliOnlyRegular = false;
 
     const currentEpoch = this.activeEpoch;
-    const path = this.getConfigPathFn();
     // Hold verification until initial config finishes loading so historical slots render once with real settings.
     this.configReady = false;
     this.configRevision++;
-    this.settings = defaultSettings(path, this.configRevision, false);
 
     if (ctx.mode === "tui") {
       this.mountWidget(ctx, currentEpoch);
     }
 
-    void this.loadInitialConfig(currentEpoch, path);
+    // Defer config parsing and deferred chunk evaluation until right after session_start paints,
+    // unless historical slots or an immediate /open command demand it sooner.
+    this.pendingConfigTimer = setImmediate(() => {
+      this.pendingConfigTimer = undefined;
+      if (!this.isSessionActive(currentEpoch) || this.configReady) return;
+      void this.ensureInitialConfig(currentEpoch);
+    });
+    this.pendingConfigTimer.unref?.();
+  }
+
+  private ensureInitialConfig(epoch: number): Promise<void> {
+    this.cancelPendingConfigTimer();
+    if (this.configReady || !this.isSessionActive(epoch)) {
+      return Promise.resolve();
+    }
+    if (this.pendingConfigPromise && this.pendingConfigPromise.epoch === epoch) {
+      return this.pendingConfigPromise.promise;
+    }
+    const promise = this.loadInitialConfig(epoch, this.getConfigPath());
+    this.pendingConfigPromise = { epoch, promise };
+    return promise;
   }
 
   private async loadInitialConfig(epoch: number, path: string): Promise<void> {
+    const { defaultSettings, loadConfig } = loadDeferred();
     const nextRevision = this.configRevision + 1;
     const loaded = await loadConfig(path, this.platform, nextRevision);
     if (!this.isSessionActive(epoch)) return;
@@ -328,6 +375,8 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.unmountTranscript = mounted.value;
     if (this.configReady) {
       void this.verifyBatch([...this.initialScanPendingSlots], epoch);
+    } else if (this.initialScanPendingSlots.size > 0) {
+      void this.ensureInitialConfig(epoch);
     }
     this.initialScanPendingSlots.clear();
   }
@@ -337,12 +386,16 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.cancelInflight();
     this.activeEpoch++;
     this.ctx = ctx;
-    this.activeScope = this.makeScope(this.resolveSessionCwd(ctx));
-    this.checks = createTargetChecks(this.inspectFn, this.activeScope, this.now);
+    this.activeScope = undefined;
+    this.checks = undefined;
     this.screens?.revokeAll();
 
     const currentEpoch = this.activeEpoch;
-    this.recomputeAllSlots(currentEpoch);
+    if (this.configReady) {
+      this.recomputeAllSlots(currentEpoch);
+    } else {
+      void this.ensureInitialConfig(currentEpoch);
+    }
   }
 
   onToolExecutionEnd(toolName: string, args: unknown): void {
@@ -350,11 +403,15 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     if (toolName !== "write" && toolName !== "edit" && toolName !== "bash" && toolName !== "powershell") {
       return;
     }
+    if (!this.checks && this.slots.size === 0) {
+      return;
+    }
 
+    const checks = this.ensureChecks();
     if (toolName === "bash" || toolName === "powershell") {
       // Shell commands can modify arbitrary paths (e.g. chmod +x, rm, mv), so drop all
       // positive/negative cache entries and re-verify mounted slots.
-      this.checks.clear();
+      checks.clear();
       this.recomputeAllSlots(this.activeEpoch);
       return;
     }
@@ -364,18 +421,18 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const candidatePath = (args as { path?: unknown; file_path?: unknown }).path
         ?? (args as { file_path?: unknown }).file_path;
       if (typeof candidatePath === "string" && candidatePath.length > 0) {
-        const resolved = resolveLocal(
+        const resolved = loadDeferred().resolveLocal(
           { origin: "plain", raw: candidatePath, path: candidatePath },
-          this.activeScope,
+          this.ensureScope(),
         );
         if (resolved.ok) mutatedPaths.push(resolved.value);
       }
     }
 
     if (mutatedPaths.length > 0) {
-      this.checks.invalidatePaths(mutatedPaths);
+      checks.invalidatePaths(mutatedPaths);
     }
-    this.checks.invalidateNegative();
+    checks.invalidateNegative();
     this.recomputeAllSlots(this.activeEpoch);
   }
 
@@ -383,7 +440,8 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.disposed = true;
     this.activeEpoch++;
     this.cancelInflight();
-    this.checks.clear();
+    this.checks?.clear();
+    this.checks = undefined;
     this.teardownUiBindings();
     this.ctx = undefined;
   }
@@ -466,6 +524,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     }
 
     let displayedHits = slot.displayHitsCache.get(displayedTokens);
+    const { collectReferences, pairSourceAndDisplay } = loadDeferred();
     if (!displayedHits) {
       displayedHits = collectReferences(displayedTokens, this.platform);
       slot.displayHitsCache.set(displayedTokens, displayedHits);
@@ -592,6 +651,10 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
 
   private async verifyBatch(batch: readonly SlotState[], epoch: number): Promise<void> {
     if (batch.length === 0 || !this.isSessionActive(epoch)) return;
+    const { collectReferences, createOpenPlan, resolveLocal } = loadDeferred();
+    const scope = this.ensureScope();
+    const checks = this.ensureChecks();
+    const settings = this.ensureSettings();
     const configRev = this.configRevision;
     const signal = this.abortController.signal;
 
@@ -629,7 +692,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       for (const ref of sourceRefs) {
         const key = refKey(ref);
         if (plans.has(key)) continue;
-        const resolved = resolveLocal(ref, this.activeScope);
+        const resolved = resolveLocal(ref, scope);
         if (!resolved.ok) {
           plans.set(key, resolved);
           continue;
@@ -644,7 +707,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const inspectedByPath = new Map<string, Result<import("./model.js").FileInfo>>();
       await Promise.all(
         [...uniquePaths].map(async (abs) => {
-          const res = await this.checks.lookup(abs, signal);
+          const res = await checks.lookup(abs, signal);
           inspectedByPath.set(abs, res);
         }),
       );
@@ -658,7 +721,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
           plans.set(entry.key, info);
           continue;
         }
-        plans.set(entry.key, createOpenPlan(entry.ref, info.value, this.settings, this.platform));
+        plans.set(entry.key, createOpenPlan(entry.ref, info.value, settings, this.platform));
       }
 
       preparedSlots.push({ slot: snap.slot, slotRevision: snap.slotRevision, sourceRefs, plans });
@@ -691,20 +754,21 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   // --- PickerSessionBridge ---
 
   configStatusSummary(): string {
+    const settings = this.ensureSettings();
     const mode = this.screens?.mode ?? "regular";
     const status = this.configBrokenDetail
       ? `error (${this.configBrokenDetail})`
-      : this.settings.present
+      : settings.present
         ? "loaded"
         : "default (no config file)";
-    return `file-opener | config=${this.settings.configPath} (${status}) | defaultEditor=${this.settings.defaultEditor} | associations=${this.settings.associations.size} | mode=${mode}`;
+    return `file-opener | config=${settings.configPath} (${status}) | defaultEditor=${settings.defaultEditor} | associations=${settings.associations.size} | mode=${mode}`;
   }
 
   async reloadConfig(): Promise<Result<string>> {
     const epoch = this.activeEpoch;
-    const path = this.getConfigPathFn();
+    const path = this.getConfigPath();
     const nextRevision = this.configRevision + 1;
-    const loaded = await loadConfig(path, this.platform, nextRevision);
+    const loaded = await loadDeferred().loadConfig(path, this.platform, nextRevision);
     if (!this.isSessionActive(epoch)) {
       return err("stale", "Session changed during reload");
     }
@@ -713,35 +777,31 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       return loaded;
     }
 
+    this.configReady = true;
     this.configRevision = nextRevision;
     this.settings = loaded.value;
     this.configBrokenDetail = undefined;
-    this.checks.clear();
+    this.checks?.clear();
     this.screens?.revokeAll();
     this.recomputeAllSlots(epoch);
     return ok(this.configStatusSummary());
   }
 
   async prepareFresh(refs: readonly Reference[]): Promise<readonly Result<OpenPlan>[]> {
+    const { createOpenPlan, resolveLocal } = loadDeferred();
     if (!this.configReady) {
       const epoch = this.activeEpoch;
-      const loaded = await loadConfig(this.getConfigPathFn(), this.platform, this.configRevision + 1);
+      await this.ensureInitialConfig(epoch);
       if (!this.isSessionActive(epoch)) return refs.map(() => err("stale", "Session changed"));
-      this.configReady = true;
-      this.configRevision++;
-      if (loaded.ok) {
-        this.settings = loaded.value;
-        this.configBrokenDetail = undefined;
-      } else {
-        this.settings = defaultSettings(this.getConfigPathFn(), this.configRevision, true);
-        this.configBrokenDetail = loaded.detail ?? loaded.reason;
-      }
     }
     if (this.configBrokenDetail) {
       return refs.map(() => err("config", this.configBrokenDetail));
     }
+    const scope = this.ensureScope();
+    const settings = this.ensureSettings();
+    const inspectFn = this.getInspectFn();
     const signal = this.abortController.signal;
-    const resolvedByIdx = refs.map((ref) => resolveLocal(ref, this.activeScope));
+    const resolvedByIdx = refs.map((ref) => resolveLocal(ref, scope));
     const uniqueAbs = new Set<string>();
     for (const r of resolvedByIdx) {
       if (r.ok) uniqueAbs.add(r.value);
@@ -755,7 +815,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const chunk = list.slice(i, i + batchSize);
       await Promise.all(
         chunk.map(async (abs) => {
-          inspected.set(abs, await this.inspectFn(abs, this.activeScope, signal));
+          inspected.set(abs, await inspectFn(abs, scope, signal));
         }),
       );
     }
@@ -766,19 +826,19 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const info = inspected.get(resolved.value);
       if (!info) return err("missing", "File does not exist");
       if (!info.ok) return info;
-      return createOpenPlan(ref, info.value, this.settings, this.platform);
+      return createOpenPlan(ref, info.value, settings, this.platform);
     });
   }
 
   async open(plan: OpenPlan): Promise<void> {
     const epoch = this.activeEpoch;
-    const outcome = await activatePlan(plan, {
-      scope: this.activeScope,
-      settings: this.settings,
+    const outcome = await loadDeferred().activatePlan(plan, {
+      scope: this.ensureScope(),
+      settings: this.ensureSettings(),
       signal: this.abortController.signal,
       current: () => this.isSessionActive(epoch),
       run: this.runFn,
-      inspect: this.inspectFn,
+      inspect: this.getInspectFn(),
     });
     if (!outcome.ok && this.isSessionActive(epoch)) {
       this.notify(`Cannot open file: ${formatActivationError(outcome)}`, "warning");
@@ -786,6 +846,9 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
   }
 
   async handleOpenCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
-    await runOpenCommand(args, ctx, this);
+    if (!this.configReady && this.ctx) {
+      await this.ensureInitialConfig(this.activeEpoch);
+    }
+    await loadDeferred().runOpenCommand(args, ctx, this);
   }
 }

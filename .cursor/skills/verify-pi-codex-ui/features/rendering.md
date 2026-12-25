@@ -29,7 +29,7 @@ done
 
 组件入口也可只接收一个主题的插件名。组件驱动通过 Pi 的资源加载和工具渲染器解析加载已构建的扩展，向原版 `ToolExecutionComponent` 与 `AssistantMessageComponent` 提交受控更新。参照组件使用单独加载的扩展实例，并且只接收当前完整状态，避免参照组件复用已挂载组件的缓存。PTY 以预设离线模型提交指令，用两个文件信号分段放行真实 Bash 输出。通过工具更新事件和完成同步的终端画面确认每一段已呈现后，再发送下一步按键。
 
-组件比对保存到 `.tmp/test-results/render-equivalence-*/<profile>.json`。核对失败检查的阶段、宽度和首个不同的 ANSI 行。使用两份证据里的 `frames` 比较不同版本的同一检查点。PTY 证据位于 `.tmp/test-results/<profile>-render-<mode>-*/`，包括 `journey.json` 的按键和画面、`events.json` 的更新与结果以及 `terminal-*.ansi`。失败后核对证据，确保本次进程和进程组已停止、scratch 已清理，再从干净会话复跑。保存输出的字节校验在清理前完成。
+组件驱动将完整 `dist/` 复制到隔离目录，参考实例从 `reference-theme.mjs` 加载自己的运行时和延迟模块。组件比对保存到 `.tmp/test-results/render-equivalence-*/<profile>.json`。用 `filesSha256` 核对入口、运行时、分块与主题。核对失败检查的阶段、宽度和首个不同的 ANSI 行。使用两份证据里的 `frames` 比较不同版本的同一检查点。PTY 证据位于 `.tmp/test-results/<profile>-render-<mode>-*/`，包括 `journey.json` 的按键和画面、`events.json` 的更新与结果以及 `terminal-*.ansi`。失败后核对证据，确保本次进程和进程组已停止、scratch 已清理，再从干净会话复跑。保存输出的字节校验在清理前完成。
 
 ## Gotchas
 

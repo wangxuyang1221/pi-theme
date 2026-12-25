@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { createHash } from "node:crypto";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
@@ -45,9 +45,11 @@ async function verify(profile, evidence) {
     return loadThemeFromPath(filename, "truecolor");
   };
   const extensionPath = join(extensionDir, "dist/index.js");
-  const referencePath = join(cwd, "reference-theme.mjs");
-  // A separate module instance keeps the reference independent of the mounted renderer's caches.
-  copyFileSync(extensionPath, referencePath);
+  const referenceDir = join(cwd, "reference");
+  const referencePath = join(referenceDir, "reference-theme.mjs");
+  // Relative imports, including lazy chunks, must use a separate module cache in the reference.
+  cpSync(dirname(extensionPath), referenceDir, { recursive: true });
+  renameSync(join(referenceDir, "index.js"), referencePath);
   async function load(path) {
     const settingsManager = SettingsManager.inMemory({ defaultProjectTrust: "never" });
     const resourceLoader = new DefaultResourceLoader({
@@ -67,9 +69,13 @@ async function verify(profile, evidence) {
   const checks = [];
   const errors = [];
   const frames = {};
+  const { files } = JSON.parse(readFileSync(join(extensionDir, "package.json"), "utf8"));
   const report = {
     profile: profile.name, host, pid: process.pid,
     bundleSha256: createHash("sha256").update(readFileSync(extensionPath)).digest("hex"),
+    filesSha256: Object.fromEntries(files.map(file => [
+      file, createHash("sha256").update(readFileSync(join(extensionDir, file))).digest("hex"),
+    ])),
     checks, errors, frames,
   };
   let session, reference;

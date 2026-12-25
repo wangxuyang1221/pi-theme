@@ -326,9 +326,13 @@ test("verifyPackages rejects missing or unregistered plugin directories against 
   repo.write("extensions/codex-ui/package.json", JSON.stringify({
     name: "codex-ui",
     pi: { extensions: ["./dist/index.js"], themes: ["./themes/codex-pi.json"] },
-    files: ["dist/index.js", "themes/codex-pi.json"],
+    files: ["dist/index.js", "dist/package.json", "dist/runtime.cjs", "dist/deferred.cjs", "themes/codex-pi.json"],
   }));
+  repo.write("extensions/codex-ui/src/deferred.ts", "export {};\n");
+  repo.write("extensions/codex-ui/dist/package.json", "{}\n");
   repo.write("extensions/codex-ui/dist/index.js", "export default function () {}\n");
+  repo.write("extensions/codex-ui/dist/runtime.cjs", "module.exports = () => ({});\n");
+  repo.write("extensions/codex-ui/dist/deferred.cjs", "module.exports = () => ({});\n");
   repo.write("extensions/codex-ui/themes/codex-pi.json", JSON.stringify({ name: "codex-pi" }));
 
   // Missing registered plugin directory must fail and name config/plugins.json.
@@ -338,11 +342,23 @@ test("verifyPackages rejects missing or unregistered plugin directories against 
   repo.write("extensions/claude-code-ui/package.json", JSON.stringify({
     name: "claude-code-ui",
     pi: { extensions: ["./dist/index.js"], themes: ["./themes/claude-code.json"] },
-    files: ["dist/index.js", "themes/claude-code.json"],
+    files: ["dist/index.js", "dist/package.json", "dist/runtime.cjs", "themes/claude-code.json"],
   }));
+  repo.write("extensions/claude-code-ui/dist/package.json", "{}\n");
   repo.write("extensions/claude-code-ui/dist/index.js", "export default function () {}\n");
+  repo.write("extensions/claude-code-ui/dist/runtime.cjs", "module.exports = () => ({});\n");
   repo.write("extensions/claude-code-ui/themes/claude-code.json", JSON.stringify({ name: "claude-code" }));
   await expect(verifyPackages(repo.root)).resolves.toBeUndefined();
+
+  // Stale/unlisted files inside dist/ must be rejected.
+  repo.write("extensions/claude-code-ui/dist/stale.js", "export {};\n");
+  await expect(verifyPackages(repo.root)).rejects.toThrow(/dist\/ contents/);
+  rmSync(join(repo.root, "extensions/claude-code-ui/dist/stale.js"));
+
+  // Typing dist/package.json as ESM would make jiti bypass virtual host modules and must be rejected.
+  repo.write("extensions/claude-code-ui/dist/package.json", JSON.stringify({ type: "module" }));
+  await expect(verifyPackages(repo.root)).rejects.toThrow(/dist\/package\.json/);
+  repo.write("extensions/claude-code-ui/dist/package.json", "{}\n");
 
   repo.write("extensions/rogue-ui/package.json", "{}");
   await expect(verifyPackages(repo.root)).rejects.toThrow(/config\/plugins\.json/);
@@ -356,9 +372,11 @@ test("verifyPackages supports theme-less plugins declared with theme: null in co
   repo.write("extensions/inline-skills/package.json", JSON.stringify({
     name: "inline-skills",
     pi: { extensions: ["./dist/index.js"] },
-    files: ["dist/index.js"],
+    files: ["dist/index.js", "dist/package.json", "dist/runtime.cjs"],
   }));
+  repo.write("extensions/inline-skills/dist/package.json", "{}\n");
   repo.write("extensions/inline-skills/dist/index.js", "export default function () {}\n");
+  repo.write("extensions/inline-skills/dist/runtime.cjs", "module.exports = () => ({});\n");
   await expect(verifyPackages(repo.root)).resolves.toBeUndefined();
 });
 

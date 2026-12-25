@@ -223,6 +223,50 @@ function hasConflictingRoutingOrAuthHeaders(
   return false;
 }
 
+export function buildCodexOAuthRouteFromToken(params: {
+  readonly store: CatalogSnapshotStore;
+  readonly baseUrl: string;
+  readonly modelId: string;
+  readonly accessToken: string;
+  readonly expectedAccountId?: string;
+}): VerifiedSubscriptionRoute | undefined {
+  const effectiveBase = normalizeOfficialBaseUrl("openai-codex", params.baseUrl);
+  if (!effectiveBase) return undefined;
+
+  const payload = decodeJwtPayload(params.accessToken);
+  const authClaim = payload && isPlainRecord(payload[JWT_CLAIM_PATH]) ? payload[JWT_CLAIM_PATH] : undefined;
+  const accountId = typeof authClaim?.chatgpt_account_id === "string" && ACCOUNT_ID_RE.test(authClaim.chatgpt_account_id)
+    ? authClaim.chatgpt_account_id
+    : undefined;
+  if (!accountId) return undefined;
+  if (params.expectedAccountId !== undefined && params.expectedAccountId !== accountId) {
+    return undefined;
+  }
+
+  const userSubject = typeof authClaim?.chatgpt_user_id === "string" && authClaim.chatgpt_user_id
+    ? authClaim.chatgpt_user_id
+    : typeof payload?.sub === "string" && payload.sub
+      ? payload.sub
+      : undefined;
+  const planHint = typeof authClaim?.chatgpt_plan_type === "string" ? authClaim.chatgpt_plan_type : "";
+
+  const partitionKey = userSubject
+    ? params.store.hmacKey(["codex-oauth", effectiveBase, accountId, userSubject, planHint])
+    : params.store.hmacKey(["codex-oauth-ephemeral", effectiveBase, accountId, params.accessToken]);
+
+  return {
+    kind: "codex-oauth",
+    provider: "openai-codex",
+    api: "openai-codex-responses",
+    baseUrl: effectiveBase,
+    modelId: params.modelId,
+    partitionKey,
+    accessToken: params.accessToken,
+    accountId,
+    forwardHeaders: {},
+  };
+}
+
 function isDirectAudienceValid(payload: Record<string, unknown>): boolean {
   const aud = payload.aud;
   if (typeof aud === "string") {
@@ -675,42 +719,23 @@ export class CatalogManager {
     const payload = decodeJwtPayload(token);
 
     if (isCodex) {
-      const authClaim = payload && isPlainRecord(payload[JWT_CLAIM_PATH]) ? payload[JWT_CLAIM_PATH] : undefined;
-      const accountId = typeof authClaim?.chatgpt_account_id === "string" && ACCOUNT_ID_RE.test(authClaim.chatgpt_account_id)
-        ? authClaim.chatgpt_account_id
-        : undefined;
-      if (!accountId) return undefined;
+      const codexRoute = buildCodexOAuthRouteFromToken({
+        store: this.store,
+        baseUrl: effectiveBase,
+        modelId: model.id,
+        accessToken: token,
+      });
+      if (!codexRoute) return undefined;
 
       if (
-        hasConflictingRoutingOrAuthHeaders(model.headers, token, accountId)
-        || hasConflictingRoutingOrAuthHeaders(resolvedAuth.headers, token, accountId)
-        || hasConflictingRoutingOrAuthHeaders(options?.runtimeHeaders, token, accountId)
+        hasConflictingRoutingOrAuthHeaders(model.headers, token, codexRoute.accountId)
+        || hasConflictingRoutingOrAuthHeaders(resolvedAuth.headers, token, codexRoute.accountId)
+        || hasConflictingRoutingOrAuthHeaders(options?.runtimeHeaders, token, codexRoute.accountId)
       ) {
         return undefined;
       }
 
-      const userSubject = typeof authClaim?.chatgpt_user_id === "string" && authClaim.chatgpt_user_id
-        ? authClaim.chatgpt_user_id
-        : typeof payload?.sub === "string" && payload.sub
-          ? payload.sub
-          : undefined;
-      const planHint = typeof authClaim?.chatgpt_plan_type === "string" ? authClaim.chatgpt_plan_type : "";
-
-      const partitionKey = userSubject
-        ? this.hmacKey(["codex-oauth", effectiveBase, accountId, userSubject, planHint])
-        : this.hmacKey(["codex-oauth-ephemeral", effectiveBase, accountId, token]);
-
-      return {
-        kind: "codex-oauth",
-        provider: providerId,
-        api: apiId,
-        baseUrl: effectiveBase,
-        modelId: model.id,
-        partitionKey,
-        accessToken: token,
-        accountId,
-        forwardHeaders: {},
-      };
+      return codexRoute;
     }
 
     // Direct OpenAI Sign in with ChatGPT
@@ -801,6 +826,22 @@ export class CatalogManager {
     const age = now - record.fetchedAt;
     if (age < 0) return false;
     return this.checkOffline() ? age < CATALOG_FRESH_MS : age < CATALOG_GRACE_CUTOFF_MS;
+  }
+
+  /**
+   * Kick off an early read-only catalog GET for a pre-verified default route without
+   * marking the partition active or arming background retry timers before session_start
+   * authoritatively adopts or invalidates it.
+   */
+  startSpeculativePrefetch(route: VerifiedSubscriptionRoute): void {
+    if (this.disposed || this.checkOffline()) return;
+    if (this.activePartitionKey === undefined) {
+      this.activePartitionKey = null;
+    }
+    if (this.isFresh(route.partitionKey)) return;
+    const state = this.getOrCreatePartition(route.partitionKey);
+    if (state.inFlight) return;
+    void this.startFetch(route, state);
   }
 
   /**

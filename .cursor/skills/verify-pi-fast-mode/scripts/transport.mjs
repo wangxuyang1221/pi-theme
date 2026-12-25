@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { Socket, Server } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
 import { zstdDecompressSync } from "node:zlib";
@@ -12,6 +12,26 @@ let responseNumber = 0;
 
 function record(type, details = {}) {
   appendFileSync(`${root}/events.jsonl`, `${JSON.stringify({ type, elapsedMs: performance.now(), ...details })}\n`);
+}
+
+// Observe Pi's first bracketed-paste enable and badge on the same timeline as fetch.
+if (process.env.VERIFY_CATALOG_STARTUP === "1") {
+  const write = process.stdout.write;
+  const markers = new Map([["terminal_start", Buffer.from("\x1b[?2004h")], ["first_bolt", Buffer.from("\u{f140b}")]]);
+  let tail = Buffer.alloc(0);
+  process.stdout.write = function (chunk, ...args) {
+    if (markers.size) {
+      const bytes = Buffer.concat([tail, Buffer.from(chunk)]);
+      for (const [name, marker] of markers) {
+        if (bytes.includes(marker)) {
+          record(name);
+          markers.delete(name);
+        }
+      }
+      tail = bytes.subarray(-8);
+    }
+    return write.call(this, chunk, ...args);
+  };
 }
 
 function unexpected(details) {
@@ -100,8 +120,11 @@ async function fixtureFetch(input, init) {
       url.search === "?client_version=0.177.3" && (redirect === "manual" || redirect === "error")) {
     // Leave time for a cold-start footer paint before a restart catalog resolves.
     const attempt = ++catalogNumber;
-    const { delayMs = 300, status = 200 } = fixture.catalog?.[attempt - 1] ?? {};
+    const { delayMs = 300, status = 200, hold } = fixture.catalog?.[attempt - 1] ?? {};
     try {
+      while (hold && !existsSync(`${root}/release-catalog`)) {
+        await delay(10, undefined, { signal: request.signal });
+      }
       await delay(delayMs, undefined, { signal: request.signal });
     } catch (error) {
       if (request.signal.aborted) record("catalog_aborted", { attempt });

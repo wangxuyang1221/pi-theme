@@ -22,7 +22,7 @@ Pi 是短生命周期 TUI，没有常驻服务。每个 case 在 `.tmp/verify-pi
 conda run -n codex-py312 python -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(j.PACKAGES), indent=2))"
 ```
 
-只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.11.0`、四个插件的 `dist/index.js` 是否已构建，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`。任何异常先看 Doctor，再从干净配置重跑。
+只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.11.0`、四个插件的构建文件是否齐全，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`，安装时按 `filesSha256` 逐项比对解包后的入口、运行时、分块、包元数据及主题。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 

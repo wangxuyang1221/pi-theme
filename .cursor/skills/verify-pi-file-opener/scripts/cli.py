@@ -62,13 +62,16 @@ def doctor(packages):
     plugins = {}
     for name in dict.fromkeys(packages):
         folder = REPO / 'extensions' / name
-        manifest = json.loads((folder / 'package.json').read_text())['pi']
+        package = json.loads((folder / 'package.json').read_text())
+        manifest = package['pi']
         theme = THEMES[name][0] if name in THEMES else None
         expected = [f'./themes/{theme}.json'] if theme else []
         if (registry[name] != theme or manifest.get('extensions') != ['./dist/index.js']
                 or manifest.get('themes', []) != expected):
             raise ValueError(f'Unexpected Pi resources for {name}: {manifest}')
-        plugins[name] = {entry: digest(folder / entry) for entry in manifest['extensions'] + expected}
+        plugins[name] = {f'./{file}': digest(folder / file) for file in package['files']}
+        if not set(manifest['extensions'] + expected).issubset(plugins[name]):
+            raise ValueError(f'Missing Pi resources in published files for {name}')
     probe = """
     import cp, {spawn} from 'node:child_process';
     spawn('/nonexistent/open', ['one'], {shell:false});
