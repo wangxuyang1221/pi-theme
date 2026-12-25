@@ -186,7 +186,7 @@ describe("file-opener targets and safety", () => {
           value: {
             absolute: abs,
             real: abs,
-            id: { dev: 1n, ino: 2n, ctimeNs: 3n, size: 4n },
+            id: { dev: 1n, ino: 2n, mtimeNs: 3n, size: 4n },
             access: "view",
           },
         };

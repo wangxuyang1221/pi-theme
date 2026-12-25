@@ -14,7 +14,7 @@ function makePlan(real: string, line?: number): OpenPlan {
     file: {
       absolute: real,
       real,
-      id: { dev: 1n, ino: 2n, ctimeNs: 3n, size: 4n },
+      id: { dev: 1n, ino: 2n, mtimeNs: 3n, size: 4n },
       access: "view",
     },
     match: { id: "cursor", kind: "editor", editor: { uri: { file: "cursor://file{uriPath}" } } },
@@ -118,6 +118,12 @@ describe("file-opener fullscreen interception", () => {
     const url42 = screens.issue(md, makePlan("/repo/a.ts", 42))!;
     const url99 = screens.issue(md, makePlan("/repo/a.ts", 99))!;
     expect(url42).not.toBe(url99);
+    const updated = makePlan("/repo/a.ts", 42);
+    expect(screens.issue(md, updated)).toBe(url42);
+    const file = { ...updated.file, id: { ...updated.file.id, mtimeNs: 4n } };
+    const updatedUrl = screens.issue(md, { ...updated, file });
+    expect(updatedUrl).toBeDefined();
+    expect(updatedUrl).not.toBe(url42);
 
     // External URL delegates synchronously once to original openUrl.
     (altRenderer1.openUrl as (u: string) => void)("https://pi.dev");

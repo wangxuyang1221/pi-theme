@@ -28,7 +28,7 @@ export interface ActivateActions {
 }
 
 function sameFileId(a: FileId, b: FileId): boolean {
-  return a.dev === b.dev && a.ino === b.ino && a.ctimeNs === b.ctimeNs && a.size === b.size;
+  return a.dev === b.dev && a.ino === b.ino && a.mtimeNs === b.mtimeNs && a.size === b.size;
 }
 
 function sameActivation(a: Activation, b: Activation): boolean {

@@ -428,7 +428,7 @@ export async function inspectTarget(
       id: {
         dev: fstatInfo.dev,
         ino: fstatInfo.ino,
-        ctimeNs: fstatInfo.ctimeNs,
+        mtimeNs: fstatInfo.mtimeNs,
         size: fstatInfo.size,
       },
       access: access.value,
