@@ -345,17 +345,6 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     this.teardownUiBindings();
     this.tui = tui;
 
-    this.screens = bindScreens(
-      tui,
-      (plan) => {
-        void this.open(plan);
-      },
-      () => {
-        this.invalidateAllSlotsOnly();
-      },
-      { doubleClickDelayMs: this.doubleClickDelayMs },
-    );
-
     this.initialScanInProgress = true;
     this.initialScanPendingSlots.clear();
     const mounted = mountTranscript(tui, this);
@@ -373,6 +362,18 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       return;
     }
     this.unmountTranscript = mounted.value;
+    this.screens = bindScreens(
+      tui,
+      (plan) => {
+        void this.open(plan);
+      },
+      () => {
+        // Initial fullscreen sync runs before bindScreens returns. Verification paints history once below.
+        if (this.screens) this.invalidateAllSlotsOnly();
+      },
+      { doubleClickDelayMs: this.doubleClickDelayMs },
+    );
+
     if (this.configReady) {
       void this.verifyBatch([...this.initialScanPendingSlots], epoch);
     } else if (this.initialScanPendingSlots.size > 0) {
@@ -753,7 +754,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
 
   configStatusSummary(): string {
     const settings = this.ensureSettings();
-    const mode = this.screens?.mode ?? "regular";
+    const mode = this.tui?.mode ?? "regular";
     const status = this.configBrokenDetail
       ? `error (${this.configBrokenDetail})`
       : settings.present

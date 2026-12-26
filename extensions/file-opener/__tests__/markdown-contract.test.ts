@@ -108,6 +108,23 @@ it("only mounts transcript hooks on the pinned Pi release and restores them on d
   }
 });
 
+it("leaves the fullscreen URL handler intact when the transcript layout is unsupported", () => {
+  const { tui } = makeFakeTui("fullscreen");
+  tui.children[0]!.clear();
+  const original = tui.openUrl;
+  const runtime = new FileOpenerRuntime();
+  runtime.startSession({
+    mode: "tui",
+    ui: { setWidget: (_key: string, factory: (t: unknown) => void) => factory(tui) },
+  } as never);
+  try {
+    expect(tui.openUrl).toBe(original);
+    expect(runtime.configStatusSummary()).toContain("mode=fullscreen");
+  } finally {
+    runtime.shutdown();
+  }
+});
+
 describe("file-opener Markdown and theme contracts", () => {
   let root: string;
   let cwd: string;
