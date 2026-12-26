@@ -1,6 +1,6 @@
 ---
 name: verify-pi-fast-mode
-description: Verify default Fast, explicit speed selection, provider fallback, and footer layout on stock Pi 1.11.0 and all three UI themes, including Inline Skills request composition. Use after changing fast-mode, the service-tier bridge, or a speed badge layout.
+description: Verify default Fast, explicit speed selection, provider fallback, and footer layout on stock Pi and all three UI themes, including Inline Skills request composition. Use after changing fast-mode, the service-tier bridge, or a speed badge layout.
 ---
 
 # Verify Pi Fast Mode
@@ -15,7 +15,7 @@ description: Verify default Fast, explicit speed selection, provider fallback, a
 "${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/cli.py --doctor
 ```
 
-核对宿主和底层适配器均为 `1.11.0`。六个插件的 `filesSha256` 包含发布清单中的入口、运行时、延迟模块、包元数据及主题。安装前驱动对照解包文件逐项核验。
+核对宿主和底层适配器均与仓库锁定的 Pi 版本一致。六个插件的 `filesSha256` 包含发布清单中的入口、运行时、延迟模块、包元数据及主题。安装前驱动对照解包文件逐项核验。
 
 修改文件写入观察器时，运行 `"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/test_transport.py`。核对两参数只读 `fs.open` 不产生 `file_write`，字符串和数字写标志均能记录目标。
 
@@ -31,7 +31,7 @@ description: Verify default Fast, explicit speed selection, provider fallback, a
 
 默认跑 `regular` 和 `fullscreen` 两种模式。用 `--mode` 选一种，重复传入 `--case` 可重跑多个场景，场景对应的按键和断言见[功能索引](features/README.md)。退出码 `0` 表示全部选中场景通过。
 
-Codex UI 的两种加载顺序均通过 Pi 1.11.0 的 `/settings` → `Theme` → `light` 验证实时换色。按键路线与查证方法见[底栏徽标](features/footer.md)。
+Codex UI 的两种加载顺序均通过 `/settings` → `Theme` → `light` 验证实时换色。按键路线与查证方法见[底栏徽标](features/footer.md)。
 
 Pi 子进程用隔离的 `HOME`、`PI_CODING_AGENT_DIR`、`XDG_*` 和现场生成的合成 OAuth 凭据。[transport.mjs](scripts/transport.mjs) 在进程内拦截 HTTP，回放模拟目录、SSE 和拒绝响应。它阻断套接字连接与监听，Pi 的认证、provider、命令和绘制仍走真实路径。`offline` 和 `catalog-startup-offline` 要求拦截器完全收不到网络尝试。[默认路由启动旅程](features/catalog.md#default-route-startup)还核对会话启动后才请求目录、确认前无闪电、第三方接管时零目录请求和目录不落盘。
 

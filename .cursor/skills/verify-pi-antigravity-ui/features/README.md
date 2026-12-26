@@ -1,6 +1,6 @@
 # Feature map
 
-[Terminal journey](terminal.md) 覆盖发布包安装、欢迎区、提示舱、消息、原生工具、重载改键和 Pi 1.11.0 宿主边界，在普通和全屏终端分别运行。
+[Terminal journey](terminal.md) 覆盖发布包安装、欢迎区、提示舱、消息、原生工具、重载改键和 Pi 宿主边界，在普通和全屏终端分别运行。
 
 [Inline Skills](../../verify-pi-inline-skills/features/theme-bridge.md#antigravity) 覆盖组合安装时的 Prism Thread 菜单与激活卡片、输入区提及、技能栏、Razor Strip、模型注入和会话原文。
 

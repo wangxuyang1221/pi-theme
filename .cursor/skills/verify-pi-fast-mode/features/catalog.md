@@ -26,7 +26,7 @@ Fast Mode 在同一 Pi 进程和工作目录中跨 `/new` 复用速度目录，`
 | Case | Expected observations |
 | --- | --- |
 | `catalog-startup` | 独立安装，直接启动。确认后显示单闪电，首条消息发送一次 `priority`，默认会话目录 `agent/sessions/` 有一条成功回复。 |
-| `catalog-startup-combined` | 按 Inline Skills → Fast Mode → Antigravity UI → File Opener 安装，使用 `--no-session`。首条消息成功且无会话文件。核对欢迎区、`/inline-skills status` 和 `/open status`，命令不增加 POST。 |
+| `catalog-startup-combined` | 按 Inline Skills → Fast Mode → Antigravity UI → File Opener 安装，使用 `--no-session`。首条消息成功且无会话文件。核对欢迎区、`/inline-skills status` 和 `/open status`，命令不增加 POST。回复链接挂载另按 [File Opener 旅程](../../verify-pi-file-opener/features/composition.md#host-version-and-mounting)验证。 |
 | `catalog-startup-override` | 显式传入与默认值相同的 `--model`。确认后首条消息仍使用 `priority`。 |
 | `catalog-startup-offline` | 保持有效的默认路由和合成凭据，启用 `PI_OFFLINE=1`。从启动到执行 `/fast` 再退出，全程零网络尝试、无闪电，显示不可用提示。 |
 | `catalog-startup-observed` | 单独在 Fast Mode 前加载[会话观察器](../scripts/startup-observer.ts)，记录宿主向插件派发的 `session_start` 及选定模型，确认目录 GET 晚于该事件。 |

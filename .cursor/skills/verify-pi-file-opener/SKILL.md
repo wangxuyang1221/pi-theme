@@ -1,6 +1,6 @@
 ---
 name: verify-pi-file-opener
-description: Verify local file references, editor routing, click and selection safety, and the /open picker on stock Pi 1.11.0 and all three UI themes. Use after changing File Opener, assistant Markdown rendering, or fullscreen URL handling.
+description: Verify local file references, editor routing, click and selection safety, and the /open picker on stock Pi and all three UI themes. Use after changing File Opener, assistant Markdown rendering, or fullscreen URL handling.
 ---
 
 # Verify Pi File Opener
@@ -19,7 +19,7 @@ description: Verify local file references, editor routing, click and selection s
 "${PI_PYTHON:-python3}" .cursor/skills/verify-pi-file-opener/scripts/cli.py --doctor
 ```
 
-只读核对 Pi 四包版本、插件清单、无主题声明，以及发布清单中入口、运行时、延迟模块、包元数据和主题的 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和每次启动前重新运行宿主检查、启动器自检和哈希比对。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
+只读核对 Pi 四包版本与仓库锁定版本一致，检查插件清单、无主题声明，以及发布清单中入口、运行时、延迟模块、包元数据和主题的 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和每次启动前重新运行宿主检查、启动器自检和哈希比对。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
 
 ## Drive
 
@@ -30,6 +30,8 @@ description: Verify local file references, editor routing, click and selection s
 ```
 
 `--mode` 接受 `regular`、`fullscreen`、`both`。可重复传入 `--case`，省略或传 `all` 跑全部。退出码 0 表示选中的自动断言通过。每次还要探查一个脚本外的合理失败路径，例如在链接点按后立刻切换配置、对同一列换靶或快速切换会话。
+
+升级 Pi 时按[宿主版本与挂载](features/composition.md#host-version-and-mounting)分别核对回复链接、全屏点击和 `/open`，并检查未核验版本的保护。
 
 第二条命令覆盖[含空格的行内路径](features/references.md)、[键盘选择](features/picker.md)、[零配置 RTF](features/editors.md)和[可执行文件边界](features/boundaries.md)。核对完整文件名和两个拆分文件同时存在时的唯一目标。对照系统关联与 Cursor，带执行位的文件两者都拒绝，0644 的脚本源码仅允许通过明确指定的编辑器打开。
 

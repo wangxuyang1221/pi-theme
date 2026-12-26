@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real CLI/PTY acceptance for inline-skills on stock Pi 1.11.0.
+"""Real CLI/PTY acceptance for inline-skills on the pinned stock Pi release.
 
 Only the model boundary is substituted (fauxProvider via test-support/terminal/model-provider.ts);
 packaging, installation, skill discovery, editor, transcript, session storage and resume are real.

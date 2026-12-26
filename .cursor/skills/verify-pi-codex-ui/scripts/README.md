@@ -56,7 +56,7 @@ Codex `--pi-compat`、Claude 与 Antigravity 独立 CLI 共用 [edit_target.py](
 
 ### Pi host boundary
 
-Pi 1.11.0 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
+Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自的独立安装包启动，并在普通和全屏模式执行[同一组 PTY 断言](../../../../test-support/terminal/pi_host_journey.py)。三套主题首屏显示的版本号均须与仓库根目录 [package.json](../../../../package.json) 锁定的 `@earendil-works/pi-coding-agent` 版本一致。驱动从[共用首启种子](../../../../test-support/fixtures/host-first-run-settings.json)为隔离配置补齐缺失的 `radiusIntroShown: true`，保留显式设置的 `false`。各场景保留以下证据。
 
 - 用 `--agent-dir` 指向安装目录，并将环境变量指向含哨兵配置的另一个目录。启动画面须显示目标插件，错误的 `models.json` 须产生可见警告，离线模型仍完成真实 Bash 请求。退出后复查哨兵和目录内容。用同一文件系统的对照文件校准访问时间；支持时另断言宿主没有读取哨兵或枚举目录。
 - 在未设置令牌的进程从启动到退出检查 OSC 7577 缺席。在使用合成令牌的新进程中校验签名，解码参数并比对实际会话 ID、配置与会话目录、资源和限制参数。子 Bash 将收到的环境状态写入工作区，原生 `/quit` 后检查清除报文。终端模拟器是否信任并重启命令需在对应终端另测。

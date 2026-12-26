@@ -3,7 +3,8 @@ import { Markdown, type Component, type MarkdownTheme, type TUI } from "@earendi
 import { createLinkResolver, decorateBlock, type DecorationLinks } from "./decoration.js";
 import { err, ok, type Dispose, type MarkdownToken, type Result } from "./model.js";
 
-const SUPPORTED_HOST_MAJOR_MINOR = "1.11.";
+// Recheck the private transcript and Markdown layout before admitting another release.
+const SUPPORTED_HOST_VERSION = "1.12.0";
 const RAW_CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/;
 const RAW_CONTROL_CHAR_GLOBAL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g;
 
@@ -81,7 +82,7 @@ interface ContainerInternal {
 }
 
 export function isSupportedPiHostVersion(version: string = VERSION): boolean {
-  return version.startsWith(SUPPORTED_HOST_MAJOR_MINOR);
+  return version === SUPPORTED_HOST_VERSION;
 }
 
 export function containsUnsafeControlChars(text: string): boolean {
@@ -93,7 +94,7 @@ export function sanitizeControlChars(text: string): string {
 }
 
 /**
- * Lex a raw Markdown string using Pi 1.11.0's own `Markdown` tokenizer with a no-op `renderBlock`
+ * Lex a raw Markdown string using Pi's own `Markdown` tokenizer with a no-op `renderBlock`
  * so tokenization matches Pi's exact CJK, GFM table, LaTeX, strikethrough, and fence rules without
  * syntax highlighting, link resolution, or terminal formatting overhead.
  */
@@ -296,7 +297,7 @@ function bindAssistantComponent(
 }
 
 /**
- * Locate Pi 1.11.0's `chatContainer` (`tui.children[0].children[2]`) and attach per-instance
+ * Locate Pi's `chatContainer` (`tui.children[0].children[2]`) and attach per-instance
  * assistant transcript hooks without modifying any global prototypes.
  */
 export function mountTranscript(
@@ -305,7 +306,7 @@ export function mountTranscript(
   hostVersion: string = VERSION,
 ): Result<Dispose> {
   if (!isSupportedPiHostVersion(hostVersion)) {
-    return err("unsupported", `Unsupported Pi host version ${hostVersion}; expected 1.11.x`);
+    return err("unsupported", `Unsupported Pi host version ${hostVersion}; expected ${SUPPORTED_HOST_VERSION}`);
   }
 
   const root = tui as unknown as ContainerInternal;

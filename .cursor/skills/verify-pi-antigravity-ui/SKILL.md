@@ -21,7 +21,7 @@ pnpm run build:antigravity-ui
 "${PI_PYTHON:-python3}" test-support/terminal/package_health.py extensions/antigravity-ui
 ```
 
-检查 Pi 1.11.0 版本、构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
+检查 Pi 四包版本是否与仓库锁定版本一致，核对构建入口和主题清单。驱动会在安装及每次启动前保存预检结果。
 
 ## Drive
 

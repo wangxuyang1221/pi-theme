@@ -8,8 +8,8 @@
 
 - Linux 或 macOS。原生 Windows 不在支持范围内。
 - Node.js `>=22.19.0`，pnpm `11.9.0`。
-- Pi `1.11.0`。开发依赖与 peer dependencies 均固定为此版本，其他版本需另行验证。通过本地目录安装时请同时用 `pi --version` 核对实际启动的宿主版本。
-- 建议使用支持 24-bit color 的终端。在 GNU `screen` 下，Pi `1.11.0` 默认回退到 256 色；如需启用真彩色，请显式设置 `PI_TRUE_COLOR=1` 或 `terminal.trueColor`。
+- Pi `1.12.0`。开发依赖与 peer dependencies 均固定为此版本，其他版本需另行验证。通过本地目录安装时请同时用 `pi --version` 核对实际启动的宿主版本。
+- 建议使用支持 24-bit color 的终端。在 GNU `screen` 下，Pi `1.12.0` 默认回退到 256 色；如需启用真彩色，请显式设置 `PI_TRUE_COLOR=1` 或 `terminal.trueColor`。
 
 ## Install
 

@@ -25,7 +25,7 @@ function makePlan(real: string, line?: number): OpenPlan {
 }
 
 /**
- * Mirror Pi 1.11.0's `createInteractiveTuiReference` Proxy semantics:
+ * Mirror Pi's `createInteractiveTuiReference` Proxy semantics:
  * every `get` of a function property returns a brand-new bound closure.
  */
 function makeInteractiveTuiProxy(getRenderer: () => Record<string, unknown>): TUI {

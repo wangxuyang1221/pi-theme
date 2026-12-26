@@ -19,4 +19,6 @@
 
 ## Gotchas
 
-用 `chmod` 明确设置夹具权限。仅从后缀或 shebang 无法判断是否带执行位。可补查选中后、启动前新加单个执行位是否仍会阻止打开。POSIX 的结果不能推断 Windows 上 `PATHEXT`、盘符、UNC、设备名与备用数据流处理。参照[目标测试](../../../../extensions/file-opener/__tests__/targets.test.ts)和[启动测试](../../../../extensions/file-opener/__tests__/launch.test.ts)补查，原生平台未跑时保留未验证项。
+补查文件身份时，在普通屏菜单确认前或全屏单击后的等待期内分别改变目标。只更新访问时间、保持修改时间不变时应正常打开一次。原地等长改写并改变修改时间，或用 `chmod` 新增单个执行位时，均应给出相应诊断且零启动。
+
+用 `chmod` 明确设置夹具权限。仅从后缀或 shebang 无法判断是否带执行位。POSIX 的结果不能推断 Windows 上 `PATHEXT`、盘符、UNC、设备名与备用数据流处理。参照[目标测试](../../../../extensions/file-opener/__tests__/targets.test.ts)和[启动测试](../../../../extensions/file-opener/__tests__/launch.test.ts)补查，原生平台未跑时保留未验证项。

@@ -3,12 +3,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Container, getOsc8LinkAtColumn, setCapabilityOverrides, stripTerminalSequences, type MarkdownTheme } from "@earendil-works/pi-tui";
-import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent";
+import { AssistantMessageComponent, VERSION } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { formatCodexMarkdown } from "../../codex-ui/src/markdown.js";
 import { formatMarkdown as formatClaudeMarkdown } from "../../claude-code-ui/src/markdown.js";
 import { formatAntigravityMarkdown } from "../../antigravity-ui/src/markdown.js";
 import { withEnv } from "../../../test-support/env.js";
+import { mountTranscript } from "../src/pi-markdown.js";
 import { FileOpenerRuntime } from "../src/runtime.js";
 
 const OSC8_RE = /\x1b\]8;[^;]*;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -84,6 +85,45 @@ function assistantMsg(text: string) {
     timestamp: Date.now(),
   };
 }
+
+it("only mounts transcript hooks on the pinned Pi release and restores them on disposal", () => {
+  const { tui, chatContainer } = makeFakeTui();
+  const runtime = new FileOpenerRuntime();
+  const original = chatContainer.addChild;
+  for (const version of ["1.11.0", "1.12.1", `${VERSION}-rc.1`]) {
+    expect(mountTranscript(tui as never, runtime, version)).toEqual({
+      ok: false,
+      reason: "unsupported",
+      detail: `Unsupported Pi host version ${version}; expected ${VERSION}`,
+    });
+    expect(chatContainer.addChild).toBe(original);
+  }
+
+  const mounted = mountTranscript(tui as never, runtime);
+  expect(mounted.ok).toBe(true);
+  if (mounted.ok) {
+    expect(chatContainer.addChild).not.toBe(original);
+    mounted.value();
+    expect(chatContainer.addChild).toBe(original);
+  }
+});
+
+it("leaves the fullscreen URL handler intact when the transcript layout is unsupported", () => {
+  const { tui } = makeFakeTui("fullscreen");
+  tui.children[0]!.clear();
+  const original = tui.openUrl;
+  const runtime = new FileOpenerRuntime();
+  runtime.startSession({
+    mode: "tui",
+    ui: { setWidget: (_key: string, factory: (t: unknown) => void) => factory(tui) },
+  } as never);
+  try {
+    expect(tui.openUrl).toBe(original);
+    expect(runtime.configStatusSummary()).toContain("mode=fullscreen");
+  } finally {
+    runtime.shutdown();
+  }
+});
 
 describe("file-opener Markdown and theme contracts", () => {
   let root: string;

@@ -33,7 +33,7 @@ export interface BindScreensOptions {
 }
 
 /**
- * Unwrap the underlying renderer instance behind Pi 1.11.0's `createInteractiveTuiReference` Proxy.
+ * Unwrap the underlying renderer instance behind Pi's `createInteractiveTuiReference` Proxy.
  * Direct `Reflect.get(tui, "openUrl")` returns a new wrapper closure on every access, so we obtain
  * the real receiver synchronously via a one-shot Symbol method that immediately deletes itself.
  */
