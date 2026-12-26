@@ -38,7 +38,7 @@ import {
 import { antigravityTools } from "../src/tools.js";
 import { paintLineSpans } from "../../../shared/ui/skill-mentions.js";
 import { antigravityToolPresentation } from "../src/remote-tools.js";
-import { createAntigravityNestedExtraRenderers } from "../src/discovery-tools.js";
+import { createAntigravityNestedExtraRenderers, registerAntigravityToolRenderers } from "../src/discovery-tools.js";
 import { renderAntigravityWorkingLine, workingFrameKey } from "../src/working.js";
 
 const THEME_PATH = resolve("extensions/antigravity-ui/themes/antigravity-pi.json");
@@ -1510,5 +1510,54 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
     assert.ok(expandedPlain.includes("exited with code 7"), expandedPlain);
     assert.ok(expandedPlain.replace(/\n\s*│ /g, " ").includes("background processes it started kept writing output"), expandedPlain);
     assert.ok(expandedPlain.includes("full output: /tmp/bg-timeout.log"), expandedPlain);
+
+    // Direct (collapsed & expanded) and nested PowerShell renderers keep parsed full-output path and save-error notices.
+    let psRenderer: ReturnType<Parameters<ExtensionAPI["registerToolRenderer"]>[0]> | undefined;
+    registerAntigravityToolRenderers(
+      {
+        registerToolRenderer(fn: Parameters<ExtensionAPI["registerToolRenderer"]>[0]) {
+          psRenderer = fn("powershell", () => undefined);
+        },
+      } as unknown as ExtensionAPI,
+      () => undefined,
+    );
+    assert.ok(psRenderer?.renderResult);
+    const nestedPs = createAntigravityNestedExtraRenderers().get("powershell");
+    assert.ok(nestedPs);
+
+    for (const [raw, expectedNotice] of [
+      [
+        "tail\n\n[Showing last 50.0KB of line 1 (line is 80.0KB). Full output: /tmp/ps-big.log]",
+        "full output: /tmp/ps-big.log",
+      ],
+      [
+        "tail\n\n[Showing lines 4-6 of 6. Could not save the full output: ENOSPC]",
+        "full output could not be saved: ENOSPC",
+      ],
+    ] as const) {
+      for (const expanded of [false, true]) {
+        const comp = psRenderer.renderResult(
+          { content: [{ type: "text", text: raw }], details: {} },
+          { expanded, isPartial: false },
+          theme,
+          { state: {}, isError: false, executionStarted: true, outputPad: 0 } as never,
+        );
+        const directPlain = comp.render(100).map(stripTerminalSequences).join("\n");
+        assert.ok(directPlain.includes("tail"), directPlain);
+        assert.ok(directPlain.includes(expectedNotice), `direct expanded=${expanded}: ${directPlain}`);
+      }
+      const nestedPlain = nestedPs
+        .render(
+          { id: "ps-1", parentId: "p", name: "powershell", args: { command: "Get-Content big" }, argsComplete: true, status: "ok", depth: 0, revision: 1, model: false },
+          { result: { content: [{ type: "text", text: raw }], details: {} }, complete: true, bytes: raw.length, revision: 1 },
+          theme,
+          100,
+          "ctrl+o",
+        )
+        .map(stripTerminalSequences)
+        .join("\n");
+      assert.ok(nestedPlain.includes("tail"), nestedPlain);
+      assert.ok(nestedPlain.includes(expectedNotice), `nested: ${nestedPlain}`);
+    }
   });
 });

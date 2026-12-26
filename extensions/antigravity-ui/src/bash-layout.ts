@@ -1,4 +1,4 @@
-import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
+import { highlightCode, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
 import {
   activeStream,
   BASH_EXIT_CODE_RE,
@@ -90,6 +90,29 @@ export function parseBashOutput(
 
   const lines = normalizeShellLines(rawLines, false);
   return { lines, exitCode, fullOutputPath, fullOutputError };
+}
+
+export function appendBashFooterNotices(
+  out: string[],
+  parsed: Pick<ParsedBashOutput, "fullOutputPath" | "fullOutputError">,
+  paint: { fg(token: ThemeColor, text: string): string },
+  width: number,
+  rail: string,
+  bodyRoom: number,
+): void {
+  const contIndent = " ".repeat(agRailWidth(width));
+  if (parsed.fullOutputPath) {
+    const chunks = wrapTextWithAnsiFast(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
+    for (let i = 0; i < chunks.length; i++) {
+      out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
+    }
+  }
+  if (parsed.fullOutputError) {
+    const chunks = wrapTextWithAnsiFast(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
+    for (let i = 0; i < chunks.length; i++) {
+      out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
+    }
+  }
 }
 
 function renderBashMember(
@@ -195,19 +218,7 @@ function renderBashMember(
           wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map(part =>
             fitText(rail + part, width, { ellipsis: "…" })));
       for (const row of rows) out.push(row);
-      const contIndent = " ".repeat(agRailWidth(width));
-      if (parsed.fullOutputPath) {
-        const chunks = wrapTextWithAnsiFast(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
-        for (let i = 0; i < chunks.length; i++) {
-          out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
-        }
-      }
-      if (parsed.fullOutputError) {
-        const chunks = wrapTextWithAnsiFast(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
-        for (let i = 0; i < chunks.length; i++) {
-          out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
-        }
-      }
+      appendBashFooterNotices(out, parsed, paint, width, rail, bodyRoom);
     }
 
     return out;

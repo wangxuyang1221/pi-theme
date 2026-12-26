@@ -454,7 +454,6 @@ export function createTargetChecks(
   const inflight = new Map<string, Promise<Result<FileInfo>>>();
   const queue: Array<() => void> = [];
   let active = 0;
-  let generation = 0;
 
   const schedule = <T>(fn: () => Promise<T>): Promise<T> =>
     new Promise<T>((resolve, reject) => {
@@ -497,13 +496,15 @@ export function createTargetChecks(
       const pending = inflight.get(absolute);
       if (pending) return pending;
 
-      const gen = generation;
       const task = schedule(() => probe(absolute, scope, signal))
         .then((result) => {
-          if (inflight.get(absolute) === task) inflight.delete(absolute);
-          if (gen === generation && !signal?.aborted) {
-            const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
-            touchLru(absolute, { result, expiresAt: now() + ttl });
+          const isCurrent = inflight.get(absolute) === task;
+          if (isCurrent) {
+            inflight.delete(absolute);
+            if (!signal?.aborted) {
+              const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
+              touchLru(absolute, { result, expiresAt: now() + ttl });
+            }
           }
           return result;
         })
@@ -525,10 +526,10 @@ export function createTargetChecks(
     invalidatePaths(paths: Iterable<string>): void {
       for (const p of paths) {
         cache.delete(p);
+        inflight.delete(p);
       }
     },
     clear(): void {
-      generation++;
       cache.clear();
       inflight.clear();
     },

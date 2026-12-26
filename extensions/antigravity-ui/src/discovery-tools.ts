@@ -29,7 +29,7 @@ import { createToolPaint, type NestedExtraRenderer, type PreviewStatus } from ".
 import { ResponsiveLinesComponent } from "../../../shared/ui/responsive-lines.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { bashFailureStatus, type ToolStatus } from "../../../shared/ui/tool-status.js";
-import { parseBashOutput } from "./bash-layout.js";
+import { appendBashFooterNotices, parseBashOutput } from "./bash-layout.js";
 import { agPaint, fitText } from "./palette.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
 
@@ -236,10 +236,11 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
     renderResult(result, { expanded, isPartial }, theme, context) {
       const state = context.state as unknown as DiscoveryState;
       const content = result?.content as Array<{ type: string; text?: string }> | undefined;
+      const details = result?.details as { fullOutputPath?: string; fullOutputError?: string } | undefined;
       const rawText = extractResultText(content);
       if (!isPartial) clearShellStream(state);
       const stream = isPartial ? state : undefined;
-      const parsed = parseBashOutput(rawText, undefined, undefined, stream);
+      const parsed = parseBashOutput(rawText, details?.fullOutputPath, details?.fullOutputError, stream);
 
       let status: ToolStatus = isPartial ? "running" : "completed";
       if (!isPartial && context.isError) {
@@ -254,23 +255,27 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
         const paint = agPaint(theme);
         const rail = agRail(paint, inner);
         const bodyRoom = Math.max(1, inner - agRailWidth(inner));
-        if (parsed.lines.length === 0) {
+        if (parsed.lines.length === 0 && !parsed.fullOutputPath && !parsed.fullOutputError) {
           return isPartial ? [] : [fitText(`${rail}${paint.fg("dim", "(no output)")}`, inner, { ellipsis: "…" })];
         }
+        const out: string[] = [];
         if (!expanded) {
-          const out: string[] = [];
           const hidden = Math.max(0, parsed.lines.length - 3);
           if (hidden > 0) out.push(agTruncationRow(theme, inner, hidden, hidden === 1 ? "line" : "lines", expandKeys));
           for (const line of parsed.lines.slice(-3)) {
             out.push(fitText(`${rail}${paint.fg("toolOutput", line)}`, inner, { ellipsis: "…" }));
           }
-          return out;
+        } else {
+          for (const row of expandedShellRows(stream, parsed.lines, inner, rail + paint.fg("toolOutput", "x"), (line) =>
+            wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map((chunk) =>
+              fitText(`${rail}${chunk}`, inner, { ellipsis: "…" }),
+            ),
+          )) {
+            out.push(row);
+          }
         }
-        return expandedShellRows(stream, parsed.lines, inner, rail + paint.fg("toolOutput", "x"), (line) =>
-          wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map((chunk) =>
-            fitText(`${rail}${chunk}`, inner, { ellipsis: "…" }),
-          ),
-        );
+        appendBashFooterNotices(out, parsed, paint, inner, rail, bodyRoom);
+        return out;
       });
     },
   };
@@ -375,14 +380,20 @@ function makeNestedPowershellRenderer(): NestedExtraRenderer {
         if (status === "running" || status === "pending") return [head];
         return [head, fitText(`${rail}${paint.fg("dim", "Raw result unavailable")}`, safeWidth, { ellipsis: "…" })];
       }
-      const parsed = parseBashOutput(extractResultText(captured.result?.content));
-      if (parsed.lines.length === 0) return [head];
+      const details = captured.result?.details as { fullOutputPath?: string; fullOutputError?: string } | undefined;
+      const parsed = parseBashOutput(
+        extractResultText(captured.result?.content),
+        details?.fullOutputPath,
+        details?.fullOutputError,
+      );
+      if (parsed.lines.length === 0 && !parsed.fullOutputPath && !parsed.fullOutputError) return [head];
       const shown = parsed.lines.slice(-5);
       const rows = shown.map((line) => fitText(`${rail}${paint.fg("toolOutput", line)}`, safeWidth, { ellipsis: "…" }));
       const hidden = parsed.lines.length - shown.length;
       if (hidden > 0) {
         rows.unshift(fitText(`${rail}${paint.fg("dim", `… +${hidden} more lines`)}`, safeWidth, { ellipsis: "…" }));
       }
+      appendBashFooterNotices(rows, parsed, paint, safeWidth, rail, Math.max(1, safeWidth - agRailWidth(safeWidth)));
       return [head, ...rows];
     },
   };

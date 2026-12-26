@@ -50,6 +50,8 @@ export interface ToolPreview {
   readonly progress?: string;
   readonly summary?: string;
   readonly items: readonly string[];
+  /** Total upstream item count when `items` was capped for display. */
+  readonly totalItems?: number;
   readonly bodyText: string;
   readonly prettyJsonLines?: readonly string[];
   readonly media: readonly PreviewMediaItem[];
@@ -701,6 +703,7 @@ export function prepareRemotePreview(input: PrepareRemotePreviewInput): ToolPrev
           durationMs: input.durationMs,
           summary: parts.join(" · "),
           items,
+          ...(list.length > items.length ? { totalItems: list.length } : {}),
           bodyText: sanitizedBody,
           media,
           fullOutputPath,

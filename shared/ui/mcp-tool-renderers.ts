@@ -166,8 +166,9 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
         }
         shownItems++;
       }
-      if (preview.items.length > shownItems) {
-        pushLine(paint.fg("dim", `… +${preview.items.length - shownItems} more items`));
+      const totalItems = Math.max(preview.items.length, preview.totalItems ?? 0);
+      if (totalItems > shownItems) {
+        pushLine(paint.fg("dim", `… +${totalItems - shownItems} more items`));
       }
     }
   } else if (!preview.bodyText.trim()) {

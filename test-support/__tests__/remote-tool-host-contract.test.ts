@@ -685,16 +685,15 @@ test.each([
         ["timed_out", "warning"],
         ["unknown", "warning"],
       ] as const) {
-        const tones: string[] = [];
         const captureTheme = {
           ...t1,
-          fg: (tok: string, s: string) => { tones.push(tok); return `<${tok}>${s}</${tok}>`; },
+          fg: (tok: string, s: string) => `<${tok}>${s}</${tok}>`,
           bold: (s: string) => s,
           getBgAnsi: () => "",
           getFgAnsi: () => "",
-          getColorMode: () => "truecolor" as const,
+          getColorMode: () => "256color" as const,
         } as unknown as Theme;
-        skin.inspectorFrame(
+        const inspectorLines = skin.inspectorFrame(
           {
             title: "Codemode inspector",
             status,
@@ -706,18 +705,23 @@ test.each([
             scroll: 0,
             detail: ["code"],
             footer: ["Tab: view", "Esc: close"],
-            width: 60,
+            width: 90,
             height: 8,
           },
           {
             theme: captureTheme,
             noColor: false,
-            fg: (tok, s) => { tones.push(tok); return `<${tok}>${s}</${tok}>`; },
+            fg: (tok, s) => `<${tok}>${s}</${tok}>`,
             bg: (_tok, s) => s,
             bold: (s) => s,
           },
         );
-        assert.ok(tones.includes(expectedTone), `${skin.cacheId} inspector ${status} should use ${expectedTone}, got ${tones.join(",")}`);
+        const titleRow = inspectorLines[1] ?? "";
+        assert.match(
+          titleRow,
+          new RegExp(`<${expectedTone}>[^<]+</${expectedTone}>\\s+(?:Codemode|Code Mode) inspector`),
+          `${skin.cacheId} inspector ${status} title marker should use ${expectedTone}, got ${titleRow}`,
+        );
       }
     }
   } finally {
@@ -725,22 +729,29 @@ test.each([
   }
 });
 
-test("MCP preview counts omitted items across wrapped lines and falls back to toolOutput when JSON highlighter throws", () => {
+test("MCP preview counts omitted items across 200-item cap and wrapped transcript lines, and falls back on JSON highlighter error", () => {
+  const plainTheme = {
+    fg: (_tok: string, s: string) => s,
+    bold: (s: string) => s,
+    getColorMode: () => "truecolor" as const,
+  } as unknown as Theme;
   const taggedTheme = {
     fg: (tok: string, s: string) => `<${tok}>${s}</${tok}>`,
     bold: (s: string) => s,
     getColorMode: () => "truecolor" as const,
   } as unknown as Theme;
-  const wrappedPreview = prepareRemotePreview({
+
+  // 240-resource listing sliced to 200 items still reports the 40 omitted items in expanded transcript view.
+  const largeListPreview = prepareRemotePreview({
     toolName: "list_mcp_resources",
     args: {},
     result: {
       content: [{
         type: "text",
         text: JSON.stringify({
-          resources: Array.from({ length: 5 }, (_, i) => ({
-            uri: `docs://example.local/very-long-resource-segment/item-${i}-trailing`,
-            name: `item-${i}`,
+          resources: Array.from({ length: 240 }, (_, i) => ({
+            uri: `docs://r/${i}`,
+            name: `r${i}`,
           })),
         }),
       }],
@@ -750,18 +761,52 @@ test("MCP preview counts omitted items across wrapped lines and falls back to to
     executionStarted: true,
     showImages: false,
   });
-  const nestedLines = renderRemotePreviewBody({
-    preview: wrappedPreview,
+  assert.equal(largeListPreview.summary, "240 resources");
+  const largeTranscriptLines = renderRemotePreviewBody({
+    preview: largeListPreview,
     skin: codexToolPresentation,
-    theme: taggedTheme,
-    width: 44,
+    theme: plainTheme,
+    width: 80,
     expanded: true,
     isPartial: false,
     showImages: false,
     expandKeys: "ctrl+o",
-    surface: "tree",
+    surface: "transcript",
   });
-  assert.ok(nestedLines.some((line) => line.includes("+1 more items")), nestedLines.join("\n"));
+  assert.ok(largeTranscriptLines.some((line) => line.includes("+40 more items")), largeTranscriptLines.slice(-5).join("\n"));
+
+  // Wrapped items exceeding EXPANDED_DIRECT_VISUAL_LINES (500) count omitted items, not visual rows.
+  const wrappedPreview = prepareRemotePreview({
+    toolName: "list_mcp_resources",
+    args: {},
+    result: {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          resources: Array.from({ length: 180 }, (_, i) => ({
+            uri: `docs://example.local/very-long-resource-segment/item-${i}-trailing`,
+            name: `r${i}`,
+          })),
+        }),
+      }],
+    },
+    isPartial: false,
+    isError: false,
+    executionStarted: true,
+    showImages: false,
+  });
+  const wrappedTranscriptLines = renderRemotePreviewBody({
+    preview: wrappedPreview,
+    skin: codexToolPresentation,
+    theme: plainTheme,
+    width: 24,
+    expanded: true,
+    isPartial: false,
+    showImages: false,
+    expandKeys: "ctrl+o",
+    surface: "transcript",
+  });
+  assert.ok(wrappedTranscriptLines.some((line) => line.includes("+55 more items")), wrappedTranscriptLines.slice(-5).join("\n"));
 
   const jsonPreview = prepareRemotePreview({
     toolName: "mcp__demo__ping",
