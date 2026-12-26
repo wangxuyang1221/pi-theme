@@ -1,9 +1,7 @@
 import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { sanitizeStatus } from "../../../shared/ui/footer-status.js";
-import {
-  isNoColorEnv,
-  speedBadgePaintSignature,
-} from "../../../shared/ui/service-tier.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
+import { speedBadgePaintSignature } from "../../../shared/ui/service-tier.js";
 import type { Component } from "@earendil-works/pi-tui";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { bindingText } from "../../../shared/ui/keybinding-hints.js";
@@ -14,7 +12,7 @@ import { renderClaudeFooter } from "./claude-components.js";
 const FOOTER_THEME_TOKENS = ["dim", "muted", "warning", "error", "accent", "bashMode", "text"] as const;
 
 function footerThemeKey(theme: Theme): string {
-  const noColor = isNoColorEnv() ? "1" : "0";
+  const noColor = isNoColor() ? "1" : "0";
   const parts = [
     theme.getColorMode(),
     theme.appearance ?? "dark",

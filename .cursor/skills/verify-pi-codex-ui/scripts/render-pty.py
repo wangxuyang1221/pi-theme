@@ -1,4 +1,4 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
+#!/usr/bin/env python3
 """Drive live Bash capture, editor redraw and session reconstruction on stock Pi."""
 
 import argparse

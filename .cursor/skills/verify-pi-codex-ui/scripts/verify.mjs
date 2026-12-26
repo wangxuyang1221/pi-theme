@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync, createWriteStream } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -14,18 +14,46 @@ const repo = resolve(here, "../../../..");
 process.chdir(repo);
 const host = inspectPiHost();
 const manifest = JSON.parse(readFileSync("package.json", "utf8"));
-let pythonRuntime;
-function inspectPython() {
-  return pythonRuntime ??= JSON.parse(execFileSync("conda", ["run", "-n", "codex-py312", "python", "-c",
-    "import json, sys, pyte; print(json.dumps({'executable': sys.executable, 'version': sys.version}))"], { encoding: "utf8", timeout: 60000 }).trim());
+
+function* pythonCandidates() {
+  const { PI_PYTHON, VIRTUAL_ENV, CONDA_PREFIX, PATH } = process.env;
+  if (PI_PYTHON) {
+    yield PI_PYTHON;
+    return;
+  }
+  for (const prefix of [VIRTUAL_ENV, CONDA_PREFIX, join(repo, ".venv")]) {
+    if (prefix && existsSync(join(prefix, "bin/python"))) yield join(prefix, "bin/python");
+  }
+  yield "python3";
+  yield "python";
+  if (PATH?.split(":").some(dir => existsSync(join(dir, "conda")))) {
+    const result = spawnSync("conda", ["env", "list", "--json"], { encoding: "utf8", timeout: 30000 });
+    if (result.status === 0) {
+      const prefix = JSON.parse(result.stdout).envs.find(path => path.endsWith("/codex-py312"));
+      if (prefix) yield join(prefix, "bin/python");
+    }
+  }
 }
-// Keep Python as the direct child so SIGTERM reaches the PTY owner, not conda's shell.
-const python = (...args) => [inspectPython().executable, ...args];
+
+function inspectPython() {
+  const probe = "import json, sys, pyte; print(json.dumps({'executable': sys.executable, 'version': sys.version}))";
+  const failures = [];
+  for (const program of pythonCandidates()) {
+    const result = spawnSync(program, ["-c", probe], { encoding: "utf8", timeout: 10000 });
+    if (result.status === 0) return JSON.parse(result.stdout);
+    failures.push(`${program}: ${result.error?.message ?? result.stderr.trim()}`);
+  }
+  throw new Error(`Set PI_PYTHON to a Python executable with pyte installed.\n${failures.join("\n")}`);
+}
+
+// Use the probed executable directly so signals reach the PTY owner.
+const python = (...args) => [checked.pythonExecutable, ...args];
 const cases = {
   "codex-ui": () => python("extensions/codex-ui/__tests__/codemode-pty.py"),
   "codex-ui-fullscreen": () => python("extensions/codex-ui/__tests__/codemode-pty.py", "--fullscreen"),
   thinking: () => python(join(here, "cli.py"), "regular", "--thinking"),
-  "tool-status": () => ["pnpm", "run", "tool-status:check"],
+  "tool-status": () => ["sh", "-ec", '"$1" "$2" --play --restart && exec "$1" "$2" --play --fullscreen --restart',
+    "tool-status", checked.pythonExecutable, "extensions/codex-ui/__tests__/fixtures/tool-status/smoke.py"],
 };
 
 function doctor() {
@@ -57,12 +85,14 @@ if (commandJourney) {
   assert.ok(interactive || recipe, "journey requires --recipe <path.json>");
   cases[selected] = (root, evidence) => python(join(here, "commands.py"), `${interactive ? "explore" : "journey"}:${selected}`, root, evidence, ...(recipe ? [recipe] : []));
 }
-if (operation === "doctor") {
-  console.log(JSON.stringify({ ...doctor(), lockPresent: existsSync(".tmp/verify-pi-codex-ui.lock"), cases: Object.keys(cases) }, null, 2));
-} else {
+if (operation !== "doctor") {
   assert.ok(operation === "run" || commandJourney, "Use doctor, run <case>, tui <extension>, or journey <extension> --recipe <path.json>");
   assert.ok(Object.hasOwn(cases, selected), `Unknown case: ${selected}`);
-  const checked = doctor();
+}
+const checked = doctor();
+if (operation === "doctor") {
+  console.log(JSON.stringify({ ...checked, lockPresent: existsSync(".tmp/verify-pi-codex-ui.lock"), cases: Object.keys(cases) }, null, 2));
+} else {
   mkdirSync(".tmp/test-results", { recursive: true });
   // Existing PTY fixtures have fixed evidence names; one run owns them at a time.
   const lock = resolve(".tmp/verify-pi-codex-ui.lock");

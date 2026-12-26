@@ -21,7 +21,8 @@ import {
   type ToolPresentationSkin,
 } from "./mcp-tool-preview.js";
 import type { GroupLayout } from "./native-tools.js";
-import { isNoColor, paintOverlayBackground } from "./tool-preview-lines.js";
+import { isNoColor } from "./no-color.js";
+import { paintOverlayBackground } from "./tool-preview-lines.js";
 
 type RenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 interface RowView extends Component {

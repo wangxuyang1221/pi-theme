@@ -14,10 +14,14 @@ def inspect(repo, package):
     if package.name not in registry:
         raise ValueError(f'Unregistered plugin {package.name}; register it in config/plugins.json')
     theme = registry[package.name]
-    expected = {'extensions': ['./dist/index.js'], 'themes': [f'./themes/{theme}.json']}
+    expected = {'extensions': ['./dist/index.js']}
+    if theme is not None:
+        expected['themes'] = [f'./themes/{theme}.json']
+    elif resources.get('themes'):
+        raise ValueError(f'Theme-less plugin {package.name} should not declare themes: {resources["themes"]}')
     for kind, entries in expected.items():
-        if set(resources[kind]) != set(entries) or len(resources[kind]) != len(entries):
-            raise ValueError(f'Unexpected {kind} in {package}: {resources[kind]}')
+        if set(resources.get(kind, [])) != set(entries) or len(resources.get(kind, [])) != len(entries):
+            raise ValueError(f'Unexpected {kind} in {package}: {resources.get(kind)}')
         for entry in entries:
             if not (package / entry).is_file():
                 raise FileNotFoundError(package / entry)

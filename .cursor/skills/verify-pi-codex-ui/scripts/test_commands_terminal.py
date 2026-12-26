@@ -141,11 +141,7 @@ class InteractiveTerminalTests(unittest.TestCase):
                        NODE_COMPILE_CACHE=str(scratch / 'cache'))
             master, slave = pty.openpty()
             previous = termios.tcgetattr(slave)
-            python = [sys.executable]
-            if os.environ.get('TERMINAL_TEST_COVERAGE'):
-                python.extend(['-m', 'coverage', 'run', '--parallel-mode',
-                               '--data-file', str(REPO / '.tmp/shared-terminal-66/.coverage')])
-            child = subprocess.Popen([*python, str(DRIVER), 'explore:codex-ui',
+            child = subprocess.Popen([sys.executable, str(DRIVER), 'explore:codex-ui',
                                       str(scratch), str(evidence), str(recipe)],
                                      cwd=REPO, env=env, stdin=slave, stdout=slave, stderr=slave,
                                      start_new_session=True)

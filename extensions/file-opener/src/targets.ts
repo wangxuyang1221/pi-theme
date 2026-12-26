@@ -1,6 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import { lstat, open, realpath } from "node:fs/promises";
-import { basename, extname, posix, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import {
   err,
   ok,
@@ -98,7 +98,6 @@ export function resolveLocal(ref: Reference, scope: Scope): Result<string> {
   if (!candidate) return err("syntax", "Empty path");
 
   if (scope.platform === "win32") {
-    // Reject UNC, device namespaces, drive-relative paths (`C:foo`), and ADS (`file.txt:stream`).
     if (candidate.startsWith("\\\\") || candidate.startsWith("//")) {
       return err("unsafe", "UNC and device namespace paths are not allowed");
     }
@@ -128,7 +127,6 @@ export function resolveLocal(ref: Reference, scope: Scope): Result<string> {
     return ok(resolved);
   }
 
-  // POSIX
   if (candidate.includes("\\") || /^[A-Za-z]:[\\/]/.test(candidate)) {
     return err("syntax", "Windows paths are not supported on POSIX");
   }
@@ -146,9 +144,10 @@ export function resolveLocal(ref: Reference, scope: Scope): Result<string> {
 }
 
 function hasBundleSegment(filePath: string, platform: NodeJS.Platform): boolean {
+  const pathApi = platform === "win32" ? win32 : posix;
   const segments = filePath.split(platform === "win32" ? /[\\/]/ : /\//).filter(Boolean);
   for (const seg of segments) {
-    const ext = extname(seg).toLowerCase();
+    const ext = pathApi.extname(seg).toLowerCase();
     if (ext && BUNDLE_SEGMENT_EXTS.has(ext)) {
       return true;
     }
@@ -273,11 +272,6 @@ function matchesVerifiedBinaryMedia(ext: string, head: Uint8Array): boolean {
   return false;
 }
 
-/**
- * Classify a regular file using both literal and real paths, POSIX mode bits, and content prefix.
- * Returns `"view"` (safe for OS default or explicit editor), `"editorOnly"` (safe only for explicit editor),
- * or `err("unsafe")` (blocked everywhere).
- */
 export function classifyFile(
   paths: readonly string[],
   mode: number,
@@ -288,14 +282,15 @@ export function classifyFile(
     return err("unsafe", "Executable binary content is blocked");
   }
 
+  const pathApi = scope.platform === "win32" ? win32 : posix;
   const exts: string[] = [];
   const bases: string[] = [];
   for (const p of paths) {
     if (hasBundleSegment(p, scope.platform)) {
       return err("unsafe", "Application bundles and packages are blocked");
     }
-    const base = (scope.platform === "win32" ? win32.basename(p) : basename(p)).toLowerCase();
-    const ext = extname(base).toLowerCase();
+    const base = pathApi.basename(p).toLowerCase();
+    const ext = pathApi.extname(base).toLowerCase();
     bases.push(base);
     exts.push(ext);
     if (ext && HARD_REJECT_EXTS.has(ext)) {
@@ -334,7 +329,6 @@ export function classifyFile(
     return ok("view");
   }
 
-  // Non-executable UTF-8 text files.
   if (text !== undefined) {
     const primaryBase = bases[bases.length - 1] ?? "";
     const isKnownViewableText =
@@ -351,10 +345,7 @@ export function classifyFile(
   return err("unsafe", "Unverified binary file type is blocked");
 }
 
-/**
- * Inspect an absolute path on disk: resolve realpath, open read-only FD without following final symlink
- * (`O_NOFOLLOW | O_NONBLOCK` on POSIX), verify regular file via `fstat`, read header prefix, and classify.
- */
+/** Inspect a regular file with O_NOFOLLOW | O_NONBLOCK to prevent symlink-swap TOCTOU and FIFO hangs. */
 export async function inspectTarget(
   absolute: string,
   scope: Scope,
@@ -366,7 +357,8 @@ export async function inspectTarget(
   if (hasBundleSegment(absolute, scope.platform)) {
     return err("unsafe", "Application bundles and packages are blocked");
   }
-  const literalExt = extname(absolute).toLowerCase();
+  const pathApi = scope.platform === "win32" ? win32 : posix;
+  const literalExt = pathApi.extname(absolute).toLowerCase();
   if (literalExt && HARD_REJECT_EXTS.has(literalExt)) {
     return err("unsafe", `Blocked file type "${literalExt}"`);
   }
@@ -453,9 +445,6 @@ interface CacheEntry {
   readonly expiresAt: number;
 }
 
-/**
- * Bounded LRU cache with concurrency limit and in-flight request coalescing per canonical absolute path.
- */
 export function createTargetChecks(
   probe: typeof inspectTarget,
   scope: Scope,
@@ -509,15 +498,18 @@ export function createTargetChecks(
 
       const task = schedule(() => probe(absolute, scope, signal))
         .then((result) => {
-          inflight.delete(absolute);
-          if (!signal?.aborted) {
-            const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
-            touchLru(absolute, { result, expiresAt: now() + ttl });
+          const isCurrent = inflight.get(absolute) === task;
+          if (isCurrent) {
+            inflight.delete(absolute);
+            if (!signal?.aborted) {
+              const ttl = result.ok ? POSITIVE_TTL_MS : NEGATIVE_TTL_MS;
+              touchLru(absolute, { result, expiresAt: now() + ttl });
+            }
           }
           return result;
         })
         .catch(() => {
-          inflight.delete(absolute);
+          if (inflight.get(absolute) === task) inflight.delete(absolute);
           return err<FileInfo>("unreadable", "File inspection failed");
         });
 
@@ -534,6 +526,7 @@ export function createTargetChecks(
     invalidatePaths(paths: Iterable<string>): void {
       for (const p of paths) {
         cache.delete(p);
+        inflight.delete(p);
       }
     },
     clear(): void {

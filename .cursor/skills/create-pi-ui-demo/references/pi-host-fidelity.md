@@ -11,15 +11,16 @@
    - 边框字符、列宽计算、窄屏单栏切换阈值与底栏紧凑态阈值；
    - 特殊输入模式（如 `!` Bash 态）下输入框内是否保留触发字符、以及边框/提示符/软件方块光标/底栏的同步变色；
    - 思考等级文字、颜色与快捷键提示的真实文案。
-3. **Working 与实时速率**：读取目标插件的 `working.ts` 及 `shared/ui/working-activity.ts`，核对刷新节奏（`WORKING_FRAME_MS`）、星号帧序列、流光/动词文本、实时速率前缀格式（如 `≈168 t/s` 中 `≈` 后无空格）以及任务结束后是否清空速率。
-4. **Markdown、思考块、工具流与 Remote / Code Mode**：读取目标插件的 `markdown.ts` 与工具渲染文件（如 `claude-tools.ts` / `tools.ts` / `remote-tools.ts` / `codemode-presentation.ts`），核对用户与助手消息前缀、思考块标题与折叠文案、工具标题圆点状态色、分支连接符（含 `Code Mode` 在各主题下是否使用扁平缩进）、Diff 摘要与行号格式、以及 `/inspect` 弹窗的边框色、底色与分栏标签。
-5. **伴生功能插件桥接（`fast-mode` / `inline-skills`）**：当演示包含组合套件时，读取共享桥接与功能插件源码：
-   - **`fast-mode`**：读取 `shared/ui/service-tier.ts` 与 `extensions/fast-mode/src/`，核对 `/fast` `ExtensionSelectorComponent` 标题与选项、静默关闭无 toast、Nerd Font 闪电码点（`U+F140B` / `U+F140B U+F140B`，非 emoji `⚡`）、底栏位置（紧跟 `modelId`、位于 ` branch` 之前）以及超宽退让到第二行且双闪电绝不截断为单闪电的降级规则；
-   - **`inline-skills`**：读取 `shared/ui/skill-mentions.ts` 与 `extensions/inline-skills/src/`，核对中英紧邻 `$`/`￥` 触发与补全规范化、`(in use)` 标记与降权顺序、`belowEditor` 预览条文案、提交后紧贴用户消息上方的 `⏺ Skill(...)` 卡片（含 `Ctrl+O` 展开格式）以及不改写用户原文的约束。
+3. **Working 与实时速率**：读取目标插件的 `working.ts` 及 `shared/ui/working-activity.ts`，核对刷新节奏（`WORKING_FRAME_MS = 80`，其中 `codex-ui` 使用 `CODEX_WORKING_FRAME_MS = 40`）、动画帧序列、流光/动词文本、实时速率前缀格式（如 `≈168 t/s` 中 `≈` 后无空格）以及任务结束后是否清空速率。
+4. **Markdown、思考块、工具流与 Remote / Code Mode**：读取目标插件的 `markdown.ts`、工具渲染文件（如 `claude-tools.ts` / `tools.ts` / `remote-tools.ts` / `discovery-tools.ts`）与 `shared/ui/codemode-presentation.ts`，核对用户与助手消息前缀、思考块标题与折叠文案、工具标题状态符号与颜色、分支连接符（含 `Code Mode` 在各主题下的缩进风格）、Diff 摘要与行号格式、以及 `/inspect` 弹窗的边框色、底色与分栏标签。
+5. **伴生功能插件桥接（`fast-mode` / `inline-skills` / `file-opener`）**：当演示包含组合套件时，读取共享桥接与功能插件源码：
+   - **`fast-mode`**：读取 `shared/ui/service-tier.ts` 与 `extensions/fast-mode/src/`，核对 `/fast` `ExtensionSelectorComponent` 标题与选项、静默关闭无 toast、Nerd Font 闪电码点（`U+F140B` / `U+F140B U+F140B`，非 emoji `⚡`）、各主题底栏位置与超宽退让规则（双闪电绝不截断为单闪电）；
+   - **`inline-skills`**：读取 `shared/ui/skill-mentions.ts` 与 `extensions/inline-skills/src/`，核对中英紧邻 `$`/`＄`/`￥` 触发与补全规范化、`(in use)` 标记与降权顺序、`belowEditor` 预览条文案、各主题激活卡片（原版/Codex/Claude `⏺ Skill(...)` 与 Antigravity Prism Thread 卡片，含 `Ctrl+O` 展开格式）以及不改写用户原文的约束；
+   - **`file-opener`**：读取 `extensions/file-opener/src/`，核对自动识别路径不新增下划线/SGR 样式、仅在核验完成后发出 OSC 8 链接及 `/open` 键盘选择器行为。
 6. **Pi 宿主固定容器**：读取 `node_modules/@earendil-works/pi-coding-agent/dist/modes/interactive/components/`（尤其是 `user-message.js`、`assistant-message.js`）以及 `shared/ui/keybinding-hints.ts`，重点核对插件无法绕过的宿主行为：
-   - `UserMessageComponent` 的 `paddingX`（`Output padding`，默认 `1`）与 `paddingY`（如 `paddingY = 1` 会让带 `userMessageBg` 的用户消息呈现为 3 行高直角矩形块，而非单行或圆角气泡）；
+   - `UserMessageComponent` 的 `paddingX`（`Output padding`，默认 `1`）与 `paddingY`（如 `paddingY = 1` 会让带非透明 `userMessageBg` 的用户消息呈现为 3 行高直角矩形块，而 `antigravity-ui` 以透明 `userMessageBg` 改绘紧致 1 行起高 Razor Strip）；
    - 默认快捷键提示是否动态来自 `keybindings.json`。
-7. **行为验收对照**：参考对应插件的验证 skill（如 [verify-pi-claude-code-ui](../../verify-pi-claude-code-ui/SKILL.md)、[verify-pi-codex-ui](../../verify-pi-codex-ui/SKILL.md)、[verify-pi-inline-skills](../../verify-pi-inline-skills/SKILL.md) 或 [verify-pi-fast-mode](../../verify-pi-fast-mode/SKILL.md)）中的断言与特征说明，快速确认容易忽略的交互状态。
+7. **行为验收对照**：参考对应插件的验证 skill（[verify-pi-codex-ui](../../verify-pi-codex-ui/SKILL.md)、[verify-pi-claude-code-ui](../../verify-pi-claude-code-ui/SKILL.md)、[verify-pi-antigravity-ui](../../verify-pi-antigravity-ui/SKILL.md)、[verify-pi-inline-skills](../../verify-pi-inline-skills/SKILL.md)、[verify-pi-fast-mode](../../verify-pi-fast-mode/SKILL.md) 或 [verify-pi-file-opener](../../verify-pi-file-opener/SKILL.md)）中的断言与特征说明，快速确认容易忽略的交互状态。
 
 ## PTY Capture Sync Rule
 

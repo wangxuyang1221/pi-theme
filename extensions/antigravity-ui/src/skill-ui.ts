@@ -28,58 +28,51 @@ import {
 } from "./palette.js";
 
 // Editor canvas background used to soften Prism Thread meter fills into the dark surface.
-const CANVAS_RGB: RgbTuple = [18, 21, 27];            // #12151b
+const CANVAS_RGB: RgbTuple = [18, 21, 27];
 
-// Prism Thread refraction stops for dropdown and Loaded card underlines and byte meters.
 const PRISM_COOL: readonly RgbTuple[] = [
-  [120, 196, 250],  // #78c4fa
-  [66, 133, 244],   // #4285f4
-  [124, 116, 228],  // #7c74e4
-  [178, 142, 232],  // #b28ee8
+  [120, 196, 250],
+  [66, 133, 244],
+  [124, 116, 228],
+  [178, 142, 232],
 ];
 const PRISM_WARM: readonly RgbTuple[] = [
-  [234, 198, 88],   // #eac658
-  [242, 146, 46],   // #f2922e
-  [236, 104, 84],   // #ec6854
+  [234, 198, 88],
+  [242, 146, 46],
+  [236, 104, 84],
 ];
 
-// Prism Thread token & meter tones.
-const PRISM_MENU_SELECTED_FG: RgbTuple = [245, 247, 250];  // #f5f7fa
-const PRISM_CARD_NAME_FG: RgbTuple = [219, 230, 248];      // #dbe6f8
-const PRISM_SEP_FG: RgbTuple = [102, 115, 138];            // #66738a
-const METER_TRACK_RGB: RgbTuple = [44, 51, 62];            // #2c333e
+const PRISM_MENU_SELECTED_FG: RgbTuple = [245, 247, 250];
+const PRISM_CARD_NAME_FG: RgbTuple = [219, 230, 248];
+const PRISM_SEP_FG: RgbTuple = [102, 115, 138];
+const METER_TRACK_RGB: RgbTuple = [44, 51, 62];
 
-// Prism Thread dropdown row & footer tones.
-const MENU_UNSELECTED_NAME_FG: RgbTuple = [138, 149, 165]; // #8a95a5
-const MENU_SELECTED_DESC_FG: RgbTuple = [202, 211, 222];   // #cad3de
-const MENU_UNSELECTED_DESC_FG: RgbTuple = [110, 122, 138]; // #6e7a8a
-const MENU_UNSELECTED_SCOPE_FG: RgbTuple = [79, 90, 107];  // #4f5a6b
-const MENU_COUNT_CUR_FG: RgbTuple = [154, 164, 178];       // #9aa4b2
-const MENU_KEY_FG: RgbTuple = [125, 136, 153];             // #7d8899
-const MENU_HINT_FG: RgbTuple = [77, 88, 106];              // #4d586a
+const MENU_UNSELECTED_NAME_FG: RgbTuple = [138, 149, 165];
+const MENU_SELECTED_DESC_FG: RgbTuple = [202, 211, 222];
+const MENU_UNSELECTED_DESC_FG: RgbTuple = [110, 122, 138];
+const MENU_UNSELECTED_SCOPE_FG: RgbTuple = [79, 90, 107];
+const MENU_COUNT_CUR_FG: RgbTuple = [154, 164, 178];
+const MENU_KEY_FG: RgbTuple = [125, 136, 153];
+const MENU_HINT_FG: RgbTuple = [77, 88, 106];
 
-// Scope badge tints on the selected dropdown row.
-const SCOPE_MINT_FG: RgbTuple = [109, 198, 148];           // #6dc694
-const SCOPE_SKY_FG: RgbTuple = [103, 185, 244];            // #67b9f4
-const SCOPE_AMBER_FG: RgbTuple = [242, 184, 75];           // #f2b84b
-const SCOPE_VIOLET_FG: RgbTuple = [168, 146, 227];         // #a892e3
+const SCOPE_MINT_FG: RgbTuple = [109, 198, 148];
+const SCOPE_SKY_FG: RgbTuple = [103, 185, 244];
+const SCOPE_AMBER_FG: RgbTuple = [242, 184, 75];
+const SCOPE_VIOLET_FG: RgbTuple = [168, 146, 227];
 
-// Quiet, low-contrast tones for the below-editor receipt so it stays subordinate to the draft.
-const BAR_LEAD_FG: RgbTuple = [66, 76, 96];                // #424c60
-const BAR_LABEL_FG: RgbTuple = [70, 80, 97];               // #465061
-const BAR_NAME_FG: RgbTuple = [92, 103, 121];              // #5c6779
-const BAR_MANUAL_FG: RgbTuple = [122, 106, 78];            // #7a6a4e
-const BAR_SEP_FG: RgbTuple = [46, 53, 66];                 // #2e3542
+const BAR_LEAD_FG: RgbTuple = [66, 76, 96];
+const BAR_LABEL_FG: RgbTuple = [70, 80, 97];
+const BAR_NAME_FG: RgbTuple = [92, 103, 121];
+const BAR_MANUAL_FG: RgbTuple = [122, 106, 78];
+const BAR_SEP_FG: RgbTuple = [46, 53, 66];
 
-// Editor skill token tones (soft ice italic + neutral slate gray underline).
-const PUNCT_DIM_FG: RgbTuple = [96, 108, 124];             // #606c7c
-const SOFT_ICE_FG: RgbTuple = [200, 220, 248];             // #c8dcf8
-const EDITOR_GRAY_UL: RgbTuple = [94, 106, 122];           // #5e6a7a
+const PUNCT_DIM_FG: RgbTuple = [96, 108, 124];
+const SOFT_ICE_FG: RgbTuple = [200, 220, 248];
+const EDITOR_GRAY_UL: RgbTuple = [94, 106, 122];
 
-// Sent Razor Strip (#232934 surface) calibrated tones.
-const SENT_ICE_FG: RgbTuple = [208, 226, 251];             // #d0e2fb
-const SENT_PUNCT_FG: RgbTuple = [110, 124, 144];           // #6e7c90
-const SENT_GRAY_UL: RgbTuple = [118, 132, 152];            // #768498
+const SENT_ICE_FG: RgbTuple = [208, 226, 251];
+const SENT_PUNCT_FG: RgbTuple = [110, 124, 144];
+const SENT_GRAY_UL: RgbTuple = [118, 132, 152];
 
 const METER_CELLS = 6;
 
@@ -495,8 +488,6 @@ export function renderAntigravityTranscriptCard(options: {
       });
       return lines;
     },
-    invalidate() {
-      // Stateless rendering per width and theme.
-    },
+    invalidate() {},
   };
 }

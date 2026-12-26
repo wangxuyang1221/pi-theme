@@ -117,7 +117,7 @@ describe("file-opener Markdown and theme contracts", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it("preserves exact SGR styling (Q8) across stock, Codex, Claude, and Antigravity themes", async () => {
+  it("preserves exact SGR styling across stock, Codex, Claude, and Antigravity themes", async () => {
     const sample = [
       "Inspect src/main.ts:42 and `src/www.example.com/main.ts:10:2` and README.md.",
       "",
@@ -175,7 +175,7 @@ describe("file-opener Markdown and theme contracts", () => {
       const decRawLines = decorated.render(90);
       const decWithoutOsc8 = decRawLines.map(stripOnlyOsc8);
 
-      // Q8 invariant: stripping ONLY OSC 8 yields byte-identical SGR, prefixes, padding, and lines.
+      // Stripping ONLY OSC 8 yields byte-identical SGR, prefixes, padding, and lines.
       expect(decWithoutOsc8, variant.name).toEqual(baseLines);
 
       const firstLine = decRawLines.find((l) => stripTerminalSequences(l).includes("Inspect"))!;

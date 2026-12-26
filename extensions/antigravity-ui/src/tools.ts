@@ -150,7 +150,7 @@ export const antigravityTools: ToolLayout = {
     if (state.settledTitle) return fitText(state.settledTitle, safeWidth, { ellipsis: "…" });
     const paint = agPaint(theme);
     if (state.status === "error") {
-      return this.failureTitle!("Write", path, theme, state.failureStatus ?? "failed");
+      return fitText(this.failureTitle!("Write", path, theme, state.failureStatus ?? "failed"), safeWidth, { ellipsis: "…" });
     }
     if (state.status === "success") {
       const meta = state.metrics ? `${state.metrics.lineCount} ${state.metrics.lineCount === 1 ? "line" : "lines"}` : "";

@@ -13,7 +13,7 @@ export function checkRepository(files) {
   try { pkg = JSON.parse(files.get("package.json")?.content.toString("utf8") ?? ""); }
   catch { throw new Error("package.json is missing or invalid in the inspected snapshot."); }
   for (const [name, command] of Object.entries(pkg.scripts ?? {})) {
-    for (const match of command.matchAll(/(?:\.\/)?(?:scripts|extensions|prototypes)\/[\w./-]+\.(?:mjs|py|json)\b/g)) {
+    for (const match of command.matchAll(/(?:\.\/)?(?:scripts|extensions)\/[\w./-]+\.(?:mjs|py|json)\b/g)) {
       check(match[0], `script ${name}`);
     }
   }

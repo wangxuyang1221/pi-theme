@@ -2,14 +2,12 @@
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
 import time
 from collections import namedtuple
 from pathlib import Path
-from unittest.mock import patch
 
 import pyte
 from wcwidth import wcwidth
@@ -88,7 +86,7 @@ class UnderlineScreen(pyte.Screen):
 
 
 class InlineJourney(PtyJourney):
-    """PtyJourney relocated under .tmp/verify-pi-inline-skills with multi-package installs."""
+    """Drive inline skills alone or with one installed UI theme."""
 
     def __init__(self, mode, case_name, packages):
         self.package_names = list(packages)
@@ -98,13 +96,8 @@ class InlineJourney(PtyJourney):
             (evidence / name).write_text(json.dumps(doctor_payload(self.package_names), indent=2))
             return name
 
-        super().__init__(REPO, mode, case_name, preflight)
-        old_evidence, old_root = self.evidence, self.root
-        EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
-        self.evidence = EVIDENCE_ROOT / old_evidence.name
-        shutil.move(str(old_evidence), str(self.evidence))
-        self.root = self.evidence / old_root.name
-        self.env = {key: value.replace(str(old_root), str(self.root)) for key, value in self.env.items()}
+        super().__init__(REPO, mode, case_name, preflight, evidence_root=EVIDENCE_ROOT,
+                         screen_cls=UnderlineScreen if 'antigravity-ui' in self.package_names else None)
         self.case_name = case_name
         self.features = []
         self.project_skill = 'temp-guide' if 'antigravity-ui' in self.package_names else None
@@ -125,7 +118,6 @@ class InlineJourney(PtyJourney):
             # back to ANSI indices with default backgrounds. Pin the stock truecolor `dark` theme instead.
             self.cli += ['--use-theme', 'dark']
 
-    # ----- fixtures -----
     def skill_path(self, name):
         if name == self.project_skill:
             return self.root / 'workspace/.pi/skills' / name / 'SKILL.md'
@@ -180,12 +172,6 @@ class InlineJourney(PtyJourney):
         with tarfile.open(tarball) as archive:
             archive.extractall(target, filter='data')
         return target / 'package'
-
-    # ----- observation helpers -----
-    def start_antigravity(self):
-        # PtyJourney creates the screen and binds its SGR handler at startup.
-        with patch.object(pyte, 'Screen', UnderlineScreen):
-            self.start()
 
     def snap(self, label):
         super().snap(label)

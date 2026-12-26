@@ -330,7 +330,7 @@ def check_fallbacks(j):
     path.parent.mkdir()
     path.write_text(f'---\nname: {long_name}\ndescription: Exercise name clipping.\n---\n\nABC\n')
     del j.env['COLORTERM']
-    j.start_antigravity()
+    j.start()
     query(j, '$', TAB, '256color menu')
     j.observe('inline-composer', styled_name(j, j.cells_of('log-analyzer', '^ > '), 'composer'),
               '256color composer keeps the italic, underlined mention')
@@ -345,7 +345,7 @@ def check_fallbacks(j):
 
     path.unlink()
     j.env.update(COLORTERM='truecolor', NO_COLOR='1')
-    j.start_antigravity()
+    j.start()
     query(j, '$', ENTER, 'NO_COLOR menu')
     j.type_text('$')
     j.wait(j.has_pending_menu, 'NO_COLOR suggestions')

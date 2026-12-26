@@ -39,8 +39,9 @@ env = {key: os.environ[key] for key in ["PATH", "LANG", "LC_ALL"] if key in os.e
 env.update(HOME=str(runtime / "home"), TMPDIR=str(runtime / "tmp"), XDG_CACHE_HOME=str(runtime / "cache"),
            PI_CODING_AGENT_DIR=str(runtime / "agent"), PI_OFFLINE="1", PI_SKIP_VERSION_CHECK="1",
            TERM="xterm-256color", COLORTERM="truecolor", WORKING_EVIDENCE=str(root))
-profile = "antigravity-ui" if args.extension and "antigravity-ui" in args.extension.parts else "codex-ui"
-theme = {"codex-ui": "codex-pi", "antigravity-ui": "antigravity-pi"}[profile]
+plugins = {entry["name"]: entry["theme"] for entry in json.loads((repo / "config/plugins.json").read_text()) if entry.get("theme")}
+profile = next((name for name in plugins if args.extension and name in args.extension.parts), "codex-ui")
+theme = plugins[profile]
 env["WORKING_THEME"] = theme
 (runtime / "agent/themes").mkdir()
 shutil.copyfile(repo / "extensions" / profile / "themes" / f"{theme}.json",
@@ -130,7 +131,7 @@ def pump(timeout=0.03, *, observe_events=True):
         # A pipe read can stop halfway through a synchronized frame. Only inspect
         # the screen after its end marker, just as a supporting terminal presents it.
         rendering = raw.rfind(SYNC_START) > raw.rfind(SYNC_END)
-        # pyte models text cells; retain raw image protocol bytes separately.
+        # Strip APC sequences (including working-event markers) before feeding pyte; raw keeps all bytes.
         apc_pending += decoder.decode(data)
         while apc_pending:
             start = apc_pending.find("\x1b_")

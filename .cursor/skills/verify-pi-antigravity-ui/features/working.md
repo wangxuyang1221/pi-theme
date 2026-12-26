@@ -13,8 +13,8 @@
 构建后串行运行以下命令，证据目录须尚未存在。
 
 ```bash
-conda run --no-capture-output -n codex-py312 python scripts/working-pty.py .tmp/test-results/working-antigravity-regular --mode regular --extension extensions/antigravity-ui/dist/index.js
-conda run --no-capture-output -n codex-py312 python scripts/working-pty.py .tmp/test-results/working-antigravity-fullscreen --mode fullscreen --extension extensions/antigravity-ui/dist/index.js
+"${PI_PYTHON:-python3}" scripts/working-pty.py .tmp/test-results/working-antigravity-regular --mode regular --extension extensions/antigravity-ui/dist/index.js
+"${PI_PYTHON:-python3}" scripts/working-pty.py .tmp/test-results/working-antigravity-fullscreen --mode fullscreen --extension extensions/antigravity-ui/dist/index.js
 ```
 
 核对 `screens.json` 的终端帧、`events.jsonl` 的 Pi 事件及 `summary.json`。进程组为空后，运行时目录应已清理。

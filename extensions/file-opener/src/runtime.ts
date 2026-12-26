@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { getAgentDir, type ExtensionCommandContext, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, type Component, type Markdown, type TUI } from "@earendil-works/pi-tui";
+import { isNoColor } from "../../../shared/ui/no-color.js";
 import type { DecorationLinks, LeafRange } from "./decoration.js";
 import { loadDeferred } from "./deferred-entry.js";
 import { bindScreens, type FullscreenScreens } from "./fullscreen.js";
@@ -54,11 +55,9 @@ interface SlotState {
   hasControlChars: boolean;
   slotRevision: number;
   sourceRefs: readonly Reference[];
-  /** Keyed by `${ref.origin}\0${ref.raw}\0${ref.path}\0${placeKey(ref.place)}` -> latest verification result. */
   planByRefKey: Map<string, Result<OpenPlan>> | undefined;
   /** Cached parsed hits per displayed token tree (survives md.invalidate()). */
   displayHitsCache: WeakMap<readonly MarkdownToken[], readonly Hit[]>;
-  /** Cached bound decoration keyed by (epoch, configRevision, viewGeneration, slotRevision, tokenTree). */
   boundCache: {
     readonly key: string;
     readonly tokens: readonly MarkdownToken[];
@@ -70,29 +69,8 @@ function refKey(ref: Reference): string {
   return `${ref.origin}\0${ref.raw}\0${ref.path}\0${placeKey(ref.place)}`;
 }
 
-function isNoColorEnabled(): boolean {
-  const value = process.env.NO_COLOR;
-  return value !== undefined && value !== "";
-}
-
 function formatActivationError(result: { readonly reason: string; readonly detail?: string }): string {
-  if (result.detail) return result.detail;
-  switch (result.reason) {
-    case "missing":
-      return "File no longer exists.";
-    case "notFile":
-      return "Target is not a regular file.";
-    case "unsafe":
-      return "Target is blocked by safety policy.";
-    case "editorRequired":
-      return "Configure an explicit editor to open this file.";
-    case "changed":
-      return "File changed on disk; retry /open.";
-    case "stale":
-      return "Session or config changed; retry /open.";
-    default:
-      return "Failed to open file.";
-  }
+  return result.detail ?? result.reason;
 }
 
 export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBridge {
@@ -195,7 +173,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       const mgrCwd = ctx.sessionManager.getCwd();
       if (typeof mgrCwd === "string" && mgrCwd.length > 0) return mgrCwd;
     } catch {
-      // Fall back to ctx.cwd when sessionManager does not expose a cwd.
+      return ctx.cwd;
     }
     return ctx.cwd;
   }
@@ -208,9 +186,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     if (!this.ctx?.hasUI) return;
     try {
       this.ctx.ui.notify(message, level);
-    } catch {
-      // Best-effort notification.
-    }
+    } catch {}
   }
 
   private notifyDeferred(epoch: number, message: string, level: "info" | "warning" | "error"): void {
@@ -541,7 +517,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
 
     this.screens?.sync();
     const viewGen = this.screens?.viewGeneration ?? 0;
-    const hyperlinksEnabled = getCapabilities().hyperlinks && !isNoColorEnabled();
+    const hyperlinksEnabled = getCapabilities().hyperlinks && !isNoColor();
     const cacheKey = `${this.activeEpoch}:${this.configRevision}:${viewGen}:${slot.slotRevision}:${hyperlinksEnabled ? 1 : 0}`;
     if (slot.boundCache && slot.boundCache.key === cacheKey && slot.boundCache.tokens === displayedTokens) {
       return slot.boundCache.links;
@@ -646,9 +622,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       try {
         slot.md.invalidate();
         touched = true;
-      } catch {
-        // Best-effort.
-      }
+      } catch {}
     }
     if (touched) {
       this.tui?.requestRender();
@@ -765,9 +739,7 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       try {
         ready.slot.md.invalidate();
         invalidatedAny = true;
-      } catch {
-        // Best-effort invalidation.
-      }
+      } catch {}
     }
 
     if (invalidatedAny) {
@@ -775,7 +747,9 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
     }
   }
 
-  // --- PickerSessionBridge ---
+  lexBody(body: string): readonly MarkdownToken[] {
+    return lexBody(body);
+  }
 
   configStatusSummary(): string {
     const settings = this.ensureSettings();
@@ -797,7 +771,6 @@ export class FileOpenerRuntime implements TranscriptPaintBridge, PickerSessionBr
       return err("stale", "Session changed during reload");
     }
     if (!loaded.ok) {
-      // Preserve last valid snapshot on reload failure.
       return loaded;
     }
 

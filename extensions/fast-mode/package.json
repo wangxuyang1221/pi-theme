@@ -1,6 +1,6 @@
 {
   "name": "fast-mode",
-  "description": "Minimalist ChatGPT Fast and Ultrafast service-tier switcher for Pi Coding Agent",
+  "description": "ChatGPT Fast and Ultrafast service-tier switcher for Pi Coding Agent",
   "version": "0.1.0",
   "type": "module",
   "license": "MIT",

@@ -15,9 +15,9 @@ from pty_observations import RATE, event_marker_end, presented_cursor_frame, pre
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-def tone(name):
-    """Expected cell color for a codex-pi theme token, so palette changes do not desync PTY checks."""
-    theme = json.loads((REPO_ROOT / "extensions/codex-ui/themes/codex-pi.json").read_text())
+def tone(name, profile="codex-ui", theme_name="codex-pi"):
+    """Resolve a plugin theme token to its lowercase hex cell color."""
+    theme = json.loads((REPO_ROOT / "extensions" / profile / "themes" / f"{theme_name}.json").read_text())
     value = theme["colors"].get(name, name)
     return theme["vars"].get(value, value).lstrip("#").lower()
 
@@ -29,10 +29,12 @@ def run(driver):
 
     mode = driver["args"].mode
     extension = driver["args"].extension
-    claude = extension is not None and "claude-code-ui" in extension.parts
-    antigravity = extension is not None and "antigravity-ui" in extension.parts
+    profile = driver.get("profile", "codex-ui")
+    theme_name = driver.get("theme", "codex-pi")
+    claude = profile == "claude-code-ui" or (extension is not None and "claude-code-ui" in extension.parts)
+    antigravity = profile == "antigravity-ui" or (extension is not None and "antigravity-ui" in extension.parts)
     quiet_metric = "" if antigravity else "-- t/s"
-    active_color, idle_color = tone("muted"), tone("dim")
+    active_color, idle_color = tone("muted", profile, theme_name), tone("dim", profile, theme_name)
 
     def slots(*, dialog=False):
         return working_slots(screen.display, screen.columns, fullscreen=mode == "fullscreen",
@@ -269,7 +271,6 @@ def run(driver):
     checks.append("native tool expansion key remains usable during animation")
     cancel("cancel-stream")
 
-    # Actual shell execution, and subsequent response.
     plan("tool")
     action = command("Run the shell tool")
     warmup_metric = quiet_metric if antigravity else "≈400 tok"
@@ -342,7 +343,6 @@ def run(driver):
     wait_idle("final error releases dynamic UI", action, name="error-settled")
     assert find_event(action, "agent_end"), events("agent_end")
 
-    # Mode changes while the task is active use the host settings menu.
     plan("stream")
     action = command("Stream across renderer changes")
     wait_surface(working, "second task starts", action, kind="agent_start")

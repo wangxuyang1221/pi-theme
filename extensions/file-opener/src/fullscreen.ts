@@ -54,9 +54,7 @@ export function unwrapRendererReceiver(tui: TUI): FullscreenRendererInternal | u
   } catch {
     try {
       Reflect.deleteProperty(tui as unknown as Record<symbol, unknown>, key);
-    } catch {
-      // Best-effort cleanup.
-    }
+    } catch {}
     return undefined;
   }
 }

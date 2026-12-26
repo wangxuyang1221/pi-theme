@@ -1,5 +1,6 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, type Component } from "@earendil-works/pi-tui";
+import { isNoColor } from "./no-color.js";
 
 export const INLINE_SKILLS_PROBE = "pi-ext/inline-skills/probe";
 export const INLINE_SKILLS_ANNOUNCE = "pi-ext/inline-skills/announce";
@@ -61,7 +62,6 @@ export interface InlineSkillsSkin {
   restoreBg?: (theme: Theme) => string;
   barPrefix: string;
   card: "codex" | "claude" | "native";
-  resolveMentionPaint?: (theme: Theme, style: ComposerStyle) => MentionPaintSpec | undefined;
   /** Optional rich per-subrange painter returning local offsets `[start, end)` within `rawText`. */
   resolveMentionSpans?: (ctx: MentionSpanContext) => readonly PaintSpan[] | undefined;
   resolveActiveTriggerPaint?: (theme: Theme, style: ComposerStyle) => MentionPaintSpec | undefined;
@@ -171,10 +171,6 @@ const FAKE_CURSOR_START = "\x1b_pi:fc\x07";
 const FAKE_CURSOR_END = "\x1b_pi:/fc\x07";
 const CURSOR_MARKER = "\x1b_pi:c\x07";
 
-function isNoColorEnv(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-}
-
 /**
  * Resolve zero-width ANSI open/close sequences for composer mention highlighting.
  * Never emits `\x1b[0m` so surrounding composer surface backgrounds stay intact.
@@ -184,7 +180,7 @@ export function resolveMentionPaintSequences(
   style: ComposerStyle,
   skin?: InlineSkillsSkin,
 ): { open: string; close: string } | undefined {
-  if (isNoColorEnv() || style.paint === "none") return undefined;
+  if (isNoColor() || style.paint === "none") return undefined;
   const fgToken: ThemeColor = skin?.mentionFg ?? "mdCode";
   const fg = theme.getFgAnsi(fgToken);
   if (!fg) return undefined;
@@ -329,10 +325,6 @@ export function resolveMentionPaintSpec(
   style: ComposerStyle,
   skin?: InlineSkillsSkin,
 ): MentionPaintSpec | undefined {
-  if (isNoColorEnv() || style.paint === "none") return undefined;
-  if (skin?.resolveMentionPaint) {
-    return skin.resolveMentionPaint(theme, style);
-  }
   const single = resolveMentionPaintSequences(theme, style, skin);
   return single ? { sigil: single, name: single } : undefined;
 }

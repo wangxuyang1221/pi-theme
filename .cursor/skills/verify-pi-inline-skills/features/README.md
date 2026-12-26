@@ -1,6 +1,6 @@
 # Feature map
 
-本目录记录 inline-skills 面向用户的承诺。每个文件列出 feature ID、用户入口、驱动方式与易错点；[verify.py](../scripts/verify.py) 中的每条断言都带有对应的 feature ID，结果写入证据目录的 `journey.json`。
+本目录记录 inline-skills 面向用户的承诺。每个文件列出 feature ID、用户入口、驱动方式与易错点；[verify.py](../scripts/verify.py) 中的业务断言带有对应的 feature ID，结果写入证据目录的 `journey.json`。
 
 | Feature | Feature IDs | Cases |
 | --- | --- | --- |

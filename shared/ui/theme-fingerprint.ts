@@ -1,6 +1,14 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
+import { isNoColor } from "./no-color.js";
 import { getEditSyntaxFingerprint, highlightGrammarEpoch, paletteKey } from "./syntax-palette.js";
-import { isNoColor } from "./tool-preview-lines.js";
+
+export type ColorMode = "truecolor" | "256color";
+
+export function colorModeOf(theme: Theme): ColorMode {
+  return typeof theme.getColorMode === "function" && theme.getColorMode() === "256color"
+    ? "256color"
+    : "truecolor";
+}
 
 const TOOL_FG_TOKENS: readonly ThemeColor[] = [
   "text",
@@ -43,7 +51,7 @@ export function getToolThemeFingerprint(
     const syntax = options.syntax ? highlightGrammarEpoch(theme) : "";
     return [palette, theme.name, theme.appearance, isNoColor(), syntax, options.extra].join("\0");
   }
-  const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
+  const mode = colorModeOf(theme);
   const noColor = isNoColor() ? "1" : "0";
   const fg = TOOL_FG_TOKENS.map((token) => theme.fg(token, "x")).join("");
   const bold = theme.bold("x");

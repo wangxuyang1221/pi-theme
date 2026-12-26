@@ -10,7 +10,14 @@ import {
 import type { Component } from "@earendil-works/pi-tui";
 
 import { cachedReadSource, EMPTY_READ_SOURCE, readHead, readSourceKey } from "../../../shared/ui/read-source.js";
-import { activeStream, cleanShellBlocks, expandedShellRows, normalizeShellLines } from "../../../shared/ui/shell-output.js";
+import {
+  activeStream,
+  BASH_EXIT_CODE_RE,
+  BASH_TIMEOUT_RE,
+  cleanShellBlocks,
+  expandedShellRows,
+  normalizeShellLines,
+} from "../../../shared/ui/shell-output.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import {
   cleanInlineText,
@@ -49,8 +56,6 @@ const CONT_INDENT = "     ";
 const ANSI_DEFAULT_FOREGROUND = "\x1b[39m";
 const ANSI_DIM = "\x1b[2m";
 const ANSI_INTENSITY_RESET = "\x1b[22m";
-const EXIT_CODE_RE = /^Command exited with code (-?[1-9]\d*)$/u;
-const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/u;
 
 function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -86,10 +91,6 @@ export function claudeCallHeading(
   );
 }
 
-// ============================================================================
-// Claude Code Read(path) / Read N files
-// ============================================================================
-
 function readImageWarning(member: ReadRow): string {
   const raw = typeof member.details?.imageUnsupportedByModel === "string"
     ? clean(member.details.imageUnsupportedByModel).replace(/\n/gu, " ").trim()
@@ -124,9 +125,7 @@ function highlightedReadLines(
 
 function cachedReadLayout(row: ReadRow, key: string, compute: () => string[]): string[] {
   const cache = row.cache;
-  return cache.linesForRevision
-    ? cache.linesForRevision(`claude-read\0${cache.identity(row)}`, row.revision, key, compute)
-    : cache.lines(key, compute);
+  return cache.linesForRevision(`claude-read\0${cache.identity(row)}`, row.revision, key, compute);
 }
 
 function renderSingleRead(
@@ -297,11 +296,6 @@ export function renderClaudeReadGroup(
   return out;
 }
 
-// ============================================================================
-// Claude Code Bash(command)
-// ============================================================================
-
-/** Split a Bash result into body rows, the trailing status line and the truncation warning. */
 export function analyzeClaudeBash(member: BashMember): {
   body: string[];
   errorLine?: { text: string; color: "error" | "warning" };
@@ -317,14 +311,14 @@ export function analyzeClaudeBash(member: BashMember): {
     const last = lines.at(-1) ?? "";
     const hasBlankBefore = lines.length === 1 || lines.at(-2) === "";
     if (hasBlankBefore) {
-      const exit = EXIT_CODE_RE.exec(last);
+      const exit = BASH_EXIT_CODE_RE.exec(last);
       if (exit) {
         errorLine = { text: `Error: Exit code ${exit[1]}`, color: "error" };
         bodyEnd = Math.max(0, lines.length - 2);
       } else if (last === "Command aborted") {
         errorLine = { text: "Interrupted", color: "warning" };
         bodyEnd = Math.max(0, lines.length - 2);
-      } else if (TIMEOUT_RE.test(last)) {
+      } else if (BASH_TIMEOUT_RE.test(last)) {
         errorLine = { text: `Error: ${last}`, color: "warning" };
         bodyEnd = Math.max(0, lines.length - 2);
       }
@@ -355,7 +349,7 @@ const PRINTABLE_ASCII_RE = /^[\x20-\x7e]*$/u;
 const NON_SPACE_ASCII_RE = /^[\x21-\x7e]+$/u;
 const BASH_COLLAPSE_LIMIT = BASH_HEAD + BASH_TAIL + 1;
 /** Every theme token a Bash member can paint: heading dot/name/args, body rows, error line and warning. */
-const BASH_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "muted", "toolOutput"] as const;
+const BASH_THEME_TOKENS = ["accent", "success", "error", "warning", "text", "dim", "toolOutput"] as const;
 
 type BashRowColor = "toolOutput" | "dim" | "error" | "warning";
 
@@ -489,17 +483,11 @@ export function renderClaudeBashGroup(
       themeKey,
     ].join("\0");
     const compute = () => renderClaudeBashMember(member, expanded, theme, safeWidth, expandKeys);
-    const lines = cache.linesForRevision
-      ? cache.linesForRevision(`claude-bash\0${cache.identity(member)}`, member.outputRevision, key, compute)
-      : cache.lines(key, compute);
+    const lines = cache.linesForRevision(`claude-bash\0${cache.identity(member)}`, member.outputRevision, key, compute);
     for (const line of lines) out.push(line);
   }
   return out;
 }
-
-// ============================================================================
-// Claude Code Update(path) / Write(path) Diff Rendering
-// ============================================================================
 
 export function renderClaudeMutationSummary(
   tool: "edit" | "write",
@@ -580,22 +568,18 @@ export function renderClaudeDiffTruncation(hiddenLines: SourceLineCount, theme: 
   return fitToWidth(`${CONT_INDENT}${theme.fg("dim", `… +${hiddenLines} lines${expandKeys ? ` (${expandKeys} to expand)` : ""}`)}`, width);
 }
 
-// ============================================================================
-// Claude Code generic tool renderer for grep / find / ls via registerToolRenderer
-// ============================================================================
-
 function formatGenericArgs(toolName: string, args: Record<string, unknown> | undefined): string {
   if (!args) return "";
   if (toolName === "grep") {
-    const p = typeof args.pattern === "string" ? args.pattern : "";
-    const path = typeof args.path === "string" ? `, path: "${args.path}"` : "";
+    const p = typeof args.pattern === "string" ? cleanInlineText(args.pattern) : "";
+    const path = typeof args.path === "string" ? `, path: "${cleanInlineText(args.path)}"` : "";
     return `pattern: "${p}"${path}`;
   }
   if (toolName === "find") {
-    return typeof args.pattern === "string" ? `pattern: "${args.pattern}"` : "";
+    return typeof args.pattern === "string" ? `pattern: "${cleanInlineText(args.pattern)}"` : "";
   }
   if (toolName === "ls") {
-    return typeof args.path === "string" ? args.path : ".";
+    return typeof args.path === "string" ? cleanInlineText(args.path) : ".";
   }
   return "";
 }
@@ -655,7 +639,7 @@ function formatGenericTruncationDetails(details: unknown): string | undefined {
   return warnings.length ? `[Truncated: ${warnings.join(", ")}]` : undefined;
 }
 
-/** Style grep/find/ls dynamically based on the active theme so mounted cards switch cleanly both ways. */
+/** Register Claude-styled tool renderers for grep, find, and ls. */
 export function registerClaudeGenericToolRenderer(
   pi: ExtensionAPI,
   getKeybindings: () => Pick<KeybindingsManager, "getKeys"> | undefined,

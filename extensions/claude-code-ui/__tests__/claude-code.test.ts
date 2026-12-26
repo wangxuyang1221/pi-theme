@@ -148,7 +148,7 @@ test("ClaudeEditor renders transparent hairlines and toggles bash mode on leadin
   assert.equal(editor.isBashDraft(), false);
   assert.deepEqual(bashEvents, [true, false]);
 
-  // S6: Leading whitespace + ! and programmatic setText("!pwd") both activate bash mode.
+  // Leading whitespace + ! and programmatic setText("!pwd") both activate bash mode.
   editor.setText("  !pwd");
   assert.equal(editor.isBashDraft(), true);
   assert.deepEqual(bashEvents, [true, false, true]);
@@ -156,7 +156,7 @@ test("ClaudeEditor renders transparent hairlines and toggles bash mode on leadin
   assert.equal(editor.isBashDraft(), false);
   assert.deepEqual(bashEvents, [true, false, true, false]);
 
-  // S1: Prompt column reservation prevents tail character clipping at narrow widths (both paddingX=1 and paddingX=0),
+  // Prompt column reservation prevents tail character clipping at narrow widths (both paddingX=1 and paddingX=0),
   // and ultra-narrow widths (<= 6) preserve the host line & cursor instead of clipping them.
   editor.setText("0123456789ABCDEFGZ");
   for (const padX of [1, 0]) {
@@ -171,7 +171,7 @@ test("ClaudeEditor renders transparent hairlines and toggles bash mode on leadin
   assert.ok(stripTerminalSequences(tinyRendered[1]!).includes("abcde"), `Expected abcde intact at width 6: ${tinyRendered[1]}`);
   assert.ok(tinyRendered[1]!.includes("\x1b_pi:fc\x07") || tinyRendered[1]!.includes("\x1b_pi:c\x07"), "Expected cursor marker intact at width 6");
 
-  // S8: Mouse clicks adjust for reserved prompt columns on both first line and wrapped lines.
+  // Mouse clicks adjust for reserved prompt columns on both first line and wrapped lines.
   editor.setPaddingX(1);
   editor.setText("abcdef");
   editor.render(20);
@@ -360,7 +360,7 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
   assert.match(editHeading, /● Update\(src\/retry\.ts\)/);
   assert.match(editBody, /⎿  Added 2 lines, removed 1 line/);
 
-  // S7: Single Read firstLineExceedsLimit shows host notice even when lines is empty; grouped Read shows failure reason.
+  // Single Read firstLineExceedsLimit shows host notice even when lines is empty; grouped Read shows failure reason.
   const hugeCtx = {
     toolCallId: "r-huge",
     args: { path: "big.min.js" },
@@ -454,7 +454,7 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
   );
   assert.match(stripTerminalSequences(ctxGrep.render(80).join("\n")), /⎿  Found 4 lines/);
 
-  // S4: Expanding 38 find results renders all 38 files + truncation notice.
+  // Expanding 38 find results renders all 38 files + truncation notice.
   const findRender = resolver("find", () => fallbackLs)!;
   const files38 = Array.from({ length: 38 }, (_, i) => `src/file-${i + 1}.ts`).join("\n") + "\n\n[38 results limit reached]";
   const findExpanded = findRender.renderResult!(
@@ -475,7 +475,7 @@ test("Claude tool renderers format Read, Bash, Update/Write, and generic Search/
   assert.match(stripTerminalSequences(rendered.join("\n")), /● List\(example\)/);
   assert.match(stripTerminalSequences(rendered.join("\n")), /⎿  2 entries/);
 
-  // S3: Directory containing literal filename `[id]` is counted as 1 entry (not empty/warning).
+  // Directory containing literal filename `[id]` is counted as 1 entry (not empty/warning).
   const bracketFileLs = lsRender.renderResult!(
     { content: [{ type: "text", text: "[id]" }], details: {} },
     { expanded: true, isPartial: false },

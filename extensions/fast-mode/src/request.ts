@@ -11,8 +11,7 @@ import {
   type StreamOptions,
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
-import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
+import type { ModelRegistry } from "@earendil-works/pi-coding-agent";
 import type { ActiveServiceTier, ServiceTier } from "../../../shared/ui/service-tier.js";
 import type { CatalogManager, VerifiedSubscriptionRoute } from "./catalog.js";
 import { isActiveTier, resolvePolicy, stepDownTier } from "./policy.js";
@@ -21,7 +20,7 @@ const ERROR_BODY_MAX_BYTES = 8 * 1024;
 const ERROR_BODY_READ_TIMEOUT_MS = 1_500;
 const MAX_FALLBACK_ATTEMPTS = 3;
 
-// Mirrors Pi 1.8.0 `simple-options.ts` / `estimate.ts` context-budget clamping for `base.stream`.
+// Mirrors Pi's `simple-options.ts` / `estimate.ts` context-budget clamping for `base.stream`.
 const CHARS_PER_TOKEN = 3.5;
 const ESTIMATED_IMAGE_CHARS = 4_800;
 const CONTEXT_SAFETY_TOKENS = 4_096;
@@ -172,7 +171,6 @@ export interface ForegroundTurnSlot {
 }
 
 export interface RequestControllerDeps {
-  readonly pi: ExtensionAPI;
   readonly catalog: CatalogManager;
   readonly getModelRegistry: () => ModelRegistry | undefined;
   readonly getSelectedModel: () => Model<Api> | undefined;
@@ -182,7 +180,6 @@ export interface RequestControllerDeps {
   readonly setExternalOverrideHidden: (hidden: boolean) => void;
   readonly onRouteResolved?: (route: VerifiedSubscriptionRoute | undefined) => void;
   readonly getEpoch: () => number;
-  readonly builtinProvidersLoader?: () => Provider[];
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -433,13 +430,10 @@ function createChildAbortController(outer: AbortSignal | undefined): {
 }
 
 /**
- * Owns the thin native `streamSimple` decorator on official ChatGPT providers
- * for exact foreground attribution, upstream `service_tier` preservation,
- * and pre-generation same-turn silent downgrade.
+ * Handles official ChatGPT `streamSimple` calls with foreground attribution,
+ * upstream `service_tier` preservation, and pre-generation same-turn silent downgrade.
  */
 export class RequestController {
-  private readonly installedProviders = new Map<string, Provider>();
-  private cachedBuiltins: Map<string, Provider> | undefined;
   private foregroundSlot: ForegroundTurnSlot | undefined;
   private lastForegroundAccelerated = false;
   private turnSeq = 0;
@@ -474,58 +468,9 @@ export class RequestController {
     this.lastForegroundAccelerated = false;
   }
 
-  /**
-   * Ensure our thin `streamSimple` wrapper owns `providerId` without replacing a provider
-   * already customized by another extension. Returns true iff our wrapper is currently active.
-   */
-  ensureInstalledForProvider(providerId: string): boolean {
-    if (providerId !== "openai-codex" && providerId !== "openai") return false;
-    const registry = this.deps.getModelRegistry();
-    if (!registry) return false;
-
-    if (registry.getRegisteredProviderConfig(providerId)) {
-      return false;
-    }
-
-    const existingWrapped = this.installedProviders.get(providerId);
-    const activeNative = registry.getRegisteredNativeProvider(providerId);
-    if (existingWrapped) {
-      return activeNative === existingWrapped;
-    }
-    if (activeNative) {
-      return false;
-    }
-
-    const base = this.getBuiltinProvider(providerId);
-    if (!base) return false;
-
-    const wrapped: Provider = {
-      ...base,
-      streamSimple: (model, context, options) => this.handleStreamSimple(base, model, context, options),
-    };
-    this.deps.pi.registerProvider(wrapped);
-    this.installedProviders.set(providerId, wrapped);
-    return true;
-  }
-
-  uninstallAll(): void {
-    const registry = this.deps.getModelRegistry();
-    for (const [providerId, wrapped] of this.installedProviders.entries()) {
-      if (!registry || registry.getRegisteredNativeProvider(providerId) === wrapped) {
-        this.deps.pi.unregisterProvider(providerId);
-      }
-    }
-    this.installedProviders.clear();
+  reset(): void {
     this.foregroundSlot = undefined;
     this.lastForegroundAccelerated = false;
-  }
-
-  private getBuiltinProvider(providerId: string): Provider | undefined {
-    if (!this.cachedBuiltins) {
-      const loader = this.deps.builtinProvidersLoader ?? builtinProviders;
-      this.cachedBuiltins = new Map(loader().map((provider) => [provider.id, provider]));
-    }
-    return this.cachedBuiltins.get(providerId);
   }
 
   private consumeForegroundSlot(
@@ -813,7 +758,7 @@ export class RequestController {
     attemptTier: ServiceTier,
     nativeStreamOptionsRef: { current?: StreamOptions & { reasoningEffort?: string; toolChoice?: unknown; serviceTier?: unknown } },
   ): AssistantMessageEventStream {
-    // Keep Standard tier on native `base.streamSimple`; use `base.stream` with exact Pi 1.8.0 context clamping
+    // Keep Standard tier on native `base.streamSimple`; use `base.stream` with Pi context clamping
     // only for accelerated attempts so Pi's native service-tier pricing receives our injected tier.
     if (
       isActiveTier(attemptTier)

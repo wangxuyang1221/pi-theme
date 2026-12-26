@@ -1,5 +1,5 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Real CLI/PTy acceptance. Substitute the model boundary; keep tools and storage real."""
+#!/usr/bin/env python3
+"""Drive the real CLI in a PTY with an offline model and real tools and storage."""
 import base64, json, re, sys, traceback
 from pathlib import Path
 

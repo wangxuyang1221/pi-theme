@@ -1,5 +1,16 @@
-import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { activeStream, type ShellStream, expandedShellRows, normalizeShellLines } from "../../../shared/ui/shell-output.js";
+import { highlightCode, type Theme, type ThemeColor } from "@earendil-works/pi-coding-agent";
+import {
+  activeStream,
+  BASH_EXIT_CODE_RE,
+  BASH_EXTENDED_TIMEOUT_RE,
+  BASH_TIMEOUT_RE,
+  cleanBashWarningValue,
+  expandedShellRows,
+  MAX_BASH_WARNING_ERROR_CODEPOINTS,
+  normalizeShellLines,
+  parseBashFooter,
+  type ShellStream,
+} from "../../../shared/ui/shell-output.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
 import { cleanInlineText, cleanTerminalText, extractResultText } from "../../../shared/ui/explore-output.js";
 import {
@@ -12,11 +23,6 @@ import { agPaint, fitText } from "./palette.js";
 import { agHeading, agRail, agRailWidth, agTruncationRow } from "./tool-grammar.js";
 
 const COLLAPSED_TAIL_LINES = 3;
-const EXIT_CODE_RE = /^Command exited with code (-?\d+)$/;
-const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/;
-const ABORTED_RE = /^Command aborted$/;
-const SHOWING_LINES_RE = /^\[Showing lines \d+-\d+ of \d+(?: \([^)]*\))?\. Full output: (.+)\]$/;
-const SAVE_ERROR_RE = /^\[Showing lines \d+-\d+ of \d+(?: \([^)]*\))?\. Full output could not be saved: (.+)\]$/;
 
 export interface ParsedBashOutput {
   readonly lines: string[];
@@ -34,8 +40,19 @@ export function parseBashOutput(
   const cleaned = cleanTerminalText(raw, stream);
   const rawLines = cleaned ? cleaned.split("\n") : [];
   let exitCode: number | undefined;
-  let fullOutputPath = fullOutputFromDetails;
-  let fullOutputError = fullOutputErrorFromDetails;
+  let fullOutputPath = fullOutputFromDetails ? cleanBashWarningValue(fullOutputFromDetails) || undefined : undefined;
+  let fullOutputError = fullOutputErrorFromDetails
+    ? cleanBashWarningValue(fullOutputErrorFromDetails, MAX_BASH_WARNING_ERROR_CODEPOINTS) || undefined
+    : undefined;
+
+  while (rawLines.length > 0 && !rawLines[rawLines.length - 1]!.trim()) {
+    rawLines.pop();
+  }
+  // Keep Pi's extended background-process timeout diagnostic in the body so its exit code and reason remain visible.
+  let extendedDiagnostic: string | undefined;
+  if (rawLines.length > 0 && BASH_EXTENDED_TIMEOUT_RE.test(rawLines[rawLines.length - 1]!.trim())) {
+    extendedDiagnostic = rawLines.pop()!;
+  }
 
   while (rawLines.length > 0) {
     const tail = rawLines[rawLines.length - 1]!.trim();
@@ -43,33 +60,59 @@ export function parseBashOutput(
       rawLines.pop();
       continue;
     }
-    const exitMatch = EXIT_CODE_RE.exec(tail);
+    const exitMatch = BASH_EXIT_CODE_RE.exec(tail);
     if (exitMatch) {
       exitCode = Number(exitMatch[1]);
       rawLines.pop();
       continue;
     }
-    if (TIMEOUT_RE.test(tail) || ABORTED_RE.test(tail)) {
+    if (tail === "Command aborted" || BASH_TIMEOUT_RE.test(tail)) {
       rawLines.pop();
       continue;
     }
-    const showingMatch = SHOWING_LINES_RE.exec(tail);
-    if (showingMatch) {
-      fullOutputPath ??= showingMatch[1]!.trim();
-      rawLines.pop();
-      continue;
-    }
-    const saveErrMatch = SAVE_ERROR_RE.exec(tail);
-    if (saveErrMatch) {
-      fullOutputError ??= saveErrMatch[1]!.trim();
-      rawLines.pop();
+    const footer = parseBashFooter(rawLines);
+    if (footer) {
+      if (footer.kind === "path") {
+        fullOutputPath ??= cleanBashWarningValue(footer.rawValue) || undefined;
+      } else {
+        fullOutputError ??= cleanBashWarningValue(footer.rawValue, MAX_BASH_WARNING_ERROR_CODEPOINTS) || undefined;
+      }
+      rawLines.splice(footer.start, footer.end - footer.start);
       continue;
     }
     break;
   }
 
+  if (extendedDiagnostic !== undefined) {
+    if (rawLines.length > 0) rawLines.push("");
+    rawLines.push(extendedDiagnostic);
+  }
+
   const lines = normalizeShellLines(rawLines, false);
   return { lines, exitCode, fullOutputPath, fullOutputError };
+}
+
+export function appendBashFooterNotices(
+  out: string[],
+  parsed: Pick<ParsedBashOutput, "fullOutputPath" | "fullOutputError">,
+  paint: { fg(token: ThemeColor, text: string): string },
+  width: number,
+  rail: string,
+  bodyRoom: number,
+): void {
+  const contIndent = " ".repeat(agRailWidth(width));
+  if (parsed.fullOutputPath) {
+    const chunks = wrapTextWithAnsiFast(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
+    for (let i = 0; i < chunks.length; i++) {
+      out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
+    }
+  }
+  if (parsed.fullOutputError) {
+    const chunks = wrapTextWithAnsiFast(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
+    for (let i = 0; i < chunks.length; i++) {
+      out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
+    }
+  }
 }
 
 function renderBashMember(
@@ -130,9 +173,12 @@ function renderBashMember(
       getToolThemeFingerprint(theme, { syntax: true })].join("\0");
     const highlight = () => (expanded ? [firstDisplay, ...cmdLines.slice(1)] : [firstDisplay]).map(line =>
       paint.noColor || !line ? line : highlightCode(line, "bash")[0] ?? line);
-    const styled = member.cache.linesForRevision
-      ? member.cache.linesForRevision(`ag-command\0${member.cache.identity(member)}`, member.commandRevision, syntaxKey, highlight)
-      : highlight();
+    const styled = member.cache.linesForRevision(
+      `ag-command\0${member.cache.identity(member)}`,
+      member.commandRevision,
+      syntaxKey,
+      highlight,
+    );
 
     const out: string[] = [
       agHeading({
@@ -153,7 +199,7 @@ function renderBashMember(
       }
     }
 
-    if (parsed.lines.length === 0) {
+    if (parsed.lines.length === 0 && !parsed.fullOutputPath && !parsed.fullOutputError) {
       if (member.status !== "running" && member.status !== "pending") {
         out.push(fitText(`${rail}${paint.fg("dim", "(no output)")}`, width, { ellipsis: "…" }));
       }
@@ -166,32 +212,21 @@ function renderBashMember(
       for (const line of tail) {
         out.push(fitText(`${rail}${paint.fg("toolOutput", line)}`, width, { ellipsis: "…" }));
       }
+      if (parsed.lines.length === 0) {
+        appendBashFooterNotices(out, parsed, paint, width, rail, bodyRoom);
+      }
     } else {
       const rows = expandedShellRows(activeStream(member), parsed.lines, width,
         rail + paint.fg("toolOutput", "x"), line =>
           wrapTextWithAnsiFast(paint.fg("toolOutput", line), bodyRoom).map(part =>
             fitText(rail + part, width, { ellipsis: "…" })));
       for (const row of rows) out.push(row);
-      const contIndent = " ".repeat(agRailWidth(width));
-      if (parsed.fullOutputPath) {
-        const chunks = wrapTextWithAnsiFast(paint.fg("dim", `full output: ${parsed.fullOutputPath}`), bodyRoom);
-        for (let i = 0; i < chunks.length; i++) {
-          out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
-        }
-      }
-      if (parsed.fullOutputError) {
-        const chunks = wrapTextWithAnsiFast(paint.fg("warning", `full output could not be saved: ${parsed.fullOutputError}`), bodyRoom);
-        for (let i = 0; i < chunks.length; i++) {
-          out.push(fitText(`${i === 0 ? rail : contIndent}${chunks[i]!}`, width, { ellipsis: "…" }));
-        }
-      }
+      appendBashFooterNotices(out, parsed, paint, width, rail, bodyRoom);
     }
 
     return out;
   };
-  return member.cache.linesForRevision
-    ? member.cache.linesForRevision(`ag-bash\0${member.cache.identity(member)}`, member.outputRevision, cacheKey, compute)
-    : member.cache.lines(cacheKey, compute);
+  return member.cache.linesForRevision(`ag-bash\0${member.cache.identity(member)}`, member.outputRevision, cacheKey, compute);
 }
 
 export function renderAntigravityBashGroup(

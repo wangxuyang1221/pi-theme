@@ -16,7 +16,6 @@ import sys
 import tarfile
 import tempfile
 import traceback
-from unittest.mock import patch
 from urllib.parse import quote
 
 import pyte
@@ -55,9 +54,6 @@ def digest(path):
 
 
 def doctor(packages):
-    cmd = ['node', '--input-type=module', '-e',
-           'import {inspectPiHost} from "./scripts/pi-host.mjs"; console.log(JSON.stringify(inspectPiHost()))']
-    host = json.loads(subprocess.check_output(cmd, cwd=REPO, timeout=10))
     registry = {p['name']: p['theme'] for p in json.loads((REPO / 'config/plugins.json').read_text())}
     plugins = {}
     for name in dict.fromkeys(packages):
@@ -74,15 +70,17 @@ def doctor(packages):
             raise ValueError(f'Missing Pi resources in published files for {name}')
     probe = """
     import cp, {spawn} from 'node:child_process';
+    import {inspectPiHost} from './scripts/pi-host.mjs';
+    console.log(JSON.stringify(inspectPiHost()));
     spawn('/nonexistent/open', ['one'], {shell:false});
     cp.spawn('/nonexistent/xdg-open', ['two']);
     spawn('/nonexistent/editor', ['three']);
     """
-    rows = subprocess.check_output([*NODE, '--input-type=module', '-e', probe],
+    rows = subprocess.check_output([*NODE, '--input-type=module', '-e', probe], cwd=REPO,
                                    env={'PATH': os.environ['PATH'], 'FILE_OPENER_SPY': '-'}, timeout=10)
-    records = [json.loads(line) for line in rows.splitlines()]
-    if (records[0]['type'] != 'ready' or [r['args'] for r in records[1:]] != [['one'], ['two'], ['three']]
-            or records[1]['shell'] is not False):
+    ready, host, *calls = map(json.loads, rows.splitlines())
+    if (ready['type'] != 'ready' or any(r['type'] != 'spawn' for r in calls)
+            or [r['args'] for r in calls] != [['one'], ['two'], ['three']] or calls[0]['shell'] is not False):
         raise RuntimeError('Launcher spy self-test failed')
     return {'host': host, 'plugins': plugins, 'spy': digest(SPY), 'probe': 'passed'}
 
@@ -159,17 +157,19 @@ class Journey(PtyJourney):
     def __init__(self, run, case, mode):
         self.case = case
         self.packages = CASES[case]
-        self.health = doctor(self.packages)
+        self.health = None
 
         def preflight(evidence, label):
             current = doctor(self.packages)
-            if current != self.health:
-                raise RuntimeError('Build or spy changed during the journey')
             name = f'doctor-{label}.json'
             (evidence / name).write_text(json.dumps(current, indent=2))
+            if self.health is None:
+                self.health = current
+            elif current != self.health:
+                raise RuntimeError('Host, build or spy changed during the journey')
             return name
 
-        super().__init__(run, mode, case, preflight)
+        super().__init__(run, mode, case, preflight, screen_cls=LinkScreen, stream_cls=LinkStream)
         self.work = self.root / 'workspace'
         self.agent = self.root / 'agent'
         self.config = self.agent / 'file-opener.json'
@@ -179,14 +179,14 @@ class Journey(PtyJourney):
         if case == 'nocolor':
             self.env['NO_COLOR'] = '1'
         self.theme, self.prefix = next((THEMES[n] for n in self.packages if n in THEMES), ('dark', ''))
-        self.host = [*NODE, self.health['host']['cli']]
-        self.cli = [*self.host, '--offline', '--no-context-files', '--no-prompt-templates',
-                    '--session-dir', str(self.root / 'sessions'), '--tools', 'read,write',
-                    '--provider', 'faux', '--model', 'faux-1', '-e', str(REPO / 'test-support/terminal/model-provider.ts')]
         self.expected = []
 
     def install(self, packages):
         preflight = self.preflight(self.evidence, 'install')
+        self.host = [*NODE, self.health['host']['cli']]
+        self.cli = [*self.host, '--offline', '--no-context-files', '--no-prompt-templates',
+                    '--session-dir', str(self.root / 'sessions'), '--tools', 'read,write',
+                    '--provider', 'faux', '--model', 'faux-1', '-e', str(REPO / 'test-support/terminal/model-provider.ts')]
 
         def step(cmd, cwd, label):
             result = subprocess.run(cmd, cwd=cwd, env={**self.env, 'pnpm_config_offline': 'true',
@@ -233,8 +233,7 @@ class Journey(PtyJourney):
 
     def start(self, extra=None, *, control=False):
         count = len(self.records())
-        with patch.object(pyte, 'Screen', LinkScreen), patch.object(pyte, 'Stream', LinkStream):
-            super().start(extra)
+        super().start(extra)
         events = self.records()[count:]
         self.check(any(r['type'] == 'ready' and r['pid'] == self.pid for r in read_records(self.spy)),
                    'The PTY process preloaded the launcher spy')

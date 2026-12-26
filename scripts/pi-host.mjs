@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 export const expectedPiVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).devDependencies["@earendil-works/pi-coding-agent"];
 export const piPackageRoot = realpathSync(fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/", import.meta.url)));
-export const piVersion = JSON.parse(readFileSync(join(piPackageRoot, "package.json"), "utf8")).version;
 
 export function inspectPiHost(root = piPackageRoot, expected = expectedPiVersion) {
   root = realpathSync(root);

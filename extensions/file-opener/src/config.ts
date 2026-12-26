@@ -1,6 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { basename, isAbsolute, join, posix, win32 } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { posix, win32 } from "node:path";
 import {
   err,
   ok,
@@ -20,6 +19,7 @@ export const MAX_CONFIG_BYTES = 64 * 1024;
 const EDITOR_ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const ASSOCIATION_KEY_RE = /^\.[a-z0-9_+-]+(?:\.[a-z0-9_+-]+)*$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/;
+const HAS_PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/;
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g;
 
 const BLOCKED_URI_SCHEMES = new Set([
@@ -106,11 +106,9 @@ function validateExecutable(executable: unknown, platform: NodeJS.Platform, labe
   if (typeof executable !== "string" || executable.length === 0 || CONTROL_CHAR_RE.test(executable)) {
     return err("config", `${label}.executable must be a non-empty string without control characters`);
   }
-  if (PLACEHOLDER_RE.test(executable)) {
-    PLACEHOLDER_RE.lastIndex = 0;
+  if (HAS_PLACEHOLDER_RE.test(executable)) {
     return err("config", `${label}.executable cannot contain placeholders`);
   }
-  PLACEHOLDER_RE.lastIndex = 0;
 
   const isNativeAbsolute = platform === "win32"
     ? win32.isAbsolute(executable) && /^[A-Za-z]:\\/.test(executable)
@@ -149,9 +147,7 @@ function validateArgVariant(
     if (EVAL_FLAG_RE.test(item.trim())) {
       return err("config", `${label}.${variant}[${i}] uses disallowed evaluation flag "${item}"`);
     }
-    PLACEHOLDER_RE.lastIndex = 0;
-    let match: RegExpExecArray | null;
-    while ((match = PLACEHOLDER_RE.exec(item)) !== null) {
+    for (const match of item.matchAll(PLACEHOLDER_RE)) {
       const name = match[1]!;
       if (name === "uriPath" || name === "fileUrl") {
         return err("config", `${label}.${variant}[${i}] cannot use {${name}} in command args; use {file}`);
@@ -212,23 +208,22 @@ function validateUriTemplate(
     ? (hashIndex === -1 ? remainder.length : hashIndex)
     : (hashIndex === -1 ? queryIndex : Math.min(queryIndex, hashIndex));
 
-  PLACEHOLDER_RE.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = PLACEHOLDER_RE.exec(remainder)) !== null) {
+  for (const match of remainder.matchAll(PLACEHOLDER_RE)) {
     const name = match[1]!;
+    const idx = match.index ?? 0;
     if (!allowed.has(name)) {
       return err("config", `${label}.${variant} uses unsupported placeholder {${name}}`);
     }
     if (name === "file" || name === "uriPath" || name === "fileUrl") {
       filePlaceholderCount++;
-      if (name === "uriPath" && match.index >= pathEnd) {
+      if (name === "uriPath" && idx >= pathEnd) {
         return err("config", `${label}.${variant} can only use {uriPath} in the URI path`);
       }
-      if ((name === "file" || name === "fileUrl") && (queryIndex === -1 || match.index < queryIndex || (hashIndex !== -1 && match.index > hashIndex))) {
+      if ((name === "file" || name === "fileUrl") && (queryIndex === -1 || idx < queryIndex || (hashIndex !== -1 && idx > hashIndex))) {
         return err("config", `${label}.${variant} can only use {${name}} in the URI query string`);
       }
     }
-    if (hashIndex !== -1 && match.index > hashIndex) {
+    if (hashIndex !== -1 && idx > hashIndex) {
       return err("config", `${label}.${variant} cannot place placeholders inside a URI fragment`);
     }
     seen.add(name);
@@ -243,7 +238,6 @@ function validateUriTemplate(
     }
   }
 
-  // Verify the template parses as a valid URL with synthetic values.
   const synthetic = template.replace(PLACEHOLDER_RE, (_all, key: string) => {
     if (key === "uriPath") return "/example/file.ts";
     if (key === "fileUrl") return "file%3A%2F%2F%2Fexample%2Ffile.ts";
@@ -351,10 +345,6 @@ function parseEditorSpec(value: unknown, platform: NodeJS.Platform, label: strin
     ...(uri?.ok ? { uri: uri.value } : {}),
     preferUri: value.preferUri ?? (command ? false : true),
   });
-}
-
-export function configPath(): string {
-  return join(getAgentDir(), "file-opener.json");
 }
 
 export function defaultSettings(path: string, revision: number, present = false): Settings {
@@ -507,12 +497,11 @@ export async function loadConfig(
  * Example: `types.d.ts` -> `[".d.ts", ".ts"]`; `.gitignore` -> `[".gitignore"]`.
  */
 export function extractSuffixes(filePath: string, platform: NodeJS.Platform = process.platform): readonly string[] {
-  const name = (platform === "win32" ? win32.basename(filePath) : basename(filePath)).toLowerCase();
+  const name = (platform === "win32" ? win32.basename(filePath) : posix.basename(filePath)).toLowerCase();
   if (!name) return [];
   const suffixes: string[] = [];
   for (let idx = 0; idx < name.length; idx++) {
     if (name.charCodeAt(idx) !== 0x2e) continue;
-    // Skip trailing dot or leading dot if there are other dots only when matching dotfiles separately.
     const suffix = name.slice(idx);
     if (suffix.length > 1 && ASSOCIATION_KEY_RE.test(suffix)) {
       suffixes.push(suffix);
@@ -521,10 +510,6 @@ export function extractSuffixes(filePath: string, platform: NodeJS.Platform = pr
   return suffixes;
 }
 
-/**
- * Match a canonical real file path against user associations (longest suffix first),
- * then `defaultEditor`, then `"system"`.
- */
 export function matchEditor(realPath: string, settings: Settings, platform: NodeJS.Platform = process.platform): EditorMatch {
   for (const suffix of extractSuffixes(realPath, platform)) {
     const hit = settings.associations.get(suffix);
@@ -541,7 +526,6 @@ export function matchEditor(realPath: string, settings: Settings, platform: Node
   return { id: "system", kind: "system" };
 }
 
-/** Verify whether a user-configured executable path is structurally safe for direct spawning. */
 export function isSafeCommandExecutable(executable: string, allowBare: boolean, platform: NodeJS.Platform): boolean {
   if (!executable || CONTROL_CHAR_RE.test(executable)) return false;
   if (allowBare) {

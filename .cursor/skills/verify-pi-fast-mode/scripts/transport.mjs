@@ -38,7 +38,7 @@ function observeWrites() {
         const flags = args[1];
         const writes = op !== "open" || (typeof flags === "number"
           ? flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)
-          : /[wa+]/.test(flags ?? "r"));
+          : typeof flags === "string" && /[wa+]/.test(flags));
         if (writes) destination(args[index]);
         return original.apply(this, args);
       };

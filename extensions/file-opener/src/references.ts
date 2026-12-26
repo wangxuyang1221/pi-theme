@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import type { Hit, MarkdownToken, Origin, Place, Reference } from "./model.js";
+import { placeKey, type Hit, type MarkdownToken, type Origin, type Place, type Reference } from "./model.js";
 
 const MAX_CANDIDATE_LENGTH = 4096;
 const MAX_LINE_NUMBER = 999_999_999;
@@ -7,8 +7,8 @@ const MAX_LINE_NUMBER = 999_999_999;
 const CONTROL_OR_BIDI_RE = /[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
 // Plain-text Markdown leaves can legitimately contain soft line breaks (`\n`, `\r`) and tabs (`\t`).
 const PLAIN_DISALLOWED_CONTROL_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/;
-const EXTERNAL_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:(?:\/\/|mailto:)?/;
 const EMAIL_RE = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/;
+const SKIP_TOKEN_RE = /(?:https?|mailto|ftp|ssh|git|npm|builtin|file):\/\/|(?:mailto|npm|builtin|data|javascript):|www\.[A-Za-z0-9.-]+|\/\/|\\\\|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/iy;
 const PURE_VERSION_RE = /^v?\d+(?:\.\d+)+$/i;
 
 const EXTENSIONLESS_BARE_NAMES = new Set([
@@ -340,16 +340,8 @@ function isPlainPathChar(ch: string, platform: NodeJS.Platform): boolean {
 }
 
 function matchSkipToken(text: string, index: number): number {
-  const rest = text.slice(index);
-  // Skip URLs (`https://...`, `mailto:...`, `www....`, `//host...`, `\\host...`) and emails up to hard stop.
-  if (
-    /^(?:https?|mailto|ftp|ssh|git|npm|builtin|file):\/\//i.test(rest)
-    || /^(?:mailto|npm|builtin|data|javascript):/i.test(rest)
-    || /^www\.[A-Za-z0-9.-]+/i.test(rest)
-    || /^\/\//.test(rest)
-    || /^\\\\/.test(rest)
-    || EMAIL_RE.test(rest)
-  ) {
+  SKIP_TOKEN_RE.lastIndex = index;
+  if (SKIP_TOKEN_RE.test(text)) {
     let end = index;
     while (end < text.length && !isHardStopChar(text[end]!)) end++;
     return end;
@@ -386,17 +378,14 @@ function stripEnclosingBrackets(candidate: string): { readonly text: string; rea
     }
 
     if (matchIndex === end - 1) {
-      // Wrapper encloses the entire candidate: peel both ends.
       start++;
       end--;
       continue;
     }
     if (matchIndex === -1) {
-      // Unmatched leading opening bracket (e.g. `(src/main.ts`): peel only the leading opener.
       start++;
       continue;
     }
-    // Closing bracket ends before the candidate tail (e.g. `[id].tsx` or `(auth)/page.tsx`): keep it.
     break;
   }
   return { text: candidate.slice(start, end), leadTrim: start };
@@ -446,7 +435,6 @@ function trimTrailingCjkProse(candidate: string): string {
   if (!firstCjkAtTail) return candidate;
   const cut = candidate.length - firstCjkAtTail[2]!.length;
   const prefix = candidate.slice(0, cut);
-  // Only trim if the prefix already ends with a valid location suffix or ASCII extension.
   if (
     /(?::\d+(?::\d+|-\d+)?|#L\d+(?:C\d+|-L?\d+)?)$/.test(prefix)
     || /\.[A-Za-z][A-Za-z0-9_+-]{0,15}$/.test(prefix)
@@ -456,9 +444,6 @@ function trimTrailingCjkProse(candidate: string): string {
   return candidate;
 }
 
-/**
- * Scan a single plain-text or inline-code leaf for file references.
- */
 export function scanLeaf(
   text: string,
   origin: "plain" | "code",
@@ -483,7 +468,6 @@ export function scanLeaf(
     return [];
   }
 
-  // Plain-text linear scan.
   const hits: Omit<Hit, "leaf">[] = [];
   let i = 0;
   while (i < text.length) {
@@ -557,16 +541,10 @@ export function scanLeaf(
     rawSlice = trimTrailingDelimiters(peeled.text);
 
     if (rawSlice.length > 0) {
-      // Skip tokens that look like generic `scheme:something` (not Windows drive, not numeric place).
       const ref = parseReference(rawSlice, "plain", platform);
       if (ref) {
         hits.push({ start: candidateStart, end: candidateStart + rawSlice.length, ref });
         i = candidateStart + rawSlice.length;
-        continue;
-      }
-      // If a token contained `://` mid-token (e.g. unknown scheme), skip the whole run.
-      if (EXTERNAL_SCHEME_RE.test(rawSlice) && rawSlice.includes("://")) {
-        i = j;
         continue;
       }
     }
@@ -717,11 +695,46 @@ function visitBlockTokens(
   }
 }
 
-/**
- * Collect all file reference hits in document order from a Pi Markdown token list.
- */
 export function collectReferences(tokens: readonly MarkdownToken[], platform: NodeJS.Platform): readonly Hit[] {
   const hits: Hit[] = [];
   visitBlockTokens(tokens, platform, hits);
   return hits;
+}
+
+function refKey(ref: Reference): string {
+  return `${ref.origin}\0${ref.raw}\0${ref.path}\0${placeKey(ref.place)}`;
+}
+
+/**
+ * Align references parsed from the original un-trimmed Markdown body with hits parsed from
+ * Pi's displayed token tree. Groups with mismatched occurrence counts are conservatively skipped
+ * so transformed/synthetic constructs (e.g. trimmed leading-indent code or Mermaid diagrams)
+ * never acquire spurious file links.
+ */
+export function pairSourceAndDisplay(
+  source: readonly Reference[],
+  displayed: readonly Hit[],
+): readonly Hit[] {
+  const sourceCounts = new Map<string, number>();
+  for (const ref of source) {
+    const key = refKey(ref);
+    sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1);
+  }
+
+  const displayCounts = new Map<string, number>();
+  for (const hit of displayed) {
+    const key = refKey(hit.ref);
+    displayCounts.set(key, (displayCounts.get(key) ?? 0) + 1);
+  }
+
+  const paired: Hit[] = [];
+  for (const hit of displayed) {
+    const key = refKey(hit.ref);
+    const sCount = sourceCounts.get(key) ?? 0;
+    const dCount = displayCounts.get(key) ?? 0;
+    if (sCount > 0 && sCount === dCount) {
+      paired.push(hit);
+    }
+  }
+  return paired;
 }

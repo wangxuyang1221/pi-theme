@@ -2,7 +2,6 @@ import type { FooterOptions } from "../../../shared/ui/ui-options.js";
 import { sanitizeStatus } from "../../../shared/ui/footer-status.js";
 import {
   getSpeedBadgeVariants,
-  isNoColorEnv,
   paintThemedSpeedBadge,
   selectFittingSpeedVariant,
   speedBadgePaintSignature,
@@ -10,6 +9,7 @@ import {
   type SpeedBadgeVariants,
   type SpeedIconStyle,
 } from "../../../shared/ui/service-tier.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
 import { basename } from "node:path";
 import type { Theme, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth, type Component } from "@earendil-works/pi-tui";
@@ -113,7 +113,7 @@ export class CodexFooter implements Component {
     const lines = composeFooter(base, overflowSpeed, safeWidth, remaining, rateSuffix, rate, bashMode, theme);
     if (status) {
       const indent = safeWidth > FOOTER_INDENT_COLS ? " ".repeat(FOOTER_INDENT_COLS) : "";
-      const paintedStatus = isNoColorEnv() ? `${indent}${status}` : theme.fg("muted", `${indent}${status}`);
+      const paintedStatus = isNoColor() ? `${indent}${status}` : theme.fg("muted", `${indent}${status}`);
       lines.push(fitToWidth(paintedStatus, safeWidth, { ellipsis: "…" }));
     }
     this.combined = { base, overflowSpeed, width: safeWidth, status, rate, bashMode, theme, themeKey, colorMode, lines };
@@ -256,7 +256,7 @@ function composeFooter(
     return out;
   };
 
-  const noColor = isNoColorEnv();
+  const noColor = isNoColor();
   if (rateSuffix) {
     const tone: "dim" | "muted" = rate === "-- t/s" ? "dim" : "muted";
     const paintedRate = noColor ? rateSuffix : theme.fg(tone, rateSuffix);
@@ -323,7 +323,7 @@ function renderFooter(input: FooterRenderInput): { line: string; overflowSpeed: 
     }
   }
 
-  const noColor = isNoColorEnv();
+  const noColor = isNoColor();
   const sep = noColor ? ITEM_SEPARATOR : input.theme.fg("muted", ITEM_SEPARATOR);
   const content = visibleStates(states)
     .map((state) => {
@@ -486,7 +486,7 @@ function variantWidth(value: FooterVariant): number {
 }
 
 function codexFooterThemeKey(theme: Theme, colorMode: "truecolor" | "256color"): string {
-  const noColor = isNoColorEnv() ? "1" : "0";
+  const noColor = isNoColor() ? "1" : "0";
   const parts = [
     colorMode,
     theme.appearance ?? "dark",
@@ -505,7 +505,7 @@ function renderVariant(
   value: FooterVariant,
   theme: Theme,
   speed?: { tier: ActiveServiceTier; iconStyle: SpeedIconStyle },
-  noColor = isNoColorEnv(),
+  noColor = isNoColor(),
 ): string {
   return value.parts.map((item) => {
     if (item.tone === "speedWide") return speed ? paintThemedSpeedBadge(speed.tier, "wide", theme, speed.iconStyle) : item.text;

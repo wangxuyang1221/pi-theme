@@ -29,3 +29,23 @@ test("withEnv restores environment variables even after an exception in the same
   assert.equal(process.env.NO_COLOR, prior);
   assert.equal(process.env.CODEX_REDUCED_MOTION, undefined);
 });
+
+test("withEnv preserves overrides across async awaits and restores on resolve or reject", async () => {
+  const prior = process.env.PI_OFFLINE;
+  const value = await withEnv({ PI_OFFLINE: "1" }, async () => {
+    await Promise.resolve();
+    assert.equal(process.env.PI_OFFLINE, "1");
+    return "ok";
+  });
+  assert.equal(value, "ok");
+  assert.equal(process.env.PI_OFFLINE, prior);
+
+  await assert.rejects(async () => {
+    await withEnv({ PI_OFFLINE: "1" }, async () => {
+      await Promise.resolve();
+      assert.equal(process.env.PI_OFFLINE, "1");
+      throw new Error("async failure");
+    });
+  }, /async failure/);
+  assert.equal(process.env.PI_OFFLINE, prior);
+});

@@ -1,9 +1,8 @@
 import { basename } from "node:path";
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { readHead, splitReadSource } from "../../../shared/ui/read-source.js";
 import { cleanInlineText, cleanTerminalText } from "../../../shared/ui/explore-output.js";
-import { middleEllipsis, normalizeWidth } from "../../../shared/ui/layout.js";
+import { measureVisibleWidth, middleEllipsis, normalizeWidth, wrapTextWithAnsiFast } from "../../../shared/ui/layout.js";
 import type { ReadMember } from "../../../shared/ui/read-groups.js";
 import { getToolThemeFingerprint } from "../../../shared/ui/theme-fingerprint.js";
 import { fileFailureStatus, type ToolStatus } from "../../../shared/ui/tool-status.js";
@@ -115,10 +114,10 @@ export function renderAntigravityReadGroup(
 
       for (let i = 0; i < names.length; i++) {
         const piece = paint.fg("muted", names[i]!);
-        const pieceW = visibleWidth(piece);
+        const pieceW = measureVisibleWidth(piece);
         if (currentW === 0) {
           current = fitText(piece, bodyRoom, { ellipsis: "…" });
-          currentW = visibleWidth(current);
+          currentW = measureVisibleWidth(current);
           consumed++;
         } else if (currentW + sepW + pieceW <= bodyRoom) {
           current += `${sep}${piece}`;
@@ -128,7 +127,7 @@ export function renderAntigravityReadGroup(
           wrappedRows.push(`${rail}${current}`);
           if (wrappedRows.length >= COLLAPSED_BATCH_LINES) break;
           current = fitText(piece, bodyRoom, { ellipsis: "…" });
-          currentW = visibleWidth(current);
+          currentW = measureVisibleWidth(current);
           consumed++;
         }
       }
@@ -182,7 +181,7 @@ export function renderAntigravityReadGroup(
         : "";
 
       if (members.length > 1 || metaParts.length > 0) {
-        const pathRoom = Math.max(8, bodyRoom - visibleWidth(metaStyled));
+        const pathRoom = Math.max(8, bodyRoom - measureVisibleWidth(metaStyled));
         const fittedPath = paint.fg("text", middleEllipsis(pathText, pathRoom));
         out.push(fitText(`${rail}${fittedPath}${metaStyled}`, safeWidth, { ellipsis: "…" }));
       }
@@ -196,7 +195,7 @@ export function renderAntigravityReadGroup(
       }
 
       if ((item.details as { imageUnsupportedByModel?: boolean } | undefined)?.imageUnsupportedByModel) {
-        for (const warnLine of wrapTextWithAnsi(paint.fg("warning", "Image input is not supported by the active model."), bodyRoom)) {
+        for (const warnLine of wrapTextWithAnsiFast(paint.fg("warning", "Image input is not supported by the active model."), bodyRoom)) {
           out.push(fitText(`${rail}${warnLine}`, safeWidth, { ellipsis: "…" }));
         }
       }
@@ -217,7 +216,7 @@ export function renderAntigravityReadGroup(
           }
         }
         if (notice) {
-          for (const noticeLine of wrapTextWithAnsi(paint.fg("dim", cleanTerminalText(notice)), bodyRoom)) {
+          for (const noticeLine of wrapTextWithAnsiFast(paint.fg("dim", cleanTerminalText(notice)), bodyRoom)) {
             out.push(fitText(`${rail}${noticeLine}`, safeWidth, { ellipsis: "…" }));
           }
         }
@@ -227,6 +226,5 @@ export function renderAntigravityReadGroup(
     return out;
   };
   const slot = `ag-read\0${member.cache.identity(member.group)}`;
-  return member.cache.linesForRevision?.(slot, member.group.version, cacheKey, render)
-    ?? member.cache.lines(cacheKey, render);
+  return member.cache.linesForRevision(slot, member.group.version, cacheKey, render);
 }

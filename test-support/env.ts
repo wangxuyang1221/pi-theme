@@ -1,7 +1,3 @@
-/**
- * Temporarily override selected environment variables for the duration of `fn`,
- * restoring every overridden key to its prior state even when `fn` throws.
- */
 export function withEnv<T>(overrides: Readonly<Record<string, string | undefined>>, fn: () => T): T {
   const previous = new Map<string, string | undefined>();
   for (const [key, value] of Object.entries(overrides)) {
@@ -9,12 +5,22 @@ export function withEnv<T>(overrides: Readonly<Record<string, string | undefined
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  try {
-    return fn();
-  } finally {
+  const restore = () => {
     for (const [key, prior] of previous) {
       if (prior === undefined) delete process.env[key];
       else process.env[key] = prior;
     }
+  };
+  let result: T;
+  try {
+    result = fn();
+  } catch (error) {
+    restore();
+    throw error;
   }
+  if (result && typeof (result as unknown as PromiseLike<unknown>).then === "function") {
+    return Promise.resolve(result).finally(restore) as T;
+  }
+  restore();
+  return result;
 }

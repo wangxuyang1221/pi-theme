@@ -133,7 +133,6 @@ function makeHarness(options: {
   });
 
   const controller = new RequestController({
-    pi,
     catalog,
     getModelRegistry: () => registry,
     getSelectedModel: () => model,
@@ -147,12 +146,12 @@ function makeHarness(options: {
       externalHidden = h;
     },
     getEpoch: () => epoch,
-    builtinProvidersLoader: () => [codexBase],
   });
 
-  controller.ensureInstalledForProvider("openai-codex");
-  const wrapped = registered.get("openai-codex")!;
-  assert.ok(wrapped);
+  const wrapped: Provider = {
+    ...codexBase,
+    streamSimple: (m, c, o) => controller.handleStreamSimple(codexBase, m, c, o),
+  };
 
   const context: TranscriptContext = {
     systemPrompt: [{ type: "text", text: "Be concise." }],
@@ -319,7 +318,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
     (opts as { fetch?: typeof fetch }).fetch = mockFetch;
 
     for await (const _ev of h.wrapped.streamSimple(h.model, h.context, opts)) {
-      // consume
+      // Drain async stream events.
     }
 
     assert.equal(sentBodies.length, 1);
@@ -463,7 +462,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       (opts as { fetch?: typeof fetch }).fetch = async () => makeCompletedSse("resp_echo_def", "fast ok", "default");
 
       for await (const _ev of h.wrapped.streamSimple(h.model, h.context, opts)) {
-        // consume
+        // Drain async stream events.
       }
       await new Promise((r) => setTimeout(r, 15));
       assert.equal(h.caps.size, 0);
@@ -487,7 +486,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       (opts as { fetch?: typeof fetch }).fetch = async () => makeCompletedSse("resp_downgraded", "ok", "priority");
 
       for await (const _ev of h.wrapped.streamSimple(h.model, h.context, opts)) {
-        // consume
+        // Drain async stream events.
       }
       assert.deepEqual([...h.caps.values()], ["priority"]);
     }
@@ -513,7 +512,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       };
 
       for await (const _ev of h.wrapped.streamSimple(h.model, h.context, bgOpts)) {
-        // consume
+        // Drain async stream events.
       }
       assert.equal(sentBodies.length, 1);
       assert.equal(Object.hasOwn(sentBodies[0]!, "service_tier"), false);
@@ -523,7 +522,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
   });
 
   test("never retries after billable usage on response.failed, never hangs on >8KiB error stream, updates warming mid-stream, and preserves native priority pricing", async () => {
-    // 1) B1: response.failed with billable usage (total_tokens: 14) + param: "service_tier" must NOT retry
+    // response.failed with billable usage (total_tokens: 14) + param: "service_tier" must NOT retry.
     {
       const h = makeHarness({ desired: "ultrafast", catalogTiers: ["default", "priority", "ultrafast"] });
       let fetchCount = 0;
@@ -563,7 +562,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       h.catalog.dispose();
     }
 
-    // 2) S1: > 8 KiB streaming HTTP 400 response must not hang on Response.clone() tee cancellation
+    // > 8 KiB streaming HTTP 400 response must not hang on Response.clone() tee cancellation.
     {
       const h = makeHarness({ desired: "ultrafast", catalogTiers: ["default", "priority", "ultrafast"] });
       const ac = new AbortController();
@@ -596,7 +595,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       h.catalog.dispose();
     }
 
-    // 3) S2 + S11: warming stops mid-stream immediately when payload is sent, and native priority pricing applies 2x multiplier even when Codex echoes default
+    // Warming stops mid-stream immediately when payload is sent, and native priority pricing applies 2x multiplier even when Codex echoes default.
     {
       const h = makeHarness({ desired: "priority", catalogTiers: ["default", "priority", "ultrafast"] });
       const pricedModel: Model<Api> = {
@@ -655,7 +654,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       h.catalog.dispose();
     }
 
-    // 4) S7: missing signal cannot arm a foreground slot
+    // Missing signal cannot arm a foreground slot.
     {
       const h = makeHarness({ desired: "ultrafast", catalogTiers: ["default", "priority", "ultrafast"] });
       const sentBodies: Array<Record<string, unknown>> = [];
@@ -672,14 +671,14 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         return makeCompletedSse("resp_nosig", "ok", "default");
       };
       for await (const _ev of h.wrapped.streamSimple(h.model, h.context, opts)) {
-        // consume
+        // Drain async stream events.
       }
       assert.equal(sentBodies.length, 1);
       assert.equal(Object.hasOwn(sentBodies[0]!, "service_tier"), false);
       h.catalog.dispose();
     }
 
-    // 5) B1 (HTTP path): HTTP 400 carrying response.usage.total_tokens: 14 + param: "service_tier" must NOT retry
+    // HTTP 400 carrying response.usage.total_tokens: 14 + param: "service_tier" must NOT retry.
     {
       const h = makeHarness({ desired: "ultrafast", catalogTiers: ["default", "priority", "ultrafast"] });
       let fetchCount = 0;
@@ -713,7 +712,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       h.catalog.dispose();
     }
 
-    // 5b) B1 (top-level output): HTTP 400 with top-level non-empty `output` + param: "service_tier" must NOT retry
+    // HTTP 400 with top-level non-empty `output` + param: "service_tier" must NOT retry.
     {
       const h = makeHarness({ desired: "ultrafast", catalogTiers: ["default", "priority", "ultrafast"] });
       let fetchCount = 0;
@@ -738,13 +737,13 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         );
       };
       for await (const _ev of h.wrapped.streamSimple(h.model, h.context, opts)) {
-        // consume
+        // Drain async stream events.
       }
       assert.equal(fetchCount, 1);
       h.catalog.dispose();
     }
 
-    // 5c) B4 (post-delivery callback error): throwing inside setSessionCap after delivery must NEVER send a second POST
+    // Throwing inside setSessionCap after delivery must NEVER send a second POST.
     {
       const token = makeFakeJwt("acct_post_throw");
       const codexBase = builtinProviders().find((p) => p.id === "openai-codex")!;
@@ -780,7 +779,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
           new Response(JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "priority", "ultrafast"] }] }), { status: 200 }),
       });
       const controller = new RequestController({
-        pi,
         catalog,
         getModelRegistry: () => registry,
         getSelectedModel: () => model,
@@ -791,10 +789,11 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         },
         setExternalOverrideHidden: () => {},
         getEpoch: () => 1,
-        builtinProvidersLoader: () => [codexBase],
       });
-      controller.ensureInstalledForProvider("openai-codex");
-      const wrapped = regMap.get("openai-codex")!;
+      const wrapped: Provider = {
+        ...codexBase,
+        streamSimple: (m, c, o) => controller.handleStreamSimple(codexBase, m, c, o),
+      };
       let postCount = 0;
       const ac = new AbortController();
       controller.armForegroundTurn({
@@ -826,7 +825,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       catalog.dispose();
     }
 
-    // 6) S12: 100k context window with 210k chars in system.sections clamps maxTokens to 32768 identically to native Pi
+    // 100k context window with 210k chars in system.sections clamps maxTokens to 32768 identically to native Pi.
     {
       const observedStreamMaxTokens: number[] = [];
       const token = makeFakeJwt("acct_sections");
@@ -875,7 +874,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
           new Response(JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "priority"] }] }), { status: 200 }),
       });
       const controller = new RequestController({
-        pi,
         catalog,
         getModelRegistry: () => registry,
         getSelectedModel: () => model,
@@ -884,10 +882,11 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         setSessionCap: () => {},
         setExternalOverrideHidden: () => {},
         getEpoch: () => 1,
-        builtinProvidersLoader: () => [spyProvider],
       });
-      controller.ensureInstalledForProvider("openai-codex");
-      const wrapped = regMap.get("openai-codex")!;
+      const wrapped: Provider = {
+        ...spyProvider,
+        streamSimple: (m, c, o) => controller.handleStreamSimple(spyProvider, m, c, o),
+      };
 
       const sectionedContext: TranscriptContext = {
         messages: [
@@ -920,7 +919,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       };
       (opts as { fetch?: typeof fetch }).fetch = async () => makeCompletedSse("resp_sec", "ok", "priority");
       for await (const _ev of wrapped.streamSimple(model, sectionedContext, opts)) {
-        // consume
+        // Drain async stream events.
       }
       assert.deepEqual(observedStreamMaxTokens, [32_768]);
       catalog.dispose();
@@ -963,7 +962,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
           new Response(JSON.stringify({ models: [{ slug: "gpt-6.2-sol", service_tiers: ["default", "priority", "ultrafast"] }] }), { status: 200 }),
       });
       const controller = new RequestController({
-        pi,
         catalog,
         getModelRegistry: () => registry,
         getSelectedModel: () => model,
@@ -972,10 +970,11 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         setSessionCap: () => {},
         setExternalOverrideHidden: () => {},
         getEpoch: () => epoch,
-        builtinProvidersLoader: () => [codexBase],
       });
-      controller.ensureInstalledForProvider("openai-codex");
-      const wrapped = regMap.get("openai-codex")!;
+      const wrapped: Provider = {
+        ...codexBase,
+        streamSimple: (m, c, o) => controller.handleStreamSimple(codexBase, m, c, o),
+      };
 
       const ac = new AbortController();
       controller.armForegroundTurn({
@@ -1084,7 +1083,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       });
 
       const controller = new RequestController({
-        pi,
         catalog,
         getModelRegistry: () => registry,
         getSelectedModel: () => model,
@@ -1093,10 +1091,11 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         setSessionCap: () => {},
         setExternalOverrideHidden: () => {},
         getEpoch: () => 1,
-        builtinProvidersLoader: () => [codexBase],
       });
-      controller.ensureInstalledForProvider("openai-codex");
-      const wrapped = regMap.get("openai-codex")!;
+      const wrapped: Provider = {
+        ...codexBase,
+        streamSimple: (m, c, o) => controller.handleStreamSimple(codexBase, m, c, o),
+      };
       const context = {
         systemPrompt: [{ type: "text", text: "Be concise." }],
         messages: [{ role: "user", content: "hi", timestamp: 1 }],
@@ -1129,7 +1128,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       const stream1 = wrapped.streamSimple(model, context, opts1);
       const consume1 = (async () => {
         for await (const _ev of stream1) {
-          // consume
+          // Drain async stream events.
         }
       })();
       currentNow += FOREGROUND_COLD_WAIT_MS;
@@ -1165,7 +1164,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         return makeCompletedSse("resp_t2", "ok2", "ultrafast");
       };
       for await (const _ev of wrapped.streamSimple(model, context, opts2)) {
-        // consume
+        // Drain async stream events.
       }
       assert.equal(sentBodies.length, 2);
       assert.equal(sentBodies[1]!.service_tier, "ultrafast");
@@ -1203,7 +1202,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       const stream3 = wrapped.streamSimple(model, context, opts3);
       const consume3 = (async () => {
         for await (const _ev of stream3) {
-          // consume
+          // Drain async stream events.
         }
       })();
       currentNow += 1_800;
@@ -1225,7 +1224,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       };
       regMap.clear();
       const controllerEsc = new RequestController({
-        pi,
         catalog,
         getModelRegistry: () => registry,
         getSelectedModel: () => model,
@@ -1234,10 +1232,11 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
         setSessionCap: () => {},
         setExternalOverrideHidden: () => {},
         getEpoch: () => 1,
-        builtinProvidersLoader: () => [spyBase],
       });
-      controllerEsc.ensureInstalledForProvider("openai-codex");
-      const wrappedEsc = regMap.get("openai-codex")!;
+      const wrappedEsc: Provider = {
+        ...spyBase,
+        streamSimple: (m, c, o) => controllerEsc.handleStreamSimple(spyBase, m, c, o),
+      };
 
       const acEsc = new AbortController();
       controllerEsc.armForegroundTurn({
@@ -1259,7 +1258,7 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       const streamEsc = wrappedEsc.streamSimple(model, context, optsEsc);
       const consumeEsc = (async () => {
         for await (const _ev of streamEsc) {
-          // consume
+          // Drain async stream events.
         }
       })();
       currentNow += 300;
@@ -1278,61 +1277,6 @@ describe("RequestController provider boundary and silent same-turn fallback", ()
       assert.equal(vi.getTimerCount(), 0);
     } finally {
       vi.useRealTimers();
-    }
-  });
-
-  test("preserves Pi 1.11 native Provider capability fields and stream references when wrapping openai and openai-codex", () => {
-    const builtins = builtinProviders();
-    const registered = new Map<string, Provider>();
-    const pi = {
-      registerProvider: (provider: Provider) => {
-        registered.set(provider.id, provider);
-      },
-      unregisterProvider: (id: string) => {
-        registered.delete(id);
-      },
-    } as unknown as ExtensionAPI;
-    const registry = {
-      getRegisteredProviderConfig: () => undefined,
-      getRegisteredNativeProvider: (id: string) => registered.get(id),
-    } as unknown as ModelRegistry;
-    const catalog = new CatalogManager({ isOffline: () => true });
-    const controller = new RequestController({
-      pi,
-      catalog,
-      getModelRegistry: () => registry,
-      getSelectedModel: () => undefined,
-      getDesired: () => "priority",
-      getSessionCap: () => undefined,
-      setSessionCap: () => {},
-      setExternalOverrideHidden: () => {},
-      getEpoch: () => 1,
-      builtinProvidersLoader: () => builtins,
-    });
-    try {
-      for (const providerId of ["openai", "openai-codex"] as const) {
-        const nativeProvider = builtins.find((p) => p.id === providerId)!;
-        assert.ok(nativeProvider);
-        controller.ensureInstalledForProvider(providerId);
-        const wrapped = registered.get(providerId)!;
-        assert.ok(wrapped);
-        assert.equal(wrapped.stream, nativeProvider.stream);
-        assert.notEqual(wrapped.streamSimple, nativeProvider.streamSimple);
-        assert.deepEqual(
-          (wrapped as unknown as { chatApis?: unknown }).chatApis,
-          (nativeProvider as unknown as { chatApis?: unknown }).chatApis,
-        );
-        assert.deepEqual(
-          (wrapped as unknown as { imageApis?: unknown }).imageApis,
-          (nativeProvider as unknown as { imageApis?: unknown }).imageApis,
-        );
-        assert.deepEqual(
-          (wrapped as unknown as { classifierApis?: unknown }).classifierApis,
-          (nativeProvider as unknown as { classifierApis?: unknown }).classifierApis,
-        );
-      }
-    } finally {
-      catalog.dispose();
     }
   });
 });

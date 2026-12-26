@@ -58,7 +58,7 @@ test("SECRET_KEY_RE and redaction protect credentials without over-redacting tok
   assert.equal(SECRET_KEY_RE.test("password"), true);
   assert.equal(SECRET_KEY_RE.test("cookie"), true);
 
-  // Must NOT over-redact common non-secret control or author fields (S10).
+  // Must NOT over-redact common non-secret control or author fields.
   assert.equal(SECRET_KEY_RE.test("max_tokens"), false);
   assert.equal(SECRET_KEY_RE.test("tokenCount"), false);
   assert.equal(SECRET_KEY_RE.test("page_token"), false);
@@ -97,7 +97,7 @@ test("SECRET_KEY_RE and redaction protect credentials without over-redacting tok
   assert.ok(!line.includes("supersecret123456"));
   assert.ok(line.includes("data:image/png;base64,[omitted]"));
 
-  // S3 & S10: JSON MCP results redact `token`/`api_key`/`auth` while keeping `max_tokens`/`author`/`author_id`.
+  // JSON MCP results redact `token`/`api_key`/`auth` while keeping `max_tokens`/`author`/`author_id`.
   const jsonRes = prepareRemotePreview({
     toolName: "mcp__demo__auth_info",
     args: {},
@@ -130,7 +130,7 @@ test("SECRET_KEY_RE and redaction protect credentials without over-redacting tok
   });
   assert.deepEqual(parsedExpanded, parsedCollapsed);
 
-  // S4 & S15: Custom URI schemes, IPv6 literals, percent-encoded template params, and idempotent double redaction.
+  // Custom URI schemes, IPv6 literals, percent-encoded template params, and idempotent double redaction.
   assert.equal(
     redactDisplayText("docs://reference/item?token=DEMO-VALUE&v=1"),
     "docs://reference/item?token=[redacted]&v=1",
@@ -190,13 +190,13 @@ test("SECRET_KEY_RE and redaction protect credentials without over-redacting tok
     "http://host:badport/item?client_%73ecret=[redacted]&v=1",
   );
 
-  // S13: Non-secret prefixes (e.g. `Error:`) must not shield subsequent secret key=value pairs.
+  // Non-secret prefixes (e.g. `Error:`) must not shield subsequent secret key=value pairs.
   assert.equal(
     redactDisplayText("Error: token=DEMO-TEXT"),
     "Error: token=[redacted]",
   );
 
-  // S8: Oversized (>24 KiB) truncated JSON redacts scalar, composite, newline-before-colon, and numeric secret values.
+  // Oversized (>24 KiB) truncated JSON redacts scalar, composite, newline-before-colon, and numeric secret values.
   const hugeJson = `{\n  "token":\n    123456,\n  "credentials"\n    : ["DEMO-LIST"],\n  "author": "Ada",\n  "big": "${"A".repeat(26_000)}"\n}`;
   const hugeRes = prepareRemotePreview({
     toolName: "mcp__demo__big",
@@ -211,7 +211,7 @@ test("SECRET_KEY_RE and redaction protect credentials without over-redacting tok
   assert.ok(!hugeRes.bodyText.includes("DEMO-LIST"));
   assert.ok(hugeRes.bodyText.includes("Ada"));
 
-  // S11: 10-level nested JSON preserves leaf intact; 16-level JSON marks limited + explicit [truncated].
+  // 10-level nested JSON preserves leaf intact; 16-level JSON marks limited + explicit [truncated].
   const makeNested = (depth: number): Record<string, unknown> => {
     let cur: Record<string, unknown> = { leaf: "LEAF-VALUE" };
     for (let i = 0; i < depth; i++) cur = { child: cur };

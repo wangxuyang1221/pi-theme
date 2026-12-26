@@ -165,10 +165,7 @@ function patchMethod<T extends object, K extends keyof T>(
   };
 }
 
-/**
- * Bind to a single `AssistantMessageComponent` instance (also exported for contract testing).
- */
-export function bindAssistantComponent(
+function bindAssistantComponent(
   component: unknown,
   paint: TranscriptPaintBridge,
 ): Dispose {
@@ -185,9 +182,7 @@ export function bindAssistantComponent(
       paint.onSlotDrop(md);
       try {
         (md as unknown as MarkdownInternal).invalidate();
-      } catch {
-        // Best-effort invalidation on teardown.
-      }
+      } catch {}
     }
   };
 

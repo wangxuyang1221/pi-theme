@@ -286,13 +286,37 @@ describe("fast-mode settings persistence", () => {
       const finalTier = (JSON.parse(readFileSync(configPath, "utf8")) as { desired: string }).desired;
       assert.ok(finalTier === "priority" || finalTier === "ultrafast");
 
-      // S8: Stale empty lock directory (e.g. crash between unlink and rmdir) is atomically replaced without race.
+      // Stale empty lock directory (e.g. crash between unlink and rmdir) is atomically replaced without race.
       mkdirSync(lockDir, { mode: 0o700 });
       const [e1, e2] = await Promise.all([runChild("priority"), runChild("ultrafast")]);
       assert.equal(e1, 0);
       assert.equal(e2, 0);
       assert.equal(existsSync(lockDir), false);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("does not spin-retry when lock directory fails with EACCES", async () => {
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    const { chmodSync } = await import("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "fast-mode-eacces-"));
+    const configPath = join(dir, "fast-mode.json");
+    const lockDir = `${configPath}.lock`;
+    mkdirSync(lockDir, { mode: 0o700 });
+    writeFileSync(join(lockDir, "owner.blocked.json"), JSON.stringify({ pid: process.pid, token: "x" }));
+    chmodSync(lockDir, 0o000);
+    let sleeps = 0;
+    try {
+      const result = saveFastModeDesired("priority", {
+        getConfigPath: () => configPath,
+        sleepSync: () => { sleeps += 1; },
+      });
+      assert.equal(result.ok, false);
+      assert.equal(sleeps, 0);
+      assert.match(result.error ?? "", /EACCES|permission/i);
+    } finally {
+      chmodSync(lockDir, 0o700);
       rmSync(dir, { recursive: true, force: true });
     }
   });

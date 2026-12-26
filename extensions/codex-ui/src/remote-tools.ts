@@ -1,6 +1,5 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import type { CodemodeCall, ScriptStatus } from "../../../shared/ui/codemode-model.js";
+import type { CodemodeCall } from "../../../shared/ui/codemode-model.js";
 import { duration, statusColor } from "../../../shared/ui/codemode-view.js";
 import {
   cleanInlineText,
@@ -12,10 +11,16 @@ import {
 import { fitToWidth, normalizeWidth, paintForeground } from "../../../shared/ui/layout.js";
 import {
   createToolPaint,
+  formatMcpActionVerb,
   formatModelCost,
   formatRemoteDuration,
   formatRemoteStatusWord,
+  formatScriptSummaryCounts,
+  previewStatusToToolStatus,
+  renderFramedInspector,
   resolveCodemodeCallPreviewStatus,
+  SCRIPT_STATUS_LABELS,
+  scriptParentToolStatus,
   type InspectorFrame,
   type NestedExtraRenderer,
   type PreviewStatus,
@@ -25,66 +30,14 @@ import {
   type ToolPresentationSkin,
   type ToolPreview,
 } from "../../../shared/ui/mcp-tool-preview.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
-import { isNoColor, paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 import { codexToolMarker, colorModeOf, composerSurfaceBgAnsi } from "./codex-palette.js";
-
-const SCRIPT_LABELS: Record<ScriptStatus, string> = {
-  pending: "Preparing",
-  running: "Running",
-  completed: "Script completed",
-  failed: "Script failed",
-  interrupted: "Interrupted",
-  timed_out: "Timed out",
-  unknown: "Status unavailable",
-};
-
-function toToolStatus(status: PreviewStatus): ToolStatus {
-  if (status === "pending") return "pending";
-  if (status === "running") return "running";
-  if (status === "completed") return "completed";
-  if (status === "timed_out") return "timed_out";
-  if (status === "interrupted" || status === "cancelled" || status === "unknown") return "interrupted";
-  return "failed";
-}
-
-function codexActionVerb(status: PreviewStatus): string {
-  switch (status) {
-    case "pending": return "Preparing";
-    case "running": return "Calling";
-    case "completed": return "Called";
-    case "timed_out": return "Timed out";
-    case "interrupted": return "Interrupted";
-    case "cancelled": return "Cancelled";
-    case "unknown": return "Status unavailable";
-    default: return "Failed";
-  }
-}
 
 function codexMarker(paint: ToolPaint, status: ToolStatus, kind: "bash" | "explore" | "mutation"): string {
   if (paint.noColor) return kind === "mutation" && status === "failed" ? "✘" : "•";
   return codexToolMarker(paint.theme, status, kind);
-}
-
-function scriptParentStatus(model: ScriptHeading): ToolStatus {
-  if (model.status === "pending") return "pending";
-  if (model.status === "running") return "running";
-  if (model.status === "completed") return model.hasFailures ? "interrupted" : "completed";
-  if (model.status === "timed_out") return "timed_out";
-  if (model.status === "interrupted" || model.status === "unknown") return "interrupted";
-  return "failed";
-}
-
-function formatSummaryCounts(model: ScriptHeading): string {
-  const parts = [`${model.totalCalls}${model.incomplete ? "+" : ""} ${model.totalCalls === 1 ? "call" : "calls"}`];
-  if (model.okCount > 0) parts.push(`${model.okCount} completed`);
-  if (model.runningCount > 0) parts.push(`${model.runningCount} running`);
-  if (model.errorCount > 0) parts.push(`${model.errorCount} failed`);
-  if (model.cancelledCount > 0) parts.push(`${model.cancelledCount} cancelled`);
-  if (model.unknownCount > 0) parts.push(`${model.unknownCount} unknown`);
-  if (model.totalCost) parts.push(formatModelCost(model.totalCost));
-  return parts.join(" · ");
 }
 
 export const codexToolPresentation: ToolPresentationSkin = {
@@ -103,9 +56,8 @@ export const codexToolPresentation: ToolPresentationSkin = {
     const durText = formatRemoteDuration(model.durationMs);
     const durSuffix = durText ? paint.fg("dim", ` · ${durText}`) : "";
 
-    // Read-only discovery tools align with Codex's Exploring / Explored visual family.
     if (model.kind !== "mcp-call") {
-      const status = toToolStatus(model.status);
+      const status = previewStatusToToolStatus(model.status);
       const settled = status !== "pending" && status !== "running";
       const marker = codexMarker(paint, standaloneCall ? "pending" : status, "explore");
       const prefix = safeWidth >= 6 ? paint.fg("dim", "  └ ") : "";
@@ -136,7 +88,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
       return [heading, fitToWidth(`${prefix}${detailBody}`, safeWidth, { ellipsis: "…" })];
     }
 
-    const status = toToolStatus(model.status);
+    const status = previewStatusToToolStatus(model.status);
     const argsPart = safeWidth >= 36 && model.argumentSummary
       ? ` ${paint.fg("muted", `(${model.argumentSummary})`)}`
       : "";
@@ -149,7 +101,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
       )];
     }
     const marker = codexMarker(paint, status, "bash");
-    const verb = codexActionVerb(model.status);
+    const verb = formatMcpActionVerb(model.status);
     return [fitToWidth(
       `${marker} ${paint.bold(paint.fg("toolTitle", verb))} ${paint.fg("text", model.label)}${argsPart}${durSuffix}`,
       safeWidth,
@@ -171,11 +123,11 @@ export const codexToolPresentation: ToolPresentationSkin = {
         { ellipsis: "…" },
       );
     }
-    const marker = codexMarker(paint, scriptParentStatus(model), "bash");
+    const marker = codexMarker(paint, scriptParentToolStatus(model), "bash");
     const dur = duration(model.durationMs);
     const durSuffix = dur ? paint.fg("dim", ` · ${dur}`) : "";
     return fitToWidth(
-      `${marker} ${paint.bold(paint.fg("toolTitle", `Codemode · ${SCRIPT_LABELS[model.status]}`))}${durSuffix}`,
+      `${marker} ${paint.bold(paint.fg("toolTitle", `Codemode · ${SCRIPT_STATUS_LABELS[model.status]}`))}${durSuffix}`,
       width,
       { ellipsis: "…" },
     );
@@ -183,7 +135,7 @@ export const codexToolPresentation: ToolPresentationSkin = {
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const lead = width >= 16 ? "  ├ " : "";
-    return fitToWidth(paint.fg("dim", `${lead}${formatSummaryCounts(model)}`), width, { ellipsis: "…" });
+    return fitToWidth(paint.fg("dim", `${lead}${formatScriptSummaryCounts(model)}`), width, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -237,64 +189,16 @@ export const codexToolPresentation: ToolPresentationSkin = {
   },
 
   inspectorFrame(model: InspectorFrame, paint: ToolPaint): string[] {
-    const { width, height, tab, calls, formatCallName, selected, scroll, detail, footer } = model;
-    const safeWidth = normalizeWidth(width);
-    const safeHeight = Math.max(4, height);
-    if (safeWidth === 0) return [];
-
     const dur = duration(model.durationMs);
-    const statusText = SCRIPT_LABELS[model.status];
-    const titleLine = `${codexMarker(paint, model.status === "completed" ? "completed" : model.status === "running" ? "running" : "failed", "bash")} ${paint.bold(`${model.title} · ${statusText}`)}${dur ? paint.fg("dim", ` · ${dur}`) : ""}`;
-    const tabsLine = (["Calls", "Script", "Output"] as const)
-      .map((t) => (t === tab ? paint.bold(paint.fg("accent", `[${t}]`)) : paint.fg("muted", t)))
-      .join("  ");
-
-    const borderless = safeWidth < 24;
-    const inner = borderless ? safeWidth : Math.max(1, safeWidth - 4);
-    const bodyHeight = Math.max(1, safeHeight - 4);
-    const hasNarrowHeader = tab === "Calls" && inner < 90 && calls.length > 0;
-    const detailHeight = Math.max(1, bodyHeight - (hasNarrowHeader ? 1 : 0));
-    const offset = Math.min(scroll, Math.max(0, detail.length - detailHeight));
-    const bodySlice = detail.slice(offset, offset + detailHeight);
-    const content: string[] = [titleLine, tabsLine];
-
-    if (tab === "Calls" && inner >= 90) {
-      const leftW = Math.floor(inner * 0.4);
-      const start = Math.max(0, selected - bodyHeight + 1);
-      const count = Math.max(bodySlice.length, Math.min(bodyHeight, calls.length - start));
-      for (let i = 0; i < count; i++) {
-        const call = calls[start + i];
-        const isSel = start + i === selected;
-        const leftRaw = call
-          ? `${isSel ? paint.fg("accent", "›") : " "} ${formatCallName(call)} · ${call.status}`
-          : "";
-        const leftFit = fitToWidth(leftRaw, leftW, { ellipsis: "…", pad: true });
-        content.push(`${leftFit}${paint.fg("borderMuted", " │ ")}${bodySlice[i] ?? ""}`);
-      }
-    } else if (hasNarrowHeader) {
-      const call = calls[selected];
-      const header = call ? `${selected + 1}/${calls.length} › ${formatCallName(call)} · ${call.status}` : "";
-      if (header) content.push(paint.fg("accent", header));
-      content.push(...bodySlice);
-    } else {
-      content.push(...bodySlice);
-    }
-
-    content.push(paint.fg("dim", footer[0]), paint.fg("dim", footer[1]));
-    const bgAnsi = paint.noColor ? "" : composerSurfaceBgAnsi(paint.theme);
-
-    if (borderless) {
-      return content.slice(0, safeHeight).map((line) => paintOverlayBackground(line, safeWidth, bgAnsi));
-    }
-
-    const top = paint.fg("borderMuted", `┌${"─".repeat(Math.max(0, safeWidth - 2))}┐`);
-    const bottom = paint.fg("borderMuted", `└${"─".repeat(Math.max(0, safeWidth - 2))}┘`);
-    const middle = content.slice(0, safeHeight).map((line) => {
-      const fittedInner = fitToWidth(line, inner, { ellipsis: "…", pad: true });
-      const framed = `${paint.fg("borderMuted", "│")} ${fittedInner} ${paint.fg("borderMuted", "│")}`;
-      return paintOverlayBackground(framed, safeWidth, bgAnsi);
+    const statusText = SCRIPT_STATUS_LABELS[model.status];
+    const titleLine = `${codexMarker(paint, previewStatusToToolStatus(model.status), "bash")} ${paint.bold(`${model.title} · ${statusText}`)}${dur ? paint.fg("dim", ` · ${dur}`) : ""}`;
+    return renderFramedInspector(model, paint, {
+      titleLine,
+      selectedGlyph: "›",
+      borderToken: "borderMuted",
+      corners: ["┌", "┐", "└", "┘"],
+      bgAnsi: paint.noColor ? "" : composerSurfaceBgAnsi(paint.theme),
     });
-    return [top, ...middle, bottom].map((l) => truncateToWidth(l, safeWidth));
   },
 
   themeFingerprint(theme: Theme, includesSyntax: boolean): string {
@@ -384,7 +288,7 @@ function renderCodexPowerShellNested(
   const verb = status === "running" ? "Running" : status === "completed" ? "Ran" : "Failed";
   const cmd = typeof call.args.command === "string" ? cleanInlineText(call.args.command) : "…";
   let styledCmd = paint.fg("text", cmd);
-  if (!paint.noColor) {
+  if (!paint.noColor && cmd.length <= 4096) {
     try {
       const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
       const first = highlightCode(cmd, "powershell")[0] ?? cmd;

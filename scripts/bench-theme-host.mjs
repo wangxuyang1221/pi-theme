@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Host-frame and retained-heap probes. Run each workload in a fresh process with
- * node --expose-gc scripts/bench-theme-host.mjs frames|write|mounted|bash|host-wrap|resize [theme-id].
+ * pnpm exec node --expose-gc scripts/bench-theme-host.mjs frames|write|mounted|bash|host-wrap|resize [theme-id].
  * Rendering reaches the stock Pi screen diff, but the terminal only counts output.
  */
 import "./bench-theme-env.mjs";

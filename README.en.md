@@ -2,7 +2,7 @@
 
 [简体中文](README.md) | English
 
-Three independently installable terminal UI plugins for [Pi Coding Agent](https://github.com/earendil-works/pi). Each plugin ships its own layout and palette.
+Three independently installable terminal UI plugins (each with its own layout and palette) plus three theme-less companion plugins (`inline-skills`, `fast-mode`, `file-opener`) for [Pi Coding Agent](https://github.com/earendil-works/pi).
 
 ## Requirements
 
@@ -10,7 +10,6 @@ Three independently installable terminal UI plugins for [Pi Coding Agent](https:
 - Node.js `>=22.19.0` and pnpm `11.9.0`.
 - Pi `1.11.0`. Development and peer dependencies pin this version. Other versions need separate validation. When installing from a local path, also confirm the launched host matches via `pi --version`.
 - A terminal with 24-bit color is recommended. Under GNU `screen`, Pi `1.11.0` defaults to 256 colors unless `PI_TRUE_COLOR=1` or `terminal.trueColor` is set.
-- If you maintain custom OpenRouter chat-completions image entries in `models.json`, update `"api": "openrouter-images"` to `"openrouter-chat-images"` when upgrading to Pi `1.8.0` or later (`openrouter-images` now targets `POST /images`).
 
 ## Install
 
@@ -28,13 +27,13 @@ pnpm run build
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
 | Antigravity UI | `antigravity-pi` | `pi install "$PWD/extensions/antigravity-ui"` |
-| Inline Skills | — (theme-less, works standalone or with either UI) | `pi install "$PWD/extensions/inline-skills"` |
-| Fast Mode | — (theme-less, works with Stock Pi or either UI) | `pi install "$PWD/extensions/fast-mode"` |
+| Inline Skills | — (theme-less, works standalone or with any UI) | `pi install "$PWD/extensions/inline-skills"` |
+| Fast Mode | — (theme-less, works with Stock Pi or any UI) | `pi install "$PWD/extensions/fast-mode"` |
 | File Opener | — (theme-less, works with Stock Pi or any UI) | `pi install "$PWD/extensions/file-opener"` |
 
 Restart Pi to use the selected interface. Pi keeps a reference to the installed directory. After pulling changes, rebuild the selected plugin with `pnpm run build:codex-ui`, `pnpm run build:claude-code-ui`, `pnpm run build:antigravity-ui`, `pnpm run build:inline-skills`, `pnpm run build:fast-mode`, or `pnpm run build:file-opener` and restart Pi.
 
-To switch plugins, use `pi list` to find the installed source, remove it with `pi remove <source>`, then install the other plugin and restart Pi. The theme picker changes colors within the loaded interface.
+To switch plugins, use `pi list` to find the installed source, remove it with `pi remove <source>`, then install another plugin and restart Pi. The theme picker changes colors within the loaded interface.
 
 ## Everyday use
 
@@ -52,7 +51,7 @@ To switch plugins, use `pi list` to find the installed source, remove it with `p
 The `antigravity-ui` plugin provides an Antigravity CLI-inspired Prompt Cockpit layout with the Material Dark `antigravity-pi` palette.
 
 - **Prism welcome header**: borderless 5-line half-block prism **`A`** emblem paired with `Welcome to Pi vX`, model/thinking status, working directory with `⎇ branch`, and blue-key / gray-label hints; collapses cleanly to a 2-line emblem-free header below 60 columns.
-- **Live-status prompt dividers and `!` / `!!` shell mode**: transparent composer with `>` prompt framed by top and bottom `─` dividers; the top divider embeds a 6-cell gradient thinking meter (`thinking ▰▰▰▰▱▱ high`, shifting the full rule to a static prism gradient on `max`) plus scroll and shell badges (`! shell` and no-context `!! shell · no context`), while the bottom divider displays remaining context as a Horizon gradient waterline with a 5-tier phase dial (`◑ 58% · 116k`, or dashed `◌ compacted · —` after `/compact`); long drafts automatically trigger Yield-to-Text (collapsing top thinking to its meter, folding healthy bottom context to the dial glyph, and hiding footer hints without reflowing left/speed badges, while retaining `≤30%` alerts).
+- **Live-status prompt dividers and `!` / `!!` shell mode**: transparent composer with `>` prompt framed by top and bottom `─` dividers; the top divider embeds a 6-cell gradient thinking meter (`thinking ▰▰▰▰▱▱ high`, shifting the full rule to a static prism gradient on `max`) plus scroll and shell badges (`! shell` and no-context `!! shell · no context`), while the bottom divider displays remaining context as a Horizon gradient waterline with a 5-tier phase dial (`◑ 58% · 116k`, or dashed `◌ compacted · —` after `/compact`); long drafts automatically trigger Yield-to-Text (collapsing top thinking to its meter, folding healthy bottom context to the dial glyph, and hiding footer hints without reflowing left/speed badges, while retaining `≤30%` alerts); shell mode shifts dividers and prompt to amber, contrasting with `codex-ui` red and `claude-code-ui` pink.
 - **Running-light working indicator and badge-safe footer**: unidirectional blue running-light progress bar (`━`/`─` weight sweep under `NO_COLOR=1`, static `▴` under `REDUCED_MOTION=1`) with elapsed timer, streamed tokens, live receive rate, and `esc Interrupt`; footer uses a discrete candidate cascade for model, atomic `fast-mode` badges (never splitting double bolts), workspace/branch, and key hints.
 - **Messages and tools**: user history messages use transparent `userMessageBg` to replace the host's 3-row solid slab with a compact full-width `#232934` Razor Strip (`▎ > `) framed by a continuous Google Blue left rail (spanning multiline text, inline code, internal blank lines, wrapped continuations, and lists while leaving fenced code blocks native and degrading to literal `> ` under `NO_COLOR=1`); assistant replies start with `✦ `, thinking blocks with `✧ ` (`✧ Thinking · <key> to show` when collapsed); Read/Explore/Bash/Edit/Write/MCP/Codemode share unified `▹` / `▸` / `✕` / `⊘` status markers and `  │ ` body rails, with diff row highlights starting cleanly to the right of the rail.
 
@@ -76,17 +75,17 @@ The `claude-code-ui` plugin provides a Claude Code 2.x terminal layout with a da
 - Direct MCP tools (`mcp__<server>__<tool>`) render under `• Calling / Called / Failed / Interrupted / Timed out <server>/<tool>` with 5-visual-line collapsed previews, redacted credentials, and formatted JSON when expanded; MCP resource tools (`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`) and `tool_search` group under `• Exploring / Explored` with structured summaries.
 - codemode renders nested call trees in the active theme skin (covering nested `read`/`bash`/`edit`/`write`/`grep`/`find`/`ls`/`powershell`, MCP calls, `models.*` costs, and Pi HTML export). `/inspect` has Calls, syntax-highlighted Script, and Output tabs for child results and parent script output. After a restart, only host-persisted information can be restored; missing details are marked explicitly.
 
+### Shared behavior
+
 Both assistant replies and user messages retain native top-level Markdown layout without an outer list wrapper. Display transformations do not change stored messages or model context. `/copy` copies the reply body; terminal selection copies the rendered native layout and line breaks.
 
 Messages and self-rendered tools (Read, Bash, Edit, Write, and codemode) all follow Pi's `Output padding` setting (default `1`) for aligned horizontal margins; set `Output padding` to `0` in `/settings` to render flush with the terminal edges. The theme controls terminal cell colors. Configure fonts, window transparency, and blur in your terminal.
 
-The default Read and Bash tools read Pi's global settings and trusted project `.pi/settings.json`, preserving `shellCommandPrefix`, `shellPath`, and `images.autoResize`. If a settings file is invalid or unreadable, these tools refuse execution and report the problem. After fixing the file, use `/reload` or restart Pi. For SDK configuration and custom executors, see the [codex-ui entry point](extensions/codex-ui/src/index.ts).
+The default Read and Bash tools read Pi's global settings and trusted project `.pi/settings.json`, preserving `shellCommandPrefix`, `shellPath`, and `images.autoResize`. If a settings file is invalid or unreadable, these tools refuse execution and report the problem. After fixing the file, use `/reload` or restart Pi. For SDK configuration and custom executors, see [shared/ui/profile.ts](shared/ui/profile.ts).
 
 ## Upgrading
 
-If you previously installed the repository root with `pi install "$PWD"`, run `pi remove "$PWD"` from that same checkout. Build and install your preferred plugin from the table above and restart Pi. To keep the Claude layout, choose `claude-code-ui`.
-
-Rebuild and restart Pi when upgrading from the multi-extension package. If you previously added `"-builtin:mcp"` to the `extensions` setting, remove that entry to enable Pi’s built-in MCP. Use the previous version for sessions that require a retired extension.
+After pulling changes, run `pnpm run build` (or `pnpm run build:<plugin>` for the installed plugin) and restart Pi. If an older installation referenced the repository root via `pi install "$PWD"`, run `pi remove "$PWD"` first and install the desired plugins from the table above. If you previously added `"-builtin:mcp"` to Pi's `extensions` setting for an older extension, remove that entry to restore Pi's built-in `/mcp`.
 
 ## Development
 

@@ -70,32 +70,34 @@ if (hasDeferred) {
   });
 }
 
-const runtimeBuild = await esbuild.build({
-  ...commonOptions,
-  entryPoints: [entryFile],
-  outfile: join(distDir, "runtime.cjs"),
-  plugins: runtimePlugins,
-});
-
 // esbuild only populates metafile.outputs[].exports for ESM outputs; collect exact
 // entry exports (including re-exports) so dist/index.js preserves every named export.
-const exportProbe = await esbuild.build({
-  ...commonOptions,
-  format: "esm",
-  minify: false,
-  entryPoints: [entryFile],
-  outfile: join(distDir, "runtime.exports-probe.mjs"),
-  plugins: runtimePlugins,
-});
+const [runtimeBuild, exportProbe, deferredBuild] = await Promise.all([
+  esbuild.build({
+    ...commonOptions,
+    entryPoints: [entryFile],
+    outfile: join(distDir, "runtime.cjs"),
+    plugins: runtimePlugins,
+  }),
+  esbuild.build({
+    ...commonOptions,
+    format: "esm",
+    minify: false,
+    entryPoints: [entryFile],
+    outfile: join(distDir, "runtime.exports-probe.mjs"),
+    plugins: runtimePlugins,
+  }),
+  hasDeferred
+    ? esbuild.build({
+      ...commonOptions,
+      entryPoints: [deferredFile],
+      outfile: join(distDir, "deferred.cjs"),
+    })
+    : Promise.resolve(undefined),
+]);
 
 const hosts = collectExternalHosts(runtimeBuild.metafile);
-let deferredBuild;
-if (hasDeferred) {
-  deferredBuild = await esbuild.build({
-    ...commonOptions,
-    entryPoints: [deferredFile],
-    outfile: join(distDir, "deferred.cjs"),
-  });
+if (deferredBuild) {
   for (const host of collectExternalHosts(deferredBuild.metafile)) {
     hosts.add(host);
   }

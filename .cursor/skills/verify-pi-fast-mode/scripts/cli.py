@@ -141,13 +141,7 @@ class Journey(PtyJourney):
             write_json(path, health)
             return path.name
 
-        super().__init__(REPO, mode, f'fast-mode-{case}', preflight)
-        old_root = self.root
-        EVIDENCE.mkdir(parents=True, exist_ok=True)
-        self.evidence.rename(EVIDENCE / self.evidence.name)
-        self.evidence = EVIDENCE / self.evidence.name
-        self.root = self.evidence / old_root.name
-        self.env = {key: value.replace(str(old_root), str(self.root)) for key, value in self.env.items()}
+        super().__init__(REPO, mode, f'fast-mode-{case}', preflight, evidence_root=EVIDENCE)
         self.case = case
         self.plugins = health['plugins']
         self.agent = self.root / 'agent'

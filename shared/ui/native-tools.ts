@@ -143,7 +143,6 @@ export interface DiffView {
   expandKeys: string;
 }
 
-/** Count source diff lines omitted after the visible prefix. */
 export function countHiddenSourceLines(
   allLines: readonly DisplayDiffLine[],
   visible: readonly DisplayDiffLine[],
@@ -869,16 +868,8 @@ function countLines(content: string): number {
   if (content.length === 0) return 0;
 
   let lineCount = 1;
-  if (typeof content === "string") {
-    for (let index = content.indexOf("\n"); index !== -1; index = content.indexOf("\n", index + 1)) {
-      lineCount += 1;
-    }
-  } else {
-    // Preserve the legacy malformed-argument behavior before host fallback.
-    const legacy = content as string;
-    for (let index = 0; index < legacy.length; index += 1) {
-      if (legacy.charCodeAt(index) === 0x0a) lineCount += 1;
-    }
+  for (let index = content.indexOf("\n"); index !== -1; index = content.indexOf("\n", index + 1)) {
+    lineCount += 1;
   }
   return lineCount;
 }

@@ -159,8 +159,11 @@ function tryReclaimStaleLock(lockDir: string, now: () => number): boolean {
   let entries: string[];
   try {
     entries = readdirSync(lockDir);
-  } catch {
-    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return true;
+    if (code === "EACCES" || code === "EPERM") throw error;
+    return false;
   }
 
   if (entries.length === 0) {

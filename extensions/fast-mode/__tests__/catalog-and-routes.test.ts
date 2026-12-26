@@ -241,7 +241,7 @@ describe("official URL and subscription route verification", () => {
       process.env.OPENAI_CUSTOM_HEADERS = "Authorization: Bearer hijacked-token";
       assert.equal(await manager.resolveRoute(directModel, directRegistry), undefined);
 
-      // B3: explicit empty OpenAI-Project overrides OPENAI_PROJECT_ID env fallback; Authorization: null bypasses.
+      // Explicit empty OpenAI-Project overrides OPENAI_PROJECT_ID env fallback; Authorization: null bypasses.
       delete process.env.OPENAI_CUSTOM_HEADERS;
       process.env.OPENAI_PROJECT_ID = "proj-outer";
       const routeEmptyProj = await manager.resolveRoute(directModel, directRegistry, {
@@ -256,7 +256,7 @@ describe("official URL and subscription route verification", () => {
         undefined,
       );
 
-      // B4: getProviderAuth rejection (e.g. OAuth refresh failed) returns undefined cleanly without throwing.
+      // getProviderAuth rejection (e.g. OAuth refresh failed) returns undefined cleanly without throwing.
       const failingAuthRegistry = {
         ...directRegistry,
         getProviderAuth: async () => {
@@ -554,13 +554,13 @@ describe("CatalogManager TTL, grace cutoff, backoff, single-flight, and 401/403 
       assert.equal(fetchCalls, 3);
       assert.equal(manager.isFresh(route.partitionKey), true);
 
-      // S4: switching away from Codex (setActivePartition(null)) cancels proactive 15m refresh timer
+      // Switching away from Codex (setActivePartition(null)) cancels proactive 15m refresh timer.
       manager.setActivePartition(null);
       currentNow += CATALOG_FRESH_MS;
       await vi.advanceTimersByTimeAsync(CATALOG_FRESH_MS);
       assert.equal(fetchCalls, 3);
 
-      // S4 (backoff preserved on switch-away + switch-back):
+      // Backoff is preserved across switch-away and switch-back.
       // Trigger a 503 failure, switch away and immediately switch back; must honor 15s backoff without immediate GET.
       manager.setActivePartition(route.partitionKey);
       status = 503;

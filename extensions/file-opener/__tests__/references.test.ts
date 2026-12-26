@@ -194,14 +194,14 @@ describe("file-opener references", () => {
   });
 
   it("handles soft single-newline paragraphs, parenthesized refs, and CJK-prefixed paths without mis-splitting", () => {
-    // S1: soft line breaks inside a single Markdown paragraph text leaf.
+    // Soft line breaks inside a single Markdown paragraph text leaf.
     const multiline = "Files changed:\nREADME.md\npackage.json";
     expect(collectReferences(lexBody(multiline), "darwin").map((h) => h.ref.raw)).toEqual([
       "README.md",
       "package.json",
     ]);
 
-    // S2: CJK-prefixed filenames and directories (including CJK + digits) must not strip down to `README.md`, `/README.md`, or `2026/README.md`.
+    // CJK-prefixed filenames and directories (including CJK + digits) must not strip down to `README.md`, `/README.md`, or `2026/README.md`.
     expect(
       scanLeaf("参考 旧README.md、文档/README.md、文档2026/README.md、R&D/notes.md:12:3 与 请看src/main.ts:42这个文件", "plain", "darwin").map((h) => h.ref.raw),
     ).toEqual([
@@ -212,7 +212,7 @@ describe("file-opener references", () => {
       "src/main.ts:42",
     ]);
 
-    // S3 & S7: enclosing ASCII parentheses/brackets strip cleanly while keeping leading/internal route segments.
+    // Enclosing ASCII parentheses/brackets strip cleanly while keeping leading/internal route segments.
     expect(
       scanLeaf(
         "See (README.md), (src/main.ts:42), (src/main.ts), [id].tsx, (auth)/page.tsx, ([id].tsx:5), and (app/(auth)/[id]/page.tsx).",

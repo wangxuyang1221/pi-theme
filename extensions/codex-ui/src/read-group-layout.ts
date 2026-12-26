@@ -50,7 +50,7 @@ function elidePathToWidth(path: string, maxWidth: number): string {
   if (visibleWidth(path) <= maxWidth) return path;
   const slash = path.lastIndexOf("/");
   if (slash <= 0) return fitToWidth(path, maxWidth, { ellipsis: "…" });
-  const tail = path.slice(slash); // includes leading '/'
+  const tail = path.slice(slash);
   const tailWidth = visibleWidth(tail);
   const dirRoom = maxWidth - tailWidth;
   if (dirRoom >= 2) {

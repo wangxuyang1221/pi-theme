@@ -1,4 +1,4 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
+#!/usr/bin/env python3
 """Real CLI/PTY acceptance for inline-skills on stock Pi 1.11.0.
 
 Only the model boundary is substituted (fauxProvider via test-support/terminal/model-provider.ts);
@@ -36,9 +36,7 @@ def resolve_theme_color(name, token):
     return value.lstrip('#').lower()
 
 
-# ---------------------------------------------------------------------------
 # Shared journeys
-# ---------------------------------------------------------------------------
 
 def submit_multi_and_check_injection(j, feature_prefix='inline'):
     """Submit the CJK multi-skill prompt and verify the exact model payload and session persistence."""
@@ -100,9 +98,7 @@ def draft_paint(j, marker, name, expected_fg, label):
               f'{label}: draft ${name} painted {expected_fg} (observed {sorted(mention)}, plain text {sorted(plain)})')
 
 
-# ---------------------------------------------------------------------------
 # Stock case
-# ---------------------------------------------------------------------------
 
 def verify_file_collision(j):
     pick_colliding_file(j)
@@ -146,7 +142,7 @@ def stock_case(j):
     verify_rapid_accept(j)
     verify_file_collision(j)
 
-    # -- autocomplete at an arbitrary cursor position; Enter inserts without submitting --
+    # Autocomplete at an arbitrary cursor position; Enter inserts without submitting
     baseline = len(j.requests())
     j.type_text('alpha  omega')
     j.keys(LEFT * 6, 'move cursor between the two spaces')
@@ -172,7 +168,7 @@ def stock_case(j):
               j.expected_injection(['report-gen', 'log-analyzer'], 'alpha $report-gen omega $log-analyzer'),
               'Two inline mentions inject two blocks in first-appearance order')
 
-    # -- fullwidth and IME sigils normalise to $ --
+    # Fullwidth and IME sigils normalise to $
     for sigil in ('＄', '￥'):
         count = len(j.requests())
         j.type_text(sigil + 'lo')
@@ -184,7 +180,7 @@ def stock_case(j):
                   f'{sigil}lo opens the menu and Enter inserts ASCII $log-analyzer without submitting: {line!r}')
         j.clear_editor()
 
-    # -- CJK prose trigger, Backspace re-trigger, Esc suppression --
+    # CJK prose trigger, Backspace re-trigger, Esc suppression
     j.type_text('先用$lo', per_char=True)
     j.observe('inline-cjk', j.wait_quiet(lambda: j.menu_visible('$log-analyzer'), 'CJK menu'),
               '$lo directly after Han characters opens the menu')
@@ -221,7 +217,7 @@ def stock_case(j):
               'Esc on 再用$ closes the menu and typing l does not re-open it')
     j.clear_editor()
 
-    # -- submission, injection, card above bubble, transcript rendering --
+    # Submission, injection, card above bubble, transcript rendering
     submit_multi_and_check_injection(j)
     card_above_bubble(j, r'\[skills\] log-analyzer, report-gen', MULTI, 'Stock live')
     card_row = next((r for r in j.rows() if '[skills] log-analyzer, report-gen' in r), '')
@@ -242,7 +238,7 @@ def stock_case(j):
     check_multi_render(j, mdcode)
     check_bold_message(j, mdcode)
 
-    # -- composer painting --
+    # Composer painting
     j.type_text('检查 $log-analyzer 和 $PATH')
     j.settle(.5)
     draft_paint(j, '检查 $log-analyzer 和', 'log-analyzer', mdcode, 'Stock fg')
@@ -250,7 +246,7 @@ def stock_case(j):
     j.observe('inline-false-positive', mdcode not in path_fg, '$PATH in the draft is not painted')
     j.clear_editor()
 
-    # -- false positives in drafts --
+    # False positives in drafts
     samples = {
         'env and money': 'echo $PATH costs $100',
         'url': 'see https://x.com/中$log-analyzer now',
@@ -279,7 +275,7 @@ def stock_case(j):
               and len(j.activations()) == before_act,
               'Submitting $100, $PATH, URL, escaped, inline-code and fenced mentions activates nothing')
 
-    # -- dedupe, mixed /skill:, manual-only skill --
+    # Dedupe, mixed /skill:, manual-only skill
     requests = j.submit_and_settle('$log-analyzer 然后 $report-gen 再 $log-analyzer', label='duplicate mentions')
     j.observe('inline-runtime', j.last_user_text(requests[-1]) == j.expected_injection(
         ['log-analyzer', 'report-gen'], '$log-analyzer 然后 $report-gen 再 $log-analyzer'),
@@ -302,7 +298,7 @@ def stock_case(j):
               j.expected_injection(['release-check'], '$release-check 发布前检查'),
               'disable-model-invocation skill still injects when mentioned inline')
 
-    # -- queued steer and follow-up prompts --
+    # Queued steer and follow-up prompts
     streaming = {'reply': 'Streaming inline proof. ' * 1800}
     (j.root / 'plan.json').write_text(json.dumps(streaming))
     before = len(j.records())
@@ -333,7 +329,7 @@ def stock_case(j):
     j.observe('inline-runtime', follow == j.expected_injection(['log-analyzer'], '$log-analyzer 跟进'),
               'Queued follow-up prompt carries its $log-analyzer block')
 
-    # -- configuration command --
+    # Configuration command
     j.command('/inline-skills status')
     j.settle(.8)
     j.observe('inline-config', 'inline-skills v0.1.0 | style=fg bar=true cjk=true | skills=5' in j.view(),
@@ -377,7 +373,7 @@ def stock_case(j):
     j.observe('inline-config', not cjk_off_menu and cjk_on_menu, 'cjk off disables the Han-adjacent trigger; cjk on restores it')
     j.clear_editor()
 
-    # -- narrow terminal --
+    # Narrow terminal
     j.type_text('窄 $log-analyzer 和 $report-gen')
     j.resize(40)
     j.settle(.8)
@@ -395,7 +391,7 @@ def stock_case(j):
     j.settle(.8)
     j.clear_editor()
 
-    # -- resume and fork after the SKILL.md is deleted --
+    # Resume and fork after the SKILL.md is deleted
     j.submit_and_settle('$temp-guide 记住这个', label='temp-guide prompt')
     session_files = sorted((j.root / 'sessions').rglob('*.jsonl'), key=lambda p: p.stat().st_mtime)
     original_session = session_files[-1]
@@ -430,9 +426,7 @@ def stock_case(j):
     j.stop()
 
 
-# ---------------------------------------------------------------------------
 # NO_COLOR case
-# ---------------------------------------------------------------------------
 
 def nocolor_case(j):
     j.install_packages(['inline-skills'])
@@ -454,9 +448,7 @@ def nocolor_case(j):
     j.stop()
 
 
-# ---------------------------------------------------------------------------
 # Duplicate installation
-# ---------------------------------------------------------------------------
 
 def duplicate_case(j):
     j.install_packages(['inline-skills'])
@@ -484,9 +476,7 @@ def duplicate_case(j):
     j.stop()
 
 
-# ---------------------------------------------------------------------------
 # Theme bridge cases
-# ---------------------------------------------------------------------------
 
 def theme_case(j, theme_package, order):
     spec = THEMES[theme_package]
@@ -615,7 +605,7 @@ def antigravity_strip(j, text, names):
 
 def antigravity_case(j):
     j.install_packages(j.package_names)
-    j.start_antigravity()
+    j.start()
     themes = [e['data'] for e in j.records() if e['type'] == 'themes'][-1]
     external = [t['name'] for t in themes if t['name'] not in ('dark', 'light')]
     j.observe('inline-theme-bridge', external == ['antigravity-pi'], 'Only antigravity-pi is discovered as an external theme')

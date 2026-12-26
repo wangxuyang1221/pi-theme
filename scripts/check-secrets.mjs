@@ -1,11 +1,13 @@
 import { historyEntries, readBlobs, readSnapshot, repositoryRoot } from "./repository-snapshot.mjs";
 import { reportSecrets, scanSecrets } from "./secret-scan.mjs";
 
+const args = process.argv.slice(2);
+if (args.length > 1 || args.some(arg => !["--staged", "--history"].includes(arg))) {
+  console.error("Usage: check-secrets.mjs [--staged|--history]");
+  process.exit(1);
+}
+
 try {
-  const args = process.argv.slice(2);
-  if (args.length > 1 || args.some(arg => !["--staged", "--history"].includes(arg))) {
-    throw new Error("Usage: check-secrets.mjs [--staged|--history]");
-  }
   const root = repositoryRoot();
   const snapshot = readSnapshot(root, args.includes("--staged"));
   let count = snapshot.files.size;

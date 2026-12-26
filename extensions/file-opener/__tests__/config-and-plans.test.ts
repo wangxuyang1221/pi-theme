@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { compileSettings, loadConfig, matchEditor, parseConfig } from "../src/config.js";
+import { compileSettings, extractSuffixes, loadConfig, matchEditor, parseConfig } from "../src/config.js";
 import type { FileInfo, Reference } from "../src/model.js";
 import { createOpenPlan } from "../src/plans.js";
 
@@ -225,7 +225,9 @@ describe("file-opener config and plans", () => {
       "darwin",
     );
     expect(tmPlan.ok).toBe(true);
-    if (tmPlan.ok && tmPlan.value.action.kind === "uri") {
+    if (!tmPlan.ok) return;
+    expect(tmPlan.value.action.kind).toBe("uri");
+    if (tmPlan.value.action.kind === "uri") {
       const parsedUrl = new URL(tmPlan.value.action.url);
       expect(parsedUrl.searchParams.get("url")).toBe("file:///Users/me/R&D/notes.md");
       expect(parsedUrl.searchParams.get("line")).toBe("12");
@@ -239,10 +241,48 @@ describe("file-opener config and plans", () => {
       "darwin",
     );
     expect(mvPlan.ok).toBe(true);
-    if (mvPlan.ok && mvPlan.value.action.kind === "uri") {
+    if (!mvPlan.ok) return;
+    expect(mvPlan.value.action.kind).toBe("uri");
+    if (mvPlan.value.action.kind === "uri") {
       const parsedUrl = new URL(mvPlan.value.action.url);
       expect(parsedUrl.searchParams.get("url")).toBe("file:///Users/me/R&D/notes.txt");
       expect(parsedUrl.searchParams.get("line")).toBe("7");
     }
+  });
+
+  it("rejects placeholders in executable even immediately after an arg placeholder error", () => {
+    const failedArgs = parseConfig({
+      version: 1,
+      editors: {
+        first: {
+          command: {
+            executable: "/usr/local/bin/editor",
+            args: { file: ["--{unsupportedPlaceholder}", "{file}"] },
+          },
+        },
+      },
+    }, "linux");
+    expect(failedArgs.ok).toBe(false);
+
+    const placeholderExe = parseConfig({
+      version: 1,
+      editors: {
+        second: {
+          command: {
+            executable: "/{file}/editor",
+            args: { file: ["{file}"] },
+          },
+        },
+      },
+    }, "linux");
+    expect(placeholderExe.ok).toBe(false);
+    if (!placeholderExe.ok) {
+      expect(placeholderExe.detail).toContain("cannot contain placeholders");
+    }
+  });
+
+  it("respects explicit platform overrides without leaking host path semantics", () => {
+    expect(extractSuffixes("C:\\Users\\me\\types.d.ts", "win32")).toEqual([".d.ts", ".ts"]);
+    expect(extractSuffixes("/Users/me/types.d.ts", "darwin")).toEqual([".d.ts", ".ts"]);
   });
 });

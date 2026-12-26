@@ -7,22 +7,24 @@ description: Verify default Fast, explicit speed selection, provider fallback, a
 
 ## Launch
 
-按[测试文档](../../../docs/testing.md)准备锁定的依赖、`codex-py312` 和 `pyte`。改动插件或 `shared/ui` 后运行 `pnpm run build`，确保安装包包含当前代码。每个场景通过原生 `pi install` 按指定顺序安装打包后的插件，然后在独立 PTY 启动 Pi。底栏出现模型名后开始驱动。[联合旅程](features/README.md#combined-extensions)还需 `fd` 或 `fdfind`，用于原生文件补全。
+按[测试文档](../../../docs/testing.md)准备锁定的依赖并检查[Python 环境](../verify-pi-codex-ui/scripts/README.md#python-environment)。改动插件或 `shared/ui` 后运行 `pnpm run build`，确保安装包包含当前代码。每个场景通过原生 `pi install` 按指定顺序安装打包后的插件，然后在独立 PTY 启动 Pi。底栏出现模型名后开始驱动。[联合旅程](features/README.md#combined-extensions)还需 `fd` 或 `fdfind`，用于原生文件补全。
 
 ## Doctor
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py --doctor
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/cli.py --doctor
 ```
 
 核对宿主和底层适配器均为 `1.11.0`。六个插件的 `filesSha256` 包含发布清单中的入口、运行时、延迟模块、包元数据及主题。安装前驱动对照解包文件逐项核验。
 
+修改文件写入观察器时，运行 `"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/test_transport.py`。核对两参数只读 `fs.open` 不产生 `file_write`，字符串和数字写标志均能记录目标。
+
 ## Drive
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode fullscreen --case stock
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode both \
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/cli.py
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode fullscreen --case stock
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-fast-mode/scripts/cli.py --mode both \
   --case catalog-startup --case catalog-startup-combined --case catalog-startup-override \
   --case catalog-startup-offline --case catalog-startup-observed --case catalog-startup-foreign
 ```

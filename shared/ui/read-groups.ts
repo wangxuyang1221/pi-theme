@@ -238,10 +238,10 @@ export class ReadGroups {
     if (key !== undefined) this.reflow(key);
   }
 
+  /** Coalesce source, result, and binding changes until the next paint. */
   private reflow(key: number): void { this.dirtyGroups.add(key); }
 
   private refreshGroup(key: number): void {
-    // Coalesce source, result and binding changes until the next paint.
     let segment: MutableMember[] = [];
     const flush = () => { if (segment.length) this.assign(segment); segment = []; };
     for (const id of this.candidates.get(key) ?? []) {

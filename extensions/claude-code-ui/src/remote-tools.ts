@@ -1,6 +1,5 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
-import type { CodemodeCall, ScriptStatus } from "../../../shared/ui/codemode-model.js";
+import type { CodemodeCall } from "../../../shared/ui/codemode-model.js";
 import { duration } from "../../../shared/ui/codemode-view.js";
 import {
   cleanInlineText,
@@ -15,7 +14,12 @@ import {
   formatModelCost,
   formatRemoteDuration,
   formatRemoteStatusWord,
+  formatScriptSummaryCounts,
+  previewStatusToToolStatus,
+  renderFramedInspector,
   resolveCodemodeCallPreviewStatus,
+  SCRIPT_STATUS_LABELS,
+  scriptParentToolStatus,
   type InspectorFrame,
   type NestedExtraRenderer,
   type PreviewStatus,
@@ -25,30 +29,12 @@ import {
   type ToolPresentationSkin,
   type ToolPreview,
 } from "../../../shared/ui/mcp-tool-preview.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
 import { getEditSyntaxFingerprint } from "../../../shared/ui/syntax-palette.js";
-import { isNoColor, paintOverlayBackground } from "../../../shared/ui/tool-preview-lines.js";
+import { colorModeOf } from "../../../shared/ui/theme-fingerprint.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
 import { CLAUDE_RGB, fgRgb } from "./claude-palette.js";
 import { claudeCallHeading, claudeDot } from "./claude-tools.js";
-
-const SCRIPT_LABELS: Record<ScriptStatus, string> = {
-  pending: "Preparing",
-  running: "Running",
-  completed: "Script completed",
-  failed: "Script failed",
-  interrupted: "Interrupted",
-  timed_out: "Timed out",
-  unknown: "Status unavailable",
-};
-
-function toToolStatus(status: PreviewStatus): ToolStatus {
-  if (status === "pending") return "pending";
-  if (status === "running") return "running";
-  if (status === "completed") return "completed";
-  if (status === "timed_out") return "timed_out";
-  if (status === "interrupted" || status === "cancelled" || status === "unknown") return "interrupted";
-  return "failed";
-}
 
 function statusTokenOf(status: PreviewStatus): "error" | "warning" | "muted" {
   if (status === "failed") return "error";
@@ -75,26 +61,6 @@ function headingNoColorAware(
   return claudeCallHeading(paint.theme, status, label, argText, width, suffix);
 }
 
-function scriptParentStatus(model: ScriptHeading): ToolStatus {
-  if (model.status === "pending") return "pending";
-  if (model.status === "running") return "running";
-  if (model.status === "completed") return model.hasFailures ? "interrupted" : "completed";
-  if (model.status === "timed_out") return "timed_out";
-  if (model.status === "interrupted" || model.status === "unknown") return "interrupted";
-  return "failed";
-}
-
-function formatSummaryCounts(model: ScriptHeading): string {
-  const parts = [`${model.totalCalls}${model.incomplete ? "+" : ""} ${model.totalCalls === 1 ? "call" : "calls"}`];
-  if (model.okCount > 0) parts.push(`${model.okCount} completed`);
-  if (model.runningCount > 0) parts.push(`${model.runningCount} running`);
-  if (model.errorCount > 0) parts.push(`${model.errorCount} failed`);
-  if (model.cancelledCount > 0) parts.push(`${model.cancelledCount} cancelled`);
-  if (model.unknownCount > 0) parts.push(`${model.unknownCount} unknown`);
-  if (model.totalCost) parts.push(formatModelCost(model.totalCost));
-  return parts.join(" · ");
-}
-
 export const claudeToolPresentation: ToolPresentationSkin = {
   cacheId: "claude-code-ui-v1",
   discoveryIndentsResult: false,
@@ -108,7 +74,7 @@ export const claudeToolPresentation: ToolPresentationSkin = {
   ): string[] {
     const safeWidth = normalizeWidth(width);
     if (safeWidth === 0) return [];
-    const status = toToolStatus(model.status);
+    const status = previewStatusToToolStatus(model.status);
     let argText = model.argumentSummary ?? "";
     if (model.kind === "tool-search" && typeof model.args.query === "string") {
       argText = JSON.stringify(cleanInlineText(model.args.query));
@@ -144,20 +110,20 @@ export const claudeToolPresentation: ToolPresentationSkin = {
     if (standaloneCall) {
       return fitToWidth(`${dot(paint, "pending")} ${title}`, width, { ellipsis: "…" });
     }
-    const marker = dot(paint, scriptParentStatus(model));
+    const marker = dot(paint, scriptParentToolStatus(model));
     const dur = duration(model.durationMs);
     const statusColorToken = model.status === "failed"
       ? "error"
       : model.status === "interrupted" || model.status === "timed_out" || model.status === "unknown"
         ? "warning"
         : "muted";
-    const tail = `${paint.fg(statusColorToken, `· ${SCRIPT_LABELS[model.status]}`)}${dur ? paint.fg("dim", ` · ${dur}`) : ""}`;
+    const tail = `${paint.fg(statusColorToken, `· ${SCRIPT_STATUS_LABELS[model.status]}`)}${dur ? paint.fg("dim", ` · ${dur}`) : ""}`;
     return fitToWidth(`${marker} ${title} ${tail}`, width, { ellipsis: "…" });
   },
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const lead = width >= 16 ? paint.fg("dim", "  ⎿  ") : "";
-    return fitToWidth(`${lead}${paint.fg("muted", formatSummaryCounts(model))}`, width, { ellipsis: "…" });
+    return fitToWidth(`${lead}${paint.fg("muted", formatScriptSummaryCounts(model))}`, width, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(
@@ -170,7 +136,7 @@ export const claudeToolPresentation: ToolPresentationSkin = {
   ): string {
     const indent = width >= 16 ? "     " + "  ".repeat(Math.min(call.depth, 5)) : "";
     const previewStatus = statusOverride ?? resolveCodemodeCallPreviewStatus(call);
-    const marker = dot(paint, toToolStatus(previewStatus));
+    const marker = dot(paint, previewStatusToToolStatus(previewStatus));
     const statusPart = paint.fg(statusTokenOf(previewStatus), `· ${formatRemoteStatusWord(previewStatus)}`);
     const dur = duration(call.durationMs);
     const cost = formatModelCost(call.cost);
@@ -198,71 +164,24 @@ export const claudeToolPresentation: ToolPresentationSkin = {
   },
 
   inspectorFrame(model: InspectorFrame, paint: ToolPaint): string[] {
-    const { width, height, tab, calls, formatCallName, selected, scroll, detail, footer } = model;
-    const safeWidth = normalizeWidth(width);
-    const safeHeight = Math.max(4, height);
-    if (safeWidth === 0) return [];
-
     const dur = duration(model.durationMs);
-    const statusText = SCRIPT_LABELS[model.status];
-    const marker = dot(paint, model.status === "completed" ? "completed" : model.status === "running" ? "running" : "failed");
+    const statusText = SCRIPT_STATUS_LABELS[model.status];
+    const marker = dot(paint, previewStatusToToolStatus(model.status));
     const titleLine = `${marker} ${paint.bold(`Code Mode inspector (${statusText}${dur ? ` · ${dur}` : ""})`)}`;
-    const tabsLine = (["Calls", "Script", "Output"] as const)
-      .map((t) => (t === tab ? paint.bold(paint.fg("accent", `[${t}]`)) : paint.fg("muted", t)))
-      .join("  ");
-
-    const borderless = safeWidth < 24;
-    const inner = borderless ? safeWidth : Math.max(1, safeWidth - 4);
-    const bodyHeight = Math.max(1, safeHeight - 4);
-    const hasNarrowHeader = tab === "Calls" && inner < 90 && calls.length > 0;
-    const detailHeight = Math.max(1, bodyHeight - (hasNarrowHeader ? 1 : 0));
-    const offset = Math.min(scroll, Math.max(0, detail.length - detailHeight));
-    const bodySlice = detail.slice(offset, offset + detailHeight);
-    const content: string[] = [titleLine, tabsLine];
-
-    if (tab === "Calls" && inner >= 90) {
-      const leftW = Math.floor(inner * 0.4);
-      const start = Math.max(0, selected - bodyHeight + 1);
-      const count = Math.max(bodySlice.length, Math.min(bodyHeight, calls.length - start));
-      for (let i = 0; i < count; i++) {
-        const call = calls[start + i];
-        const isSel = start + i === selected;
-        const leftRaw = call
-          ? `${isSel ? paint.fg("accent", "❯") : " "} ${formatCallName(call)} · ${call.status}`
-          : "";
-        const leftFit = fitToWidth(leftRaw, leftW, { ellipsis: "…", pad: true });
-        content.push(`${leftFit}${paint.fg("borderMuted", " │ ")}${bodySlice[i] ?? ""}`);
-      }
-    } else if (hasNarrowHeader) {
-      const call = calls[selected];
-      const header = call ? `${selected + 1}/${calls.length} ❯ ${formatCallName(call)} · ${call.status}` : "";
-      if (header) content.push(paint.fg("accent", header));
-      content.push(...bodySlice);
-    } else {
-      content.push(...bodySlice);
-    }
-
-    content.push(paint.fg("dim", footer[0]), paint.fg("dim", footer[1]));
     const bgAnsi = !paint.noColor && typeof paint.theme.getBgAnsi === "function"
       ? paint.theme.getBgAnsi("toolPendingBg")
       : "";
-
-    if (borderless) {
-      return content.slice(0, safeHeight).map((line) => paintOverlayBackground(line, safeWidth, bgAnsi));
-    }
-
-    const top = paint.fg("accent", `╭${"─".repeat(Math.max(0, safeWidth - 2))}╮`);
-    const bottom = paint.fg("accent", `╰${"─".repeat(Math.max(0, safeWidth - 2))}╯`);
-    const middle = content.slice(0, safeHeight).map((line) => {
-      const fittedInner = fitToWidth(line, inner, { ellipsis: "…", pad: true });
-      const framed = `${paint.fg("accent", "│")} ${fittedInner} ${paint.fg("accent", "│")}`;
-      return paintOverlayBackground(framed, safeWidth, bgAnsi);
+    return renderFramedInspector(model, paint, {
+      titleLine,
+      selectedGlyph: "❯",
+      borderToken: "accent",
+      corners: ["╭", "╮", "╰", "╯"],
+      bgAnsi,
     });
-    return [top, ...middle, bottom].map((l) => truncateToWidth(l, safeWidth));
   },
 
   themeFingerprint(theme: Theme, includesSyntax: boolean): string {
-    const mode = typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
+    const mode = colorModeOf(theme);
     const terra = isNoColor() ? "" : fgRgb(CLAUDE_RGB.terracotta, "x", theme, "accent");
     const white = isNoColor() ? "" : fgRgb(CLAUDE_RGB.brightWhite, "x", theme, "text");
     const syntax = includesSyntax ? getEditSyntaxFingerprint(theme) : "";

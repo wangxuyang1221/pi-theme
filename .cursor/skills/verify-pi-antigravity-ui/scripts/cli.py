@@ -1,4 +1,4 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
+#!/usr/bin/env python3
 """Verify the installed Antigravity UI through the stock Pi terminal."""
 import argparse
 import json

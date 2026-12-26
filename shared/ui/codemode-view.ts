@@ -8,6 +8,7 @@ import {
   formatModelCost,
   parseRemoteIdentity,
   resolveCodemodeCallPreviewStatus,
+  SCRIPT_STATUS_LABELS,
   type PreviewStatus,
   type ScriptHeading,
   type ToolPresentationSkin,
@@ -44,16 +45,6 @@ export const statusColor = (status: string): "muted" | "warning" | "error" =>
     : ["running", "pending", "cancelled", "unknown", "interrupted", "timed_out"].includes(status)
       ? "warning"
       : "muted";
-
-const scriptLabels = {
-  pending: "Preparing",
-  running: "Running",
-  completed: "Script completed",
-  failed: "Script failed",
-  interrupted: "Interrupted",
-  timed_out: "Timed out",
-  unknown: "Status unavailable",
-};
 
 /** Visits visible children only; siblings keep start order, descendants stay with their parent. */
 export function treeCalls(row: CodemodeRow, limit: number): CodemodeCall[] {
@@ -104,6 +95,39 @@ export interface RenderCodemodeTreeOptions {
   skin?: ToolPresentationSkin;
   section?: CodemodeTreeSection;
   resolveCallStatus?: (call: CodemodeCall) => PreviewStatus;
+}
+
+function appendCodemodeNotices(
+  row: CodemodeRow,
+  expanded: boolean,
+  emit: (kind: "error" | "warning" | "dim", text: string) => void,
+  scriptErrorKind: "error" | "warning" | "dim",
+): void {
+  let shownErrors = 0;
+  for (const call of row.failures.values()) {
+    if (shownErrors++ === 3) break;
+    const detail = redactDisplayText(inline(call.error ?? call.status));
+    emit(call.status === "cancelled" ? "warning" : "error", `! ${callLabel(call)} · ${detail}`);
+  }
+  if (row.failures.size > 3) {
+    emit("warning", `! ${row.failures.size - 3} more failed/cancelled calls · /inspect`);
+  }
+  if (row.incomplete) {
+    emit(
+      "warning",
+      row.evicted
+        ? "! UI history evicted; details unavailable"
+        : "! Incomplete metadata; counts are a lower bound",
+    );
+  }
+  if (expanded && row.restored) {
+    emit("dim", "History contains metadata only; raw child results unavailable");
+  }
+  if (["failed", "interrupted", "timed_out"].includes(row.status)) {
+    const marker = row.output.lastIndexOf("Script error:\n");
+    const diagnostic = marker >= 0 ? row.output.slice(marker + 14) : row.output;
+    emit(scriptErrorKind, `! ${redactDisplayText(inline(diagnostic)) || SCRIPT_STATUS_LABELS[row.status]}`);
+  }
 }
 
 function renderSkinnedCodemodeTree(
@@ -163,63 +187,12 @@ function renderSkinnedCodemodeTree(
     lines.push(skin.formatCodemodeNotice("dim", text, paint, width));
   }
 
-  let shownErrors = 0;
-  for (const call of row.failures.values()) {
-    if (shownErrors++ === 3) break;
-    const detail = redactDisplayText(inline(call.error ?? call.status));
-    lines.push(
-      skin.formatCodemodeNotice(
-        call.status === "cancelled" ? "warning" : "error",
-        `! ${callLabel(call)} · ${detail}`,
-        paint,
-        width,
-      ),
-    );
-  }
-  if (row.failures.size > 3) {
-    lines.push(
-      skin.formatCodemodeNotice(
-        "warning",
-        `! ${row.failures.size - 3} more failed/cancelled calls · /inspect`,
-        paint,
-        width,
-      ),
-    );
-  }
-  if (row.incomplete) {
-    lines.push(
-      skin.formatCodemodeNotice(
-        "warning",
-        row.evicted
-          ? "! UI history evicted; details unavailable"
-          : "! Incomplete metadata; counts are a lower bound",
-        paint,
-        width,
-      ),
-    );
-  }
-  if (expanded && row.restored) {
-    lines.push(
-      skin.formatCodemodeNotice(
-        "dim",
-        "History contains metadata only; raw child results unavailable",
-        paint,
-        width,
-      ),
-    );
-  }
-  if (["failed", "interrupted", "timed_out"].includes(row.status)) {
-    const marker = row.output.lastIndexOf("Script error:\n");
-    const diagnostic = marker >= 0 ? row.output.slice(marker + 14) : row.output;
-    lines.push(
-      skin.formatCodemodeNotice(
-        row.status === "failed" ? "error" : "warning",
-        `! ${redactDisplayText(inline(diagnostic)) || scriptLabels[row.status]}`,
-        paint,
-        width,
-      ),
-    );
-  }
+  appendCodemodeNotices(
+    row,
+    expanded,
+    (kind, text) => { lines.push(skin.formatCodemodeNotice(kind, text, paint, width)); },
+    row.status === "failed" ? "error" : "warning",
+  );
 
   const outFrame = skin.formatCodemodeOutputHeader(paint, width);
   lines.push(outFrame.header);
@@ -267,7 +240,7 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   if (section === "full" || section === "header" || section === "call_title") {
     const label = section === "call_title"
       ? `${expanded ? "▾" : "▸"} Codemode`
-      : `${expanded ? "▾" : "▸"} Codemode · ${scriptLabels[row.status]}${row.durationMs === undefined ? "" : ` · ${duration(row.durationMs)}`}`;
+      : `${expanded ? "▾" : "▸"} Codemode · ${SCRIPT_STATUS_LABELS[row.status]}${row.durationMs === undefined ? "" : ` · ${duration(row.durationMs)}`}`;
     lines.push(theme.fg(section === "call_title" ? "toolTitle" : color, theme.bold(label)));
     if (section === "header" || section === "call_title") {
       return lines.map((line) => fitToWidth(line, width, ELLIPSIS_OPTIONS));
@@ -307,30 +280,12 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
   if (row.calls.length > visible.length) {
     lines.push(theme.fg("dim", `  … ${row.calls.length - visible.length} more calls${options.expandHint ? ` · ${options.expandHint}` : ""}`));
   }
-  let shownErrors = 0;
-  for (const call of row.failures.values()) {
-    if (shownErrors++ === 3) break;
-    lines.push(theme.fg(statusColor(call.status), `  ! ${callLabel(call)} · ${redactDisplayText(inline(call.error ?? call.status))}`));
-  }
-  if (row.failures.size > 3) {
-    lines.push(theme.fg("warning", `  ! ${row.failures.size - 3} more failed/cancelled calls · /inspect`));
-  }
-  if (row.incomplete) {
-    lines.push(
-      theme.fg(
-        "warning",
-        row.evicted ? "  ! UI history evicted; details unavailable" : "  ! Incomplete metadata; counts are a lower bound",
-      ),
-    );
-  }
-  if (expanded && row.restored) {
-    lines.push(theme.fg("dim", "  History contains metadata only; raw child results unavailable"));
-  }
-  if (["failed", "interrupted", "timed_out"].includes(row.status)) {
-    const marker = row.output.lastIndexOf("Script error:\n");
-    const diagnostic = marker >= 0 ? row.output.slice(marker + 14) : row.output;
-    lines.push(theme.fg(color, `  ! ${redactDisplayText(inline(diagnostic)) || scriptLabels[row.status]}`));
-  }
+  appendCodemodeNotices(
+    row,
+    expanded,
+    (kind, text) => { lines.push(theme.fg(kind, `  ${text}`)); },
+    color === "muted" ? "dim" : color,
+  );
   lines.push(theme.fg("dim", "  Output to model"));
   const payload = redactDisplayText(row.output.replace(/^Script (?:completed|failed)\nWall time [^\n]+\n(?:\n)?Output:\n/u, ""));
   // Preview extraction stops at the visible budget, rather than splitting every line.
@@ -365,7 +320,6 @@ export function renderCodemodeTree(row: CodemodeRow, options: RenderCodemodeTree
 export type InspectorTab = "Calls" | "Script" | "Output";
 export interface InspectorState { tab: InspectorTab; selected: number; scroll: number; selectedId?: string }
 
-/** Already-prepared detail lines are supplied by the bounded presentation cache. */
 export function renderInspector(
   row: CodemodeRow,
   state: InspectorState,
@@ -377,7 +331,7 @@ export function renderInspector(
 ): string[] {
   const fit = (line: string) => fitToWidth(line, width, ELLIPSIS_OPTIONS);
   const lines = [
-    theme.bold(`Codemode inspector · ${scriptLabels[row.status]}`),
+    theme.bold(`Codemode inspector · ${SCRIPT_STATUS_LABELS[row.status]}`),
     (["Calls", "Script", "Output"] as const).map((tab) => (tab === state.tab ? `[${tab}]` : tab)).join("  "),
   ];
   const bodyHeight = Math.max(1, height - 4);

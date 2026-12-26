@@ -28,22 +28,17 @@
 先完成所选主题验收的 Launch 和 Doctor。以下各次运行使用单独安装、独立 Pi 配置与真实 PTY，串行执行。
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui regular
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui fullscreen
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui regular
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui fullscreen
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui fullscreen
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui regular --no-color
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui regular --no-color
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular --no-color
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py codex-ui regular --pending-timeout
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py claude-code-ui regular --pending-timeout
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py antigravity-ui regular --pending-timeout
+driver=.cursor/skills/verify-pi-codex-ui/scripts/remote-pty.py
+for profile in codex-ui claude-code-ui antigravity-ui; do
+  "${PI_PYTHON:-python3}" "$driver" "$profile" regular || exit 1
+  "${PI_PYTHON:-python3}" "$driver" "$profile" fullscreen || exit 1
+  "${PI_PYTHON:-python3}" "$driver" "$profile" regular --no-color || exit 1
+  "${PI_PYTHON:-python3}" "$driver" "$profile" regular --pending-timeout || exit 1
+done
 pnpm test test-support/__tests__/remote-tool-host-contract.test.ts test-support/__tests__/remote-tool-preview.test.ts
 ```
 
-离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.11.0 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。旧的 [Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
+离线模型只发出预设工具调用。Pi 启动本地 stdio 服务、处理进度与超时、执行脚本及持久化会话，无需网络凭据。Pi 1.11.0 仅在 Windows 支持原生 PowerShell。验收在 Linux 和 macOS 始终用同名夹具核对嵌套渲染，即使 PATH 上有 `pwsh`。Windows 上 PATH 缺少 `pwsh.exe` 和 `powershell.exe` 时也使用该夹具。定向宿主契约测试另验两种解析器加载顺序、未知工具透传、`NO_COLOR=1` 的原始输出不含 ANSI、已知 `models.*` 成本及主题 token 变化。[Codemode 旅程](codemode.md)覆盖取消、历史恢复与自定义按键。
 
 ## Evidence and cleanup
 

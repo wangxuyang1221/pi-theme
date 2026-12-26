@@ -7,7 +7,7 @@ const themeModule = await import(pathToFileURL(resolve("node_modules/@earendil-w
 const getThemeByName = (name: string): Theme => themeModule.getThemeByName(name);
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { renderBashGroup } from "../src/bash-group-layout.js";
-import type { BashGroup, BashStatus } from "../../../shared/ui/bash-groups.js";
+import type { BashGroup, BashMember, BashStatus } from "../../../shared/ui/bash-groups.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 
 function fixture(status: BashStatus = "completed", command = "git status --short"): BashGroup {
@@ -360,4 +360,82 @@ test("multi-line errors and terminal control sequences in warnings are stripped 
     "  └ beforeafter",
     `    Truncated capture · Could not save the full output: ${oscReason}`,
   ]);
+});
+
+test("multi-member Bash groups cache stable captures and reprocess only the updated member", () => {
+  const base = getThemeByName("dark");
+  const fg = vi.fn(base.fg.bind(base));
+  const theme = Object.assign(Object.create(base), { fg }) as Theme;
+  for (const kind of ["lines", "token"] as const) {
+    const cache = new ToolRenderCache();
+    const group: BashGroup = { members: [] };
+    const reads = [0, 0, 0];
+    for (let index = 0; index < 3; index++) {
+      const text = kind === "lines"
+        ? Array.from({ length: 1800 }, (_, line) => `member-${index} line-${line}`).join("\n")
+        : `member-${index} ` + "x".repeat(50 * 1024);
+      const member: BashMember = {
+        id: String(index),
+        cache: cache.scope(),
+        group,
+        command: `printf member-${index}`,
+        commandRevision: 0,
+        outputRevision: 0,
+        status: "running",
+        content: [{ type: "text", get text() { reads[index]!++; return text; } }],
+      };
+      group.members.push(member);
+    }
+    for (const expanded of [false, true]) {
+      renderBashGroup(group, expanded, theme, 120, "ctrl+o");
+      const previousReads = [...reads];
+      const previousStats = cache.stats();
+      fg.mockClear();
+      for (let frame = 0; frame < 5; frame++) renderBashGroup(group, expanded, theme, 120, "ctrl+o");
+      assert.deepEqual(reads, previousReads);
+      assert.equal(fg.mock.calls.filter(([color, text]) => color === "dim" && text.startsWith("member-")).length, 0);
+      assert.equal(cache.stats().layouts.misses, previousStats.layouts.misses);
+      assert.equal(cache.stats().counts.misses, previousStats.counts.misses);
+    }
+    const previousReads = [...reads];
+    const last = group.members.at(-1)!;
+    last.content = [{ type: "text", text: "first\nchanged\nnew\ntail" }];
+    last.outputRevision++;
+    fg.mockClear();
+    const collapsed = renderBashGroup(group, false, theme, 120, "ctrl+o");
+    renderBashGroup(group, true, theme, 120, "ctrl+o");
+    assert.deepEqual(reads, previousReads);
+    assert.ok(collapsed.some(line => line.includes("changed")));
+    assert.ok(fg.mock.calls.filter(([color, text]) => color === "dim").every(([, text]) => !text.startsWith("member-")));
+    assert.ok(cache.stats().layouts.chargedBytes <= 16 * 1024 * 1024);
+    assert.ok(cache.stats().counts.chargedBytes <= 2 * 1024 * 1024);
+  }
+});
+
+test("collapsed snapshots coalesce unread revisions and invalidate exact previews on replacement or clear", () => {
+  const theme = getThemeByName("dark");
+  const cache = new ToolRenderCache();
+  const group: BashGroup = { members: [] };
+  const member: BashMember = { id: "one", group, cache: cache.scope(), command: "printf", commandRevision: 0, outputRevision: 0, status: "running" };
+  group.members.push(member);
+  let reads = 0;
+  for (let revision = 0; revision < 20; revision++) {
+    member.content = [{ type: "text", get text() { reads++; return `snapshot-${revision}`; } }];
+    member.outputRevision++;
+  }
+  assert.equal(reads, 0);
+  assert.ok(renderBashGroup(group, false, theme, 120, "").some(line => line.includes("snapshot-19")));
+  assert.equal(reads, 1);
+  for (const [output, preview] of [
+    ["one\ntwo\nthree\nfour\nfive\nsix", ["  └ four", "    five", "    six", "    … +3 earlier lines"]],
+    ["prefix\ntwo\nthree\nfour\nfive\nsix\nseven", ["  └ five", "    six", "    seven", "    … +4 earlier lines"]],
+    ["prefix\nchanged-tail", ["  └ prefix", "    changed-tail"]],
+    ["replaced", ["  └ replaced"]],
+    ["", ["  └ (no output)"]],
+  ] as const) {
+    member.content = [{ type: "text", text: output }];
+    member.outputRevision++;
+    if (!output) member.status = "completed";
+    assert.deepEqual(renderBashGroup(group, false, theme, 120, "").map(stripTerminalSequences).slice(1), preview);
+  }
 });

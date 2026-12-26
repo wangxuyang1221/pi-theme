@@ -136,8 +136,7 @@ describe("file-opener picker, reload, and lifecycle", () => {
           ],
         },
       },
-      // Tool-only trailing assistant turn without text should be skipped in favor of latest text reply?
-      // Wait: latest assistant reply with text is `latest-1`.
+      // Tool-only trailing assistant turn without text is skipped in favor of `latest-1`.
       {
         id: "tool-only",
         type: "message",

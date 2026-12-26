@@ -21,7 +21,7 @@
 
 ## Driving it with PTY
 
-遵循 [Drive](../SKILL.md#drive) 运行两种模式。按表中 feature ID 查看断言，结合 `journey.json` 的按键和帧、`events.json` 的对应事件与归档文件核对结果。
+遵循 [Drive](../SKILL.md#drive) 运行两种模式。按 `journey.json` 中的 `assertions[].feature` 定位对应断言。`claude-keybindings` 对应 [keybinding_case](../scripts/cli.py)，核对 `hidden Thinking updates after reload` 帧与 F4 中断事件。`claude-pi-host` 对应 [verify_pi_host](../../../../test-support/terminal/pi_host_journey.py)，结合按键、帧、`events.json` 与归档会话复查。
 
 ## Gotchas
 
