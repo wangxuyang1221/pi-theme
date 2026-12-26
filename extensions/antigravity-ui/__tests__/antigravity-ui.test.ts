@@ -7,12 +7,14 @@ import { afterAll, describe, test } from "vitest";
 import { UserMessageComponent, type ExtensionAPI, type KeybindingsManager, type Theme } from "@earendil-works/pi-coding-agent";
 import { getCapabilities, Markdown, setCapabilities, stripTerminalSequences, visibleWidth, type EditorTheme, type MarkdownTheme, type TUI } from "@earendil-works/pi-tui";
 
+import type { BashMember } from "../../../shared/ui/bash-groups.js";
 import { registerTools } from "../../../shared/ui/native-tools.js";
 import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { getSpeedIcon } from "../../../shared/ui/service-tier.js";
+import { bashFailureStatus } from "../../../shared/ui/tool-status.js";
 import { withEnv } from "../../../test-support/env.js";
 import antigravityUiExtension, { ANTIGRAVITY_THEME_NAME } from "../src/index.js";
-import { parseBashOutput } from "../src/bash-layout.js";
+import { parseBashOutput, renderAntigravityBashGroup } from "../src/bash-layout.js";
 import {
   composeDivider,
   renderHorizonBottomDivider,
@@ -1481,5 +1483,32 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
       true,
     );
     assert.ok(visibleWidth(narrowErrHeading) <= 24, `expected <= 24, got ${visibleWidth(narrowErrHeading)}`);
+
+    const extendedDiag = "Command timed out after 1 seconds. The shell exited with code 7 after 0.05 seconds, but background processes it started kept writing output until the timeout.";
+    const extendedRaw = `child output\n\n[Showing lines 1-2 of 10. Full output: /tmp/bg-timeout.log]\n\n${extendedDiag}`;
+    const parsedExtended = parseBashOutput(extendedRaw);
+    assert.equal(parsedExtended.fullOutputPath, "/tmp/bg-timeout.log");
+    assert.ok(parsedExtended.lines.includes(extendedDiag), `expected extended diagnostic in lines: ${JSON.stringify(parsedExtended.lines)}`);
+    assert.equal(bashFailureStatus([{ type: "text", text: extendedRaw }]), "timed_out");
+
+    const cache = new ToolRenderCache();
+    const member: BashMember = {
+      id: "bash-ext-timeout",
+      cache: cache.scope(),
+      group: { members: [] },
+      command: "(sleep 2; echo late) & exit 7",
+      commandRevision: 1,
+      outputRevision: 1,
+      status: "failed",
+      content: [{ type: "text", text: extendedRaw }],
+    };
+    member.group.members.push(member);
+    const expandedPlain = renderAntigravityBashGroup(member.group, true, theme, 120, "ctrl+o")
+      .map(stripTerminalSequences)
+      .join("\n");
+    assert.ok(expandedPlain.includes("Timed out"), expandedPlain);
+    assert.ok(expandedPlain.includes("exited with code 7"), expandedPlain);
+    assert.ok(expandedPlain.replace(/\n\s*│ /g, " ").includes("background processes it started kept writing output"), expandedPlain);
+    assert.ok(expandedPlain.includes("full output: /tmp/bg-timeout.log"), expandedPlain);
   });
 });

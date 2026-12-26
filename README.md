@@ -85,7 +85,7 @@ pnpm run build
 
 ## Upgrading
 
-更新仓库源码后重新运行 `pnpm run build`（或对应插件的 `pnpm run build:<plugin>`）并重启 Pi 即可生效。若早年曾以仓库根目录直接执行 `pi install "$PWD"`，请先执行 `pi remove "$PWD"`，再按上表安装所需插件。
+更新仓库源码后重新运行 `pnpm run build`（或对应插件的 `pnpm run build:<plugin>`）并重启 Pi 即可生效。若早年曾以仓库根目录直接执行 `pi install "$PWD"`，请先执行 `pi remove "$PWD"`，再按上表安装所需插件；若曾为旧版扩展在 Pi 设置的 `extensions` 中加入 `"-builtin:mcp"`，移除该项即可恢复 Pi 内置 `/mcp`。
 
 ## Development
 

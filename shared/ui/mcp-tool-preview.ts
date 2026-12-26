@@ -397,12 +397,6 @@ export function formatCompactRemoteArgs(args: Record<string, unknown> | undefine
   return formatCompactArgsFromSafe(record(value), maxLen);
 }
 
-export function formatExpandedRemoteArgs(args: Record<string, unknown> | undefined): string[] {
-  if (!args) return [];
-  const { value, complete } = redactValueBounded(args, 4096);
-  return formatExpandedArgsFromSafe(record(value), complete);
-}
-
 /**
  * Classify host-thrown timeout/abort diagnostics only when `isError` is true and the
  * payload matches Pi's single-text-block, empty-details exception shape.

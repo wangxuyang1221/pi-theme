@@ -45,6 +45,15 @@ export function parseBashOutput(
     ? cleanBashWarningValue(fullOutputErrorFromDetails, MAX_BASH_WARNING_ERROR_CODEPOINTS) || undefined
     : undefined;
 
+  while (rawLines.length > 0 && !rawLines[rawLines.length - 1]!.trim()) {
+    rawLines.pop();
+  }
+  // Keep Pi's extended background-process timeout diagnostic in the body so its exit code and reason remain visible.
+  let extendedDiagnostic: string | undefined;
+  if (rawLines.length > 0 && BASH_EXTENDED_TIMEOUT_RE.test(rawLines[rawLines.length - 1]!.trim())) {
+    extendedDiagnostic = rawLines.pop()!;
+  }
+
   while (rawLines.length > 0) {
     const tail = rawLines[rawLines.length - 1]!.trim();
     if (!tail) {
@@ -57,7 +66,7 @@ export function parseBashOutput(
       rawLines.pop();
       continue;
     }
-    if (tail === "Command aborted" || BASH_TIMEOUT_RE.test(tail) || BASH_EXTENDED_TIMEOUT_RE.test(tail)) {
+    if (tail === "Command aborted" || BASH_TIMEOUT_RE.test(tail)) {
       rawLines.pop();
       continue;
     }
@@ -72,6 +81,11 @@ export function parseBashOutput(
       continue;
     }
     break;
+  }
+
+  if (extendedDiagnostic !== undefined) {
+    if (rawLines.length > 0) rawLines.push("");
+    rawLines.push(extendedDiagnostic);
   }
 
   const lines = normalizeShellLines(rawLines, false);

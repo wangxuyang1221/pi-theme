@@ -14,9 +14,11 @@ export function fileFailureStatus(content: Content | undefined): ToolFailureStat
 /** Native Bash appends a final diagnostic after a blank separator. Inspect only its bounded tail. */
 export function bashFailureStatus(content: Content): ToolFailureStatus {
   const text = content.length === 1 && content[0]?.type === "text" ? content[0].text : undefined;
-  const tail = typeof text === "string" ? text.slice(-256) : "";
+  const tail = typeof text === "string" ? text.slice(-320) : "";
   if (/(?:^|\n\n)Command aborted$/u.test(tail)) return "interrupted";
-  if (/(?:^|\n\n)Command timed out after \d+(?:\.\d+)? seconds$/u.test(tail)) return "timed_out";
+  if (/(?:^|\n\n)Command timed out after \d+(?:\.\d+)? seconds(?:\. The shell exited with code -?\d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.)?$/u.test(tail)) {
+    return "timed_out";
+  }
   return "failed";
 }
 

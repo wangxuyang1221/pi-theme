@@ -85,7 +85,7 @@ The default Read and Bash tools read Pi's global settings and trusted project `.
 
 ## Upgrading
 
-After pulling changes, run `pnpm run build` (or `pnpm run build:<plugin>` for the installed plugin) and restart Pi. If an older installation referenced the repository root via `pi install "$PWD"`, run `pi remove "$PWD"` first and install the desired plugins from the table above.
+After pulling changes, run `pnpm run build` (or `pnpm run build:<plugin>` for the installed plugin) and restart Pi. If an older installation referenced the repository root via `pi install "$PWD"`, run `pi remove "$PWD"` first and install the desired plugins from the table above. If you previously added `"-builtin:mcp"` to Pi's `extensions` setting for an older extension, remove that entry to restore Pi's built-in `/mcp`.
 
 ## Development
 
