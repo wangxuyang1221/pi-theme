@@ -199,7 +199,7 @@ function renderBashMember(
       }
     }
 
-    if (parsed.lines.length === 0) {
+    if (parsed.lines.length === 0 && !parsed.fullOutputPath && !parsed.fullOutputError) {
       if (member.status !== "running" && member.status !== "pending") {
         out.push(fitText(`${rail}${paint.fg("dim", "(no output)")}`, width, { ellipsis: "…" }));
       }
@@ -211,6 +211,9 @@ function renderBashMember(
       const tail = parsed.lines.slice(-COLLAPSED_TAIL_LINES);
       for (const line of tail) {
         out.push(fitText(`${rail}${paint.fg("toolOutput", line)}`, width, { ellipsis: "…" }));
+      }
+      if (parsed.lines.length === 0) {
+        appendBashFooterNotices(out, parsed, paint, width, rail, bodyRoom);
       }
     } else {
       const rows = expandedShellRows(activeStream(member), parsed.lines, width,

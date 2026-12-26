@@ -1511,6 +1511,31 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
     assert.ok(expandedPlain.replace(/\n\s*│ /g, " ").includes("background processes it started kept writing output"), expandedPlain);
     assert.ok(expandedPlain.includes("full output: /tmp/bg-timeout.log"), expandedPlain);
 
+    // Truncated Bash output whose kept tail is all blank lines still surfaces full-output path / save-error once.
+    for (const [blankTailRaw, expectedNotice] of [
+      ["\n\n\n\n[Showing lines 2001-4000 of 4000. Full output: /tmp/blank-tail.log]", "full output: /tmp/blank-tail.log"],
+      ["\n\n\n\n[Showing lines 2001-4000 of 4000. Could not save the full output: EACCES]", "full output could not be saved: EACCES"],
+    ] as const) {
+      const blankMember: BashMember = {
+        id: `bash-blank-${expectedNotice.slice(0, 12)}`,
+        cache: cache.scope(),
+        group: { members: [] },
+        command: "printf 'header\\n'; yes '' | head -n 4000",
+        commandRevision: 1,
+        outputRevision: 1,
+        status: "completed",
+        content: [{ type: "text", text: blankTailRaw }],
+      };
+      blankMember.group.members.push(blankMember);
+      for (const expanded of [false, true]) {
+        const plain = renderAntigravityBashGroup(blankMember.group, expanded, theme, 120, "ctrl+o")
+          .map(stripTerminalSequences)
+          .join("\n");
+        assert.equal(plain.split(expectedNotice).length - 1, 1, `expanded=${expanded}: ${plain}`);
+        assert.equal(plain.includes("(no output)"), false, `expanded=${expanded}: ${plain}`);
+      }
+    }
+
     // Direct (collapsed & expanded) and nested PowerShell renderers keep parsed full-output path and save-error notices.
     let psRenderer: ReturnType<Parameters<ExtensionAPI["registerToolRenderer"]>[0]> | undefined;
     registerAntigravityToolRenderers(
