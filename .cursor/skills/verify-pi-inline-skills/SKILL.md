@@ -1,6 +1,6 @@
 ---
 name: verify-pi-inline-skills
-description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi 1.11.0 alone and with codex-ui / claude-code-ui / antigravity-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or theme-specific skill rendering and editor bridges."
+description: "Verify the inline-skills Pi plugin ($skill autocomplete, multi-skill injection, transcript card, /inline-skills config, duplicate install) on stock Pi alone and with codex-ui / claude-code-ui / antigravity-ui in both load orders, through a real PTY in regular and fullscreen TUI. Use after changing extensions/inline-skills, shared/ui/skill-mentions.ts or theme-specific skill rendering and editor bridges."
 ---
 
 # Verify Pi Inline Skills
@@ -22,7 +22,7 @@ pnpm run build
 "${PI_PYTHON:-python3}" -c "import sys; sys.path.insert(0, '.cursor/skills/verify-pi-inline-skills/scripts'); import json, inline_journey as j; print(json.dumps(j.doctor_payload(j.PACKAGES), indent=2))"
 ```
 
-只读检查会核对 Pi 宿主四个包的版本是否均为锁定的 `1.11.0`、四个插件的构建文件是否齐全，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`，安装时按 `filesSha256` 逐项比对解包后的入口、运行时、分块、包元数据及主题。任何异常先看 Doctor，再从干净配置重跑。
+只读检查会核对 Pi 宿主四个包的版本是否均与仓库锁定版本一致、四个插件的构建文件是否齐全，以及 manifest 中扩展与主题入口是否符合预期（inline-skills 没有主题）。驱动在安装和每次启动前把所选插件的检查结果写入证据目录的 `doctor-*.json`，安装时按 `filesSha256` 逐项比对解包后的入口、运行时、分块、包元数据及主题。任何异常先看 Doctor，再从干净配置重跑。
 
 ## Drive
 
