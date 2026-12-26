@@ -4,10 +4,25 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
-import { assertSafePublishedPath } from "./package-paths.mjs";
 import { loadPluginRegistry } from "./plugins.mjs";
 
 const defaultRoot = fileURLToPath(new URL("..", import.meta.url));
+const forbiddenPublishedDirNames = new Set([
+  "__tests__", "test", "tests", "fixture", "fixtures", "log", "logs",
+]);
+
+/** Reject test fixtures and logs regardless of their parent directory. */
+function assertSafePublishedPath(relativePath) {
+  const normalized = relativePath.replaceAll("\\", "/");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.some(segment => forbiddenPublishedDirNames.has(segment.toLowerCase()))) {
+    throw new Error(`Test fixture or log path must not be published: ${normalized}`);
+  }
+  const basename = segments.at(-1) ?? "";
+  if (/\.(?:log|jsonl|ndjson)(?:\.|$)/i.test(basename) || /(?:^|[._-])fixtures?(?:[._-]|$)/i.test(basename)) {
+    throw new Error(`Test fixture or log file must not be published: ${normalized}`);
+  }
+}
 
 async function expectedSourceExports(entryPath) {
   const probe = await esbuild.build({

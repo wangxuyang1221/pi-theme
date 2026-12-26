@@ -1,11 +1,8 @@
 import { hyperlink, type MarkdownTheme } from "@earendil-works/pi-tui";
-import {
-  placeKey,
-  type Hit,
-  type MarkdownListItemToken,
-  type MarkdownTableCellToken,
-  type MarkdownToken,
-  type Reference,
+import type {
+  MarkdownListItemToken,
+  MarkdownTableCellToken,
+  MarkdownToken,
 } from "./model.js";
 
 const EXTERNAL_SCHEME_RE = /^(?:https?|mailto):/i;
@@ -26,44 +23,6 @@ export interface DecorationLinks {
    * - `undefined`: invalid/missing/unsafe local link (render as unlinked text)
    */
   readonly local: ReadonlyMap<string, string | undefined>;
-}
-
-function refKey(ref: Reference): string {
-  return `${ref.origin}\0${ref.raw}\0${ref.path}\0${placeKey(ref.place)}`;
-}
-
-/**
- * Align references parsed from the original un-trimmed Markdown body with hits parsed from
- * Pi's displayed token tree. Groups with mismatched occurrence counts are conservatively skipped
- * so transformed/synthetic constructs (e.g. trimmed leading-indent code or Mermaid diagrams)
- * never acquire spurious file links.
- */
-export function pairSourceAndDisplay(
-  source: readonly Reference[],
-  displayed: readonly Hit[],
-): readonly Hit[] {
-  const sourceCounts = new Map<string, number>();
-  for (const ref of source) {
-    const key = refKey(ref);
-    sourceCounts.set(key, (sourceCounts.get(key) ?? 0) + 1);
-  }
-
-  const displayCounts = new Map<string, number>();
-  for (const hit of displayed) {
-    const key = refKey(hit.ref);
-    displayCounts.set(key, (displayCounts.get(key) ?? 0) + 1);
-  }
-
-  const paired: Hit[] = [];
-  for (const hit of displayed) {
-    const key = refKey(hit.ref);
-    const sCount = sourceCounts.get(key) ?? 0;
-    const dCount = displayCounts.get(key) ?? 0;
-    if (sCount > 0 && sCount === dCount) {
-      paired.push(hit);
-    }
-  }
-  return paired;
 }
 
 function applyLeafRanges(text: string, ranges: readonly LeafRange[]): string {
@@ -95,7 +54,7 @@ function decorateTokenNode(token: MarkdownToken, links: DecorationLinks): Markdo
     return decoratedText === token.text ? token : { ...token, text: decoratedText };
   }
 
-  // Never mutate link labels or code/html/image/latex blocks.
+  // Skip link labels (handled via resolveLink) and non-prose blocks.
   if (token.type === "link" || token.type === "code" || token.type === "html" || token.type === "image") {
     return token;
   }
@@ -193,19 +152,12 @@ function decorateTokenNode(token: MarkdownToken, links: DecorationLinks): Markdo
   };
 }
 
-/**
- * Produce a shallow structural copy of a top-level Markdown block token with OSC 8 hyperlinks
- * applied to matched plain/code leaves, without mutating Pi's cached token tree.
- */
+/** Copy-on-write OSC 8 decoration so Pi's cached token tree is never mutated. */
 export function decorateBlock(block: MarkdownToken, links: DecorationLinks): MarkdownToken {
   return decorateTokenNode(block, links);
 }
 
-/**
- * Build a `MarkdownTheme["resolveLink"]` function that:
- * - delegates external `http:`, `https:`, `mailto:` links unchanged to the host resolver
- * - routes all local links strictly through `links.local`, never falling back to Pi's permissive `resolveLinkUrl`
- */
+/** Route all local links strictly through `links.local`, never falling back to Pi's permissive `resolveLinkUrl`. */
 export function createLinkResolver(
   links: DecorationLinks,
   previous: MarkdownTheme["resolveLink"],

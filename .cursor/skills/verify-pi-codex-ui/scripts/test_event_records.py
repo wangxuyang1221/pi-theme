@@ -59,20 +59,26 @@ class EventRecordsTest(unittest.TestCase):
 
     def test_live_event_ledgers_are_not_read_directly(self):
         def event_path(node):
-            return any(isinstance(part, ast.Constant) and part.value == "events.jsonl" for part in ast.walk(node))
+            return any(isinstance(part, ast.Constant) and isinstance(part.value, str)
+                       and part.value.rsplit("/", 1)[-1] == "events.jsonl" for part in ast.walk(node))
 
+        skills = REPO / ".cursor/skills"
+        drivers = list(skills.glob("verify-pi-*/scripts/**/*.py"))
+        for plugin in json.loads((REPO / "config/plugins.json").read_text()):
+            suite = skills / ("verify-pi-" + plugin["name"])
+            self.assertTrue(any(path.is_relative_to(suite) for path in drivers), f"No drivers scanned for {suite}")
         paths = [
-            *SCRIPTS.glob("*.py"),
-            *(REPO / ".cursor/skills/verify-pi-claude-code-ui/scripts").glob("*.py"),
-            *(REPO / ".cursor/skills/verify-pi-inline-skills/scripts").glob("*.py"),
+            *drivers,
             *(REPO / "test-support/terminal").glob("*.py"),
             *WORKING_FIXTURE.glob("*.py"),
             REPO / "scripts/working-pty.py",
         ]
+        exempt = {Path(__file__).resolve(), REPO / "test-support/terminal/live_event_records.py",
+                  WORKING_FIXTURE / "test_pty_observations.py"}
         for path in paths:
-            if path.name in {"live_event_records.py", "test_event_records.py", "test_pty_observations.py"}:
+            if path in exempt:
                 continue
-            with self.subTest(consumer=path.name):
+            with self.subTest(consumer=str(path.relative_to(REPO))):
                 tree = ast.parse(path.read_text())
                 event_paths = {
                     target.id
@@ -90,4 +96,4 @@ class EventRecordsTest(unittest.TestCase):
                     if receiver is None:
                         continue
                     self.assertFalse(event_path(receiver) or isinstance(receiver, ast.Name) and receiver.id in event_paths,
-                                     f"{path.name}:{call.lineno} must read live event records with read_records")
+                                     f"{path.relative_to(REPO)}:{call.lineno} must read live event records with read_records")

@@ -143,8 +143,8 @@ describe("shared service-tier badge formatting and NO_COLOR hygiene", () => {
   });
 });
 
-describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache invalidation", () => {
-  test("Standard tier renders byte-identically to no-speed baseline on both CodexFooter and ClaudeFooter", () => {
+describe("Themed footer speed badge layout, widths, and cache invalidation", () => {
+  test("Standard tier renders byte-identically to no-speed baseline across all themed footers", () => {
     const codexTheme = loadCustomTheme(CODEX_PALETTE);
     const codexBaseline = new CodexFooter(makeFooterOptions(undefined, () => codexTheme));
     const codexNoSpeed = new CodexFooter({ ...makeFooterOptions(undefined, () => codexTheme), getSpeed: undefined });
@@ -236,7 +236,7 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
     }
   });
 
-  test("invalidates mounted CodexFooter and ClaudeFooter caches when warning/text tokens or NO_COLOR change", () => {
+  test("invalidates mounted themed footer caches when warning/text tokens or NO_COLOR change", () => {
     let activeCodexTheme = loadCustomTheme(CODEX_PALETTE, { warning: "#ffaa00", text: "#eeeeee" });
     const mountedCodex = new CodexFooter(
       makeFooterOptions({ tier: "ultrafast", iconStyle: "nf-md" }, () => activeCodexTheme),
@@ -301,7 +301,7 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
     });
   });
 
-  test("emits zero SGR sequences on every rendered footer line under NO_COLOR=1 (S9)", () => {
+  test("emits zero SGR sequences on every rendered footer line under NO_COLOR=1", () => {
     const codexTheme = loadCustomTheme(CODEX_PALETTE);
     const claudeTheme = loadCustomTheme(CLAUDE_PALETTE);
     const agTheme = loadCustomTheme(ANTIGRAVITY_PALETTE);
@@ -348,7 +348,7 @@ describe("CodexFooter and ClaudeFooter speed badge layout, widths, and cache inv
     });
   });
 
-  test("prevents Stock Pi status-line truncation from splitting double bolt when another extension status occupies 43 cols (S10)", () => {
+  test("prevents Stock Pi status-line truncation from splitting double bolt when another extension status occupies 43 cols", () => {
     const width = 48;
     const badge = paintStockSpeedBadge("ultrafast", width, "unicode");
     assert.ok(badge);

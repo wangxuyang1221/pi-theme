@@ -149,7 +149,6 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     return out;
   }
 
-  // Structured discovery summaries (tool_search / list_mcp_resources / list_mcp_resource_templates)
   if (preview.summary) {
     const hint = !expanded && preview.items.length > 0 && expandKeys
       ? paint.fg("dim", ` (${expandKeys} to expand)`)
@@ -157,16 +156,18 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
     pushLine(`${paint.fg("muted", preview.summary)}${hint}`);
     if (expanded) {
       let emitted = 0;
+      let shownItems = 0;
       for (const item of preview.items) {
+        if (emitted >= maxExpandedVisual) break;
         for (const seg of wrapTextWithAnsiFast(item, contentWidth)) {
           if (emitted >= maxExpandedVisual) break;
           pushLine(paint.fg("toolOutput", seg));
           emitted++;
         }
-        if (emitted >= maxExpandedVisual) break;
+        shownItems++;
       }
-      if (preview.items.length > emitted) {
-        pushLine(paint.fg("dim", `… +${preview.items.length - emitted} more items`));
+      if (preview.items.length > shownItems) {
+        pushLine(paint.fg("dim", `… +${preview.items.length - shownItems} more items`));
       }
     }
   } else if (!preview.bodyText.trim()) {
@@ -206,7 +207,6 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
       }
     }
   } else {
-    // Expanded output
     if (surface === "transcript" && preview.kind === "mcp-call" && preview.argumentLines.length > 0) {
       pushLine(paint.fg("muted", "Arguments"));
       for (const argLine of preview.argumentLines) {
@@ -224,10 +224,12 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
         && preview.prettyJsonLines.length <= 400
         && preview.prettyJsonLines.every((l) => l.length <= MAX_HIGHLIGHT_LINE_CHARS);
       let styledLines: readonly string[] = preview.prettyJsonLines;
+      let highlighted = false;
       if (canHighlight) {
         try {
           styledLines = options.highlightJson?.(preview.prettyJsonLines)
             ?? highlightCode(preview.prettyJsonLines.join("\n"), "json");
+          highlighted = true;
         } catch {
           styledLines = preview.prettyJsonLines;
         }
@@ -238,7 +240,7 @@ export function renderRemotePreviewBody(options: RenderRemoteBodyOptions): strin
         for (const seg of chunks) {
           totalVisual++;
           if (emitted < maxExpandedVisual) {
-            pushLine(canHighlight ? seg : paint.fg("toolOutput", seg));
+            pushLine(highlighted ? seg : paint.fg("toolOutput", seg));
             emitted++;
           }
         }
@@ -308,7 +310,7 @@ interface SettledRemoteOutcome {
 const MAX_SETTLED_REMOTE_CALLS = 512;
 
 /**
- * Register display-only `renderShell: "self"` renderers for Pi 1.8.0's MCP tools,
+ * Register display-only `renderShell: "self"` renderers for Pi's MCP tools,
  * MCP resource tools, and `tool_search`. Never registers or wraps tool execution.
  */
 export function registerRemoteToolRenderers(
@@ -494,7 +496,7 @@ export function registerRemoteToolRenderers(
                 if (!scope) return highlight();
                 const slot = `remote-json\0${scope.identity(state)}`;
                 const key = [slot, revision, themeFp].join("\0");
-                return scope.linesForRevision?.(slot, revision, key, highlight) ?? scope.lines(key, highlight);
+                return scope.linesForRevision(slot, revision, key, highlight);
               },
             }),
             safeWidth,
@@ -517,9 +519,7 @@ export function registerRemoteToolRenderers(
             expandKeys,
             themeFp,
           ].join("\0");
-          return scope.linesForRevision
-            ? scope.linesForRevision(`remote\0${stateId}`, revision, layoutKey, compute)
-            : scope.lines(layoutKey, compute);
+          return scope.linesForRevision(`remote\0${stateId}`, revision, layoutKey, compute);
         }, { linesAlreadyFit: true });
         return comp;
       },

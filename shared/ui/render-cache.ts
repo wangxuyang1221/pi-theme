@@ -85,7 +85,7 @@ export interface RenderCacheScope {
   identity(source: object): number;
   lines(key: string, compute: () => string[]): string[];
   /** Retain variants for one active revision per slot and evict superseded revisions immediately. */
-  linesForRevision?(slot: string, revision: number, key: string, compute: () => string[]): string[];
+  linesForRevision(slot: string, revision: number, key: string, compute: () => string[]): string[];
   prefix(key: string, length: number, compute: (index: number) => string): string[];
   count(key: string, compute: () => number): number;
 }

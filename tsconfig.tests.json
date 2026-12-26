@@ -1,14 +1,10 @@
 {
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
-    "noEmit": true,
-    "declaration": false,
-    "declarationMap": false,
     "lib": ["ES2024"],
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
-    "allowJs": true,
-    "checkJs": false
+    "allowJs": true
   },
   "include": ["extensions/**/__tests__/**/*.ts", "test-support/**/*.ts", ".cursor/skills/**/scripts/*.ts"],
   "exclude": ["node_modules", "extensions/**/dist"]

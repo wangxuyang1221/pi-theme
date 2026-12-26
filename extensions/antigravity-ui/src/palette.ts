@@ -1,10 +1,11 @@
 import type { Theme, ThemeBg, ThemeColor } from "@earendil-works/pi-coding-agent";
 import { backgroundAnsi, foregroundAnsi, rgbColor } from "@earendil-works/pi-tui";
 import { fitToWidth, type FitToWidthOptions } from "../../../shared/ui/layout.js";
-import { isNoColorEnv } from "../../../shared/ui/service-tier.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
+import { colorModeOf, type ColorMode } from "../../../shared/ui/theme-fingerprint.js";
 
+export { colorModeOf, isNoColor, type ColorMode };
 export type RgbTuple = readonly [number, number, number];
-export type ColorMode = "truecolor" | "256color";
 
 const SGR_RE = /\x1b\[[0-9;]*m/g;
 
@@ -37,18 +38,8 @@ export const AG_PRISM = {
 
 export type PrismColorKey = keyof typeof AG_PRISM;
 
-export function isNoColor(): boolean {
-  return isNoColorEnv();
-}
-
 export function isReducedMotion(): boolean {
   return process.env.ANTIGRAVITY_REDUCED_MOTION === "1" || process.env.REDUCED_MOTION === "1";
-}
-
-export function colorModeOf(theme: Theme): ColorMode {
-  return typeof theme.getColorMode === "function" && theme.getColorMode() === "256color"
-    ? "256color"
-    : "truecolor";
 }
 
 export function rgbFg(rgb: RgbTuple, text: string, mode: ColorMode, noColor = isNoColor()): string {

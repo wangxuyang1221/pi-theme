@@ -12,6 +12,7 @@ import { ToolRenderCache } from "../../../shared/ui/render-cache.js";
 import { getSpeedIcon } from "../../../shared/ui/service-tier.js";
 import { withEnv } from "../../../test-support/env.js";
 import antigravityUiExtension, { ANTIGRAVITY_THEME_NAME } from "../src/index.js";
+import { parseBashOutput } from "../src/bash-layout.js";
 import {
   composeDivider,
   renderHorizonBottomDivider,
@@ -201,6 +202,31 @@ describe("antigravity-ui divider, editor, and cursor/mouse invariants", () => {
     assert.ok(stripTerminalSequences(emptyLines[0]!).includes("thinking ▰▰▰▰▰▰ max"));
     assert.ok(stripTerminalSequences(emptyLines[emptyLines.length - 1]!).includes("◑ 58% · 116k"));
     assert.ok(stripTerminalSequences(emptyLines[1]!).includes("> Ask anything"));
+
+    editor.setText("abcdef");
+    editor.focused = true;
+    const focusedLines = editor.render(100);
+    assert.ok(focusedLines.some((line) => line.includes("\x1b_pi:c\x07")), "focused editor must preserve Pi cursor APC marker");
+    const click = (x: number) => {
+      editor.handleMouse({
+        type: "click",
+        button: "left",
+        x,
+        y: 1,
+        screenX: x,
+        screenY: 1,
+        width: 100,
+        height: focusedLines.length,
+        shift: false,
+        ctrl: false,
+        alt: false,
+      });
+    };
+    // Prompt gutter is " > " (3 columns), so screen x=5 lands on col 2 ("c").
+    click(5);
+    assert.equal(editor.getCursor().col, 2);
+    click(3);
+    assert.equal(editor.getCursor().col, 0);
 
     // Verify !! shell draft detection and amber divider badge + amber `>` prompt.
     editor.setText("!!git status");
@@ -657,7 +683,7 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
     assert.ok(partialHeading.includes(theme.fg("warning", "▸")));
     assert.equal(stripTerminalSequences(partialHeading).includes("⊘"), false);
 
-    // Wide inspector scrolls the left call list to keep selected call visible (S1).
+    // Wide inspector scrolls the left call list to keep the selected call visible.
     const manyCalls = Array.from({ length: 20 }, (_, i) => ({
       id: `c-${i + 1}`,
       parentId: "p",
@@ -688,7 +714,7 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
     ).map(stripTerminalSequences).join("\n");
     assert.match(wideFrame, /▸ tool_16/);
 
-    // Read separates host continuation notices from source line counts and expanded numbering (S2).
+    // Read separates host continuation notices from source line counts and expanded numbering.
     const cache = new ToolRenderCache();
     const member1: any = {
       id: "r1",
@@ -726,7 +752,7 @@ describe("antigravity-ui footer, working, markdown, and tool cache contracts", (
     assert.match(readBig, /… \+5 lines/);
     assert.match(readBig, /\[55 more lines in file\. Use offset=46 to continue\.\]/);
 
-    // Preserve a real trailing blank line within a bounded offset/limit slice (S3).
+    // Preserve a real trailing blank line within a bounded offset/limit slice.
     const memberBlankTail: any = {
       id: "r-blank",
       cache: cache.scope(),
@@ -1429,5 +1455,31 @@ describe("antigravity-ui skill UI (Prism Thread menu & Loaded card + A1 mention,
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("parseBashOutput strips Pi save-error and last-line-partial footers and writeHeading error fits narrow width", () => {
+    const theme = themeModule.loadThemeFromPath(THEME_PATH, "truecolor");
+    const linesFooter = parseBashOutput(
+      "ok\n\n[Showing lines 4-6 of 6. Could not save the full output: EACCES: denied]\n\nCommand exited with code 7",
+    );
+    assert.deepEqual(linesFooter.lines, ["ok"]);
+    assert.equal(linesFooter.exitCode, 7);
+    assert.equal(linesFooter.fullOutputError, "EACCES: denied");
+
+    const partialFooter = parseBashOutput(
+      "chunk\n\n[Showing last 50.0KB of line 1 (line is 80.0KB). Could not save the full output: ENOSPC]\n\nCommand exited with code 2",
+    );
+    assert.deepEqual(partialFooter.lines, ["chunk"]);
+    assert.equal(partialFooter.exitCode, 2);
+    assert.equal(partialFooter.fullOutputError, "ENOSPC");
+
+    const narrowErrHeading = antigravityTools.writeHeading(
+      { status: "error", failureStatus: "failed" },
+      "very/long/nested/path/to/some-file-name.ts",
+      theme,
+      24,
+      true,
+    );
+    assert.ok(visibleWidth(narrowErrHeading) <= 24, `expected <= 24, got ${visibleWidth(narrowErrHeading)}`);
   });
 });

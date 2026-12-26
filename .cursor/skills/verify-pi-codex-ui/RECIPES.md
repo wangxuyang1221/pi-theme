@@ -11,11 +11,11 @@ pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs journey code
 pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui --recipe .cursor/skills/verify-pi-codex-ui/recipes/codemode.json
 ```
 
-`journey` 自动执行动作并退出；`tui` 执行动作后交给操作员，最终输入 `/quit`。两者成功都要求人工按 feature 条件审查，并写 verdict.md。进程退出码只表示动作及显式断言完成。
+`journey` 自动执行动作并退出；`tui` 执行动作后交给操作员，最终输入 `/quit`。退出码只表示动作及显式断言完成。两者都要按[证据规则](features/README.md#proof-rules)复核快照和文件，再报告结果。
 
 ### Codemode evidence
 
-审查 `collapsed`、`expanded` 两帧中的 `• Codemode · Script completed`。标题在两帧中保持一致，按 F3 后可见 Bash 子调用的 `CLI-BASH` 输出。屏幕条件会等宿主完成当前同步帧。检查 `/inspect` 三页中选中的调用、脚本源码、返回给模型的输出，再读回归档中的 `input.txt` 与 `output.txt`。
+审查 `collapsed`、`expanded` 两帧中的 `• Codemode · Script completed`。标题在两帧中保持一致，折叠标题中的 `printf CLI-BASH` 是命令。按 F3 后应另见 Bash 子调用输出 `└ CLI-BASH`、Edit 的 `(+1 -1)` 和 Write 的 `(+1 -0)`。屏幕条件会等宿主完成当前同步帧。检查 `/inspect` 三页中选中的调用、脚本源码、返回给模型的输出，再读回归档中的 `input.txt` 与 `output.txt`。
 
 ## Launch configuration
 

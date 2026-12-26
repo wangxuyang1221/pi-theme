@@ -270,10 +270,6 @@ export function registerCodexTools(pi: ExtensionAPI, factories?: ToolFactories, 
   return registerTools(codexTools, pi, factories, services);
 }
 
-// ============================================================================
-// Generic Exploring & PowerShell Tool Renderers (grep, find, ls, powershell)
-// ============================================================================
-
 /** Renderers fit each row to the inner width before adding the left output padding. */
 function updateFittedLines(
   lastComponent: Component | undefined,
@@ -423,12 +419,15 @@ function createPowerShellToolRenderer(getKeybindings: () => KeybindingsManager |
       const verb = !settled ? "Running" : context.isError ? "Failed" : "Ran";
       const cmd = typeof record.command === "string" ? cleanInlineText(record.command) : "…";
       let styledCmd = theme.fg("text", cmd);
-      try {
-        const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
-        const first = highlightCode(cmd, "powershell")[0] ?? cmd;
-        styledCmd = textFg ? paintForeground(first, textFg) : first;
-      } catch {
-        // Keep plain command text on unsupported grammar.
+      const noColor = process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "";
+      if (!noColor && cmd.length <= 4096) {
+        try {
+          const textFg = typeof theme.getFgAnsi === "function" ? theme.getFgAnsi("text") : "";
+          const first = highlightCode(cmd, "powershell")[0] ?? cmd;
+          styledCmd = textFg ? paintForeground(first, textFg) : first;
+        } catch {
+          // Keep plain command text on unsupported grammar.
+        }
       }
       const heading = `${marker} ${theme.bold(theme.fg("toolTitle", verb))} ${styledCmd}`;
       return updateFittedLines(context.lastComponent, outputPad, (inner) => {

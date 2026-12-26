@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, isAbsolute, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import {
   err,
   ok,
@@ -40,9 +40,6 @@ function sameActivation(a: Activation, b: Activation): boolean {
   return false;
 }
 
-/**
- * Build the platform OS URL-opener invocation without ever invoking a shell.
- */
 export function systemInvocation(
   url: string,
   platform: NodeJS.Platform = process.platform,
@@ -72,16 +69,13 @@ export function invocationForAction(
   if (action.kind === "uri") {
     return systemInvocation(action.url, platform, env);
   }
-  const cwd = platform === "win32"
-    ? (win32.isAbsolute(action.exe) ? win32.dirname(action.exe) : (env.SystemRoot || "C:\\Windows"))
-    : (isAbsolute(action.exe) ? dirname(action.exe) : "/");
+  const pathApi = platform === "win32" ? win32 : posix;
+  const cwd = pathApi.isAbsolute(action.exe)
+    ? pathApi.dirname(action.exe)
+    : (platform === "win32" ? (env.SystemRoot || "C:\\Windows") : "/");
   return ok({ exe: action.exe, argv: action.argv, cwd });
 }
 
-/**
- * Spawn an editor or OS launcher detached with `shell: false`, reporting immediate spawn errors
- * or fast non-zero exits without holding the Pi event loop alive.
- */
 export function spawnDetached(call: Invocation): Promise<Result<void>> {
   return new Promise<Result<void>>((resolve) => {
     let settled = false;
@@ -135,9 +129,6 @@ export function spawnDetached(call: Invocation): Promise<Result<void>> {
   });
 }
 
-/**
- * Revalidate target identity, safety classification, config revision, and session liveness before spawning.
- */
 export async function activatePlan(selected: OpenPlan, actions: ActivateActions): Promise<Result<void>> {
   if (!actions.current() || actions.signal.aborted) {
     return err("stale", "Session state changed before opening");

@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-为 [Pi Coding Agent](https://github.com/earendil-works/pi) 提供三个可独立安装的终端界面插件。每个插件自带布局和配色。
+为 [Pi Coding Agent](https://github.com/earendil-works/pi) 提供 3 个可独立安装的终端界面插件（自带布局与配色）与 3 个无主题伴生功能插件（`inline-skills`、`fast-mode`、`file-opener`）。
 
 ## Requirements
 
@@ -10,7 +10,6 @@
 - Node.js `>=22.19.0`，pnpm `11.9.0`。
 - Pi `1.11.0`。开发依赖与 peer dependencies 均固定为此版本，其他版本需另行验证。通过本地目录安装时请同时用 `pi --version` 核对实际启动的宿主版本。
 - 建议使用支持 24-bit color 的终端。在 GNU `screen` 下，Pi `1.11.0` 默认回退到 256 色；如需启用真彩色，请显式设置 `PI_TRUE_COLOR=1` 或 `terminal.trueColor`。
-- 若用户在 `models.json` 中手写了 OpenRouter chat-completions 图片模型，升级到 Pi `1.8.0` 或更高版本时须按上游说明将 `"api": "openrouter-images"` 改为 `"openrouter-chat-images"`（`openrouter-images` 现指向 `POST /images`）。
 
 ## Install
 
@@ -23,7 +22,7 @@ pnpm install --frozen-lockfile --ignore-scripts
 pnpm run build
 ```
 
-| Plugin | Theme | 在仓库根目录执行安装 |
+| Plugin | Theme | Install |
 | --- | --- | --- |
 | Codex UI | `codex-pi` | `pi install "$PWD/extensions/codex-ui"` |
 | Claude Code UI | `claude-code` | `pi install "$PWD/extensions/claude-code-ui"` |
@@ -76,17 +75,17 @@ pnpm run build
 - 直接 MCP 工具（`mcp__<server>__<tool>`）按 `• Calling / Called / Failed / Interrupted / Timed out <server>/<tool>` 与 5 个视觉行折叠预览渲染（敏感参数脱敏，展开支持 JSON 格式化高亮）；MCP 资源工具（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`）与 `tool_search` 归入 `• Exploring / Explored` 结构化摘要。
 - codemode 遵循当前主题皮肤显示嵌套调用树（支持嵌套 `read`/`bash`/`edit`/`write`/`grep`/`find`/`ls`/`powershell`、MCP 与 `models.*` 费用展示，并支持 Pi HTML 导出）。`/inspect` 可切换 Calls、Script（JS 语法高亮）和 Output，分别检查子调用与父脚本输出。重启后只能恢复宿主保存的信息，缺失详情会明确标注。
 
+### Shared behavior
+
 普通回复与用户消息均沿用原生 Markdown 顶层块排版（不添加外层列表缩进）。显示转换不修改会话原文或模型上下文。`/copy` 复制回复正文；终端选择复制保留显示出的原生排版与换行。
 
 所有消息与自绘工具（Read、Bash、Edit、Write、codemode）均遵循 Pi 的 `Output padding` 设置（默认 `1`），保持统一左右边距；若希望贴边显示，可在 `/settings` 中将 `Output padding` 设为 `0`。主题只控制终端单元格颜色，字体、窗口透明度和模糊效果由终端配置决定。
 
-默认 Read 和 Bash 读取 Pi 全局设置及受信任项目的 `.pi/settings.json`，保留 `shellCommandPrefix`、`shellPath` 和 `images.autoResize`。配置损坏或不可读时，这两个工具拒绝执行并提示修复；修复后用 `/reload` 或重启刷新配置。SDK 自定义配置与执行器的接入参数见 [codex-ui 入口](extensions/codex-ui/src/index.ts)。
+默认 Read 和 Bash 读取 Pi 全局设置及受信任项目的 `.pi/settings.json`，保留 `shellCommandPrefix`、`shellPath` 和 `images.autoResize`。配置损坏或不可读时，这两个工具拒绝执行并提示修复；修复后用 `/reload` 或重启刷新配置。SDK 自定义配置与执行器的接入参数见 [shared/ui/profile.ts](shared/ui/profile.ts)。
 
 ## Upgrading
 
-旧版通过 `pi install "$PWD"` 安装了整个仓库。升级时，在原仓库根目录运行 `pi remove "$PWD"`，然后按上表构建并安装所需插件，重启 Pi。原来使用 Claude 布局的用户请选择 `claude-code-ui`。
-
-从多扩展版本升级时，重新构建并重启 Pi。若曾为旧版 MCP 扩展在 Pi 设置的 `extensions` 中添加 `"-builtin:mcp"`，移除该项即可恢复 Pi 内置 MCP。需要旧扩展处理的会话可用升级前的版本继续。
+更新仓库源码后重新运行 `pnpm run build`（或对应插件的 `pnpm run build:<plugin>`）并重启 Pi 即可生效。若早年曾以仓库根目录直接执行 `pi install "$PWD"`，请先执行 `pi remove "$PWD"`，再按上表安装所需插件。
 
 ## Development
 

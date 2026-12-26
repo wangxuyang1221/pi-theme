@@ -29,7 +29,7 @@ export function elapsedLabel(elapsed: number): string {
   return `${Math.floor(total / 3600)}h ${String(Math.floor(total / 60) % 60).padStart(2, "0")}m ${seconds}s`;
 }
 
-/** Own both dynamic components and their single 80ms phase-aligned animation clock for this session. */
+/** Own both dynamic components and their single phase-aligned animation clock for this session. */
 export class WorkingSession {
   readonly activity: WorkingActivity;
   private timer: ReturnType<typeof setTimeout> | undefined;

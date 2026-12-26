@@ -1,5 +1,8 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
+import { isNoColor } from "./no-color.js";
+
+export { isNoColor as isNoColorEnv };
 
 export const SERVICE_TIER_PROBE = "pi-ext/service-tier/probe";
 export const SERVICE_TIER_ANNOUNCE = "pi-ext/service-tier/announce";
@@ -44,10 +47,6 @@ const ICON_GLYPHS: Record<SpeedIconStyle, Record<ActiveServiceTier, string>> = {
     ultrafast: "↯↯",
   },
 };
-
-export function isNoColorEnv(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-}
 
 export function normalizeIconStyle(value: unknown): SpeedIconStyle {
   return value === "unicode" ? "unicode" : DEFAULT_SPEED_ICON_STYLE;
@@ -108,7 +107,7 @@ export function paintThemedSpeedBadge(
 ): string {
   const badge = getSpeedBadgeVariants(tier, style)!;
   const label = variant === "wide" ? badge.wideLabel : variant === "compact" ? badge.compactLabel : "";
-  if (isNoColorEnv()) {
+  if (isNoColor()) {
     return `${badge.icon}${label}`;
   }
   const boltFg = theme.getFgAnsi("warning");
@@ -135,7 +134,7 @@ export function paintStockSpeedBadge(
   const minSafeWidth = visibleWidth(badge.narrow) + 3;
   if (width < minSafeWidth) return undefined;
   const label = width >= 80 ? badge.wideLabel : width >= 48 ? badge.compactLabel : "";
-  if (isNoColorEnv()) {
+  if (isNoColor()) {
     return `${badge.icon}${label}`;
   }
   return `\x1b[33m${badge.icon}\x1b[39m${label}`;
@@ -155,7 +154,7 @@ export function selectFittingSpeedVariant(
 
 /** Signature helper for footer theme caches that strictly avoids Theme calls under NO_COLOR. */
 export function speedBadgePaintSignature(theme: Theme): string {
-  if (isNoColorEnv()) return "nocolor";
+  if (isNoColor()) return "nocolor";
   if (typeof theme.getFgAnsi !== "function") return "";
   return `${theme.getFgAnsi("warning")}\0${theme.getFgAnsi("text")}`;
 }

@@ -1,7 +1,5 @@
 # Composer, footer and theme
 
-验证 codex-ui 的此组用户行为，以下每个 ID 都是独立验收项。
-
 ## Sub-features
 
 - `ui-header` 启动首行缩进两列，显示蓝色 `>_`、粗体 `pi` 和暗色版本号 `(v1.11.0)`。次行缩进五列，以暗色显示当前目录，长路径从中间省略。
@@ -23,28 +21,12 @@
 
 提交 prompt 后出现 Working 和速率；input 对话框等待、工具、retry、自动压缩及取消均通过实际宿主进入。
 
-## Driving it with Pi PTY and host fixtures
+## Drive
 
-运行前确认以下条件。
-
-- 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。
-- 普通 TUI 与 fullscreen 是不同入口。renderer 固定帧不能替代真实工具执行的文件副作用核验。
-
-1. 运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run codex-ui`。保存返回的 evidence 路径并核对退出码。
-2. 需要交互补充时，在工具 PTY 中运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，按上面的真实入口输入命令或按键。该会话使用离线 faux provider；仅支持配置和明示的 WRITE_PROOF 工具场景。需要特定模型响应、历史或网络的步骤按下方 Gotchas 报告前置条件，不把 faux 回复当该功能成功。
-3. 按 [正式旅程](../scripts/README.md#run) 运行 `cli.py regular` 与 `cli.py fullscreen`。隔离配置从单独安装 Codex UI 启动并验证默认界面。驱动通过原生设置菜单在 light 与 codex-pi 配色间切换，逐列断言输入行背景及草稿前景，在 40/80/140 列和原生 fork/resume 后复验，并核对 footer 中的模型、目录与 context。检查消息边距、Markdown 正文、引用和流式思考的单元格样式。默认 `1`、切换 `0`、切回 `1`、两个设置下缩至两列及恢复宽度的观察项见 [CLI coverage](../scripts/README.md#cli-coverage)。Markdown 通过 bracketed paste 进入真正模型请求与 session，同时保存 TUI 渲染画面。
-4. 按 [Working and lifecycle](working.md) 运行两种模式，在完整同步帧中检查项目符号与标签的亮度变化、12 列速率槽的边距，以及工具、取消和会话替换后的状态。
-5. 按 [Pi compatibility 旅程](../scripts/README.md#pi-compatibility) 核对全屏滚动条、主题加载与 `/copy` 回退。`ui-composer` 的像素与拖选、`ui-reply-markdown` 的系统 `/copy` 仍须执行 [人工边界](../scripts/README.md#manual-boundaries)。未执行时明确写出这些 ID 的自动通过部分及整体 unverified。
-6. 对照以下已有定向测试定位边界。它们是补充证据，不替代步骤 3、4 的动作、画面和副作用。
+1. 按 [正式旅程](../scripts/README.md#run) 运行 `cli.py regular` 与 `cli.py fullscreen`。在独立安装的启动帧核对标题、目录的列位置、颜色、占位文字及输入区留白。驱动通过原生设置菜单在 light 与 codex-pi 配色间切换，逐列断言输入行背景及草稿前景，在 40/80/140 列和原生 fork/resume 后复验，并核对 footer 中的模型、目录与 context。检查消息边距、Markdown 正文、引用和流式思考的单元格样式。默认 `1`、切换 `0`、切回 `1`、两个设置下缩至两列及恢复宽度的观察项见 [CLI coverage](../scripts/README.md#cli-coverage)。Markdown 通过 bracketed paste 进入真正模型请求与 session，同时保存 TUI 渲染画面。
+2. 按 [Working and lifecycle](working.md) 运行两种模式，在完整同步帧中检查项目符号与标签的亮度变化、12 列速率槽的边距，以及工具、取消和会话替换后的状态。
+3. 按 [Pi compatibility 旅程](../scripts/README.md#pi-compatibility) 核对全屏滚动条、主题加载与 `/copy` 回退。`ui-composer` 的像素与拖选、`ui-reply-markdown` 的系统 `/copy` 仍须执行 [人工边界](../scripts/README.md#manual-boundaries)。未执行时明确写出这些 ID 的自动通过部分及整体 unverified。
 
 ```bash
 pnpm test extensions/codex-ui/__tests__/components.test.ts extensions/codex-ui/__tests__/layout.test.ts extensions/codex-ui/__tests__/theme.test.ts extensions/codex-ui/__tests__/user-markdown.test.ts extensions/codex-ui/__tests__/reply-markdown.test.ts
 ```
-
-证据必须同时写明本次运行实际覆盖哪些 ID，以及剩余 ID 的状态。
-
-## Gotchas
-
-PTY 在启动时断言标题和目录的列位置、颜色、占位文字及输入区留白。终端拖选和物理像素的检查步骤见[人工边界](../scripts/README.md#manual-boundaries)。
-
-验收依据为 [layout.test.ts](../../../../extensions/codex-ui/__tests__/layout.test.ts)、[theme.test.ts](../../../../extensions/codex-ui/__tests__/theme.test.ts)、[user-markdown.test.ts](../../../../extensions/codex-ui/__tests__/user-markdown.test.ts)、[reply-markdown.test.ts](../../../../extensions/codex-ui/__tests__/reply-markdown.test.ts) 和 [仓库说明](../../../../README.md)。失败后先按 [driver 清理说明](../scripts/README.md#evidence-and-cleanup) 检查对应证据和进程，再启动下一次；证据不随 scratch 删除。

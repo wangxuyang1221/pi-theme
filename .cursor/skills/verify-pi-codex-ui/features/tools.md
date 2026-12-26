@@ -1,7 +1,5 @@
 # Read, Bash, Edit and Write display
 
-验证 codex-ui 的此组用户行为，以下每个 ID 都是独立验收项。
-
 ## Sub-features
 
 - `ui-tool-rendering`：工具使用各自的预览与展开规则，命令清单和补全提供 `/inspect`。
@@ -19,24 +17,15 @@
 
 模型 read/bash/edit/write；Ctrl+O；`/settings` 中切换 [Output padding](layout.md#sub-features)。
 
-## Driving it with Pi PTY and host fixtures
+## Drive
 
-运行前确认以下条件。
-
-- 已完成 [Launch 与 Doctor](../SKILL.md)，没有其他运行占用验证锁。
-- 普通 TUI 与 fullscreen 是不同入口。renderer 固定帧不能替代真实工具执行的文件副作用核验。
-
-1. 运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs run tool-status`。保存返回的 evidence 路径并核对退出码。
-2. 需要交互补充时，在工具 PTY 中运行 `pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/verify.mjs tui codex-ui`，按上面的真实入口输入命令或按键。该会话使用离线 faux provider；仅支持配置和明示的 WRITE_PROOF 工具场景。需要特定模型响应、历史或网络的步骤按下方 Gotchas 报告前置条件，不把 faux 回复当该功能成功。
-3. 运行工具状态 PTY 的 regular/fullscreen/restart 场景，覆盖 Read 分组、状态和颜色显示。再按 [正式旅程](../scripts/README.md#run) 运行 `cli.py regular/fullscreen`，检查命令清单保留 `/inspect`、输入 `/inspec` 按 Tab 能补全、输入 `/lowp` 按 Tab 不补全已删除命令；reload/new/fork/resume 后重复检查。工具旅程覆盖实际新建/覆盖/Edit。覆盖 360 行文件时保留 40 行，核对折叠标题的 `(+320 -320)`、红绿预览与 Ctrl+O 切换后末行的显隐，再用 `git apply -p0` 将工具结束事件中的补丁应用到原文件副本，逐字节比对写入结果。另验 4002 行导致 Diff unavailable、控制字符磁盘原字节、长/多行/截断 Bash、Ctrl+O 和独立 Bash 的真实 Esc。取消必须在宿主报告本次 Bash 的 BEGIN-CANCEL 输出后发生，且延后标记文件不存在。
-4. `ui-interrupted` 的 Write/Edit 分支按 [文件修改取消边界](../scripts/README.md#file-mutation-cancellation) 记录。宿主执行短时异步文件操作，没有阶段进度；Writing/Editing 标题不能用于判断写入前取消时机。已开始的文件操作可在 signal 取消后完成，已写内容不回滚。执行层测试和真实 Esc 命中该阶段是不同证据；本 skill 没有可靠的人工步骤保证后者。
-5. 按 [Pi compatibility 旅程](../scripts/README.md#pi-compatibility) 在普通和全屏 TUI 执行真实图片 Read、展开、TypeScript Edit/Write 和 Bash 截断。核对当前命令或 codemode 子调用的结束事件、对应工具卡片，以及临时目录恢复后保存的完整字节。以下已有定向测试补充步骤 3 的工具执行边界。
+1. 用[工具状态入口](../SKILL.md#drive)运行 `tool-status` 的 regular/fullscreen/restart 场景，覆盖 Read 分组、状态和颜色显示。按 [CLI coverage](../scripts/README.md#cli-coverage) 在两种模式下复查 `/inspect` 和 `/lowp` 的 Tab 行为及切换会话后的命令清单。工具旅程覆盖实际新建/覆盖/Edit。覆盖 360 行文件时保留 40 行，核对折叠标题的 `(+320 -320)`、红绿预览与 Ctrl+O 切换后末行的显隐，再用 `git apply -p0` 将工具结束事件中的补丁应用到原文件副本，逐字节比对写入结果。另验 4002 行导致 Diff unavailable、控制字符磁盘原字节、长/多行/截断 Bash、Ctrl+O 和独立 Bash 的真实 Esc。取消必须在宿主报告本次 Bash 的 BEGIN-CANCEL 输出后发生，且延后标记文件不存在。
+2. `ui-interrupted` 的 Write/Edit 分支按[文件修改取消边界](../scripts/README.md#file-mutation-cancellation)区分预先取消、已写入后的取消和真实 Esc 时机。
+3. 按 [Pi compatibility 旅程](../scripts/README.md#pi-compatibility) 在普通和全屏 TUI 执行真实图片 Read、展开、TypeScript Edit/Write 和 Bash 截断。核对当前命令或 codemode 子调用的结束事件、对应工具卡片，以及临时目录恢复后保存的完整字节。
 
 ```bash
 pnpm test extensions/codex-ui/__tests__/write-execution.test.ts extensions/codex-ui/__tests__/write-host-validation.test.ts extensions/codex-ui/__tests__/grouped-read.test.ts extensions/codex-ui/__tests__/grouped-bash.test.ts extensions/codex-ui/__tests__/diff-display-safety.test.ts
 ```
-
-证据必须同时写明本次运行实际覆盖哪些 ID，以及剩余 ID 的状态。
 
 `ui-output-padding` 的工具证据来自正式 CLI 旅程中的真实 Read、Bash、Edit、Write 和 codemode。检查展开后的标题列、正文相对缩进及宽度变化，并核对切换前后是同一批工具结果。步骤见 [CLI coverage](../scripts/README.md#cli-coverage)。
 
@@ -47,5 +36,3 @@ pnpm test extensions/codex-ui/__tests__/write-execution.test.ts extensions/codex
 在 48 列终端写入含超长行的文件，确认 diff 的行号后紧接 `+` 与新增正文，背景覆盖新增区域。折叠保留前三个显示行，再提示 `… +N lines (ctrl+o to expand)`。展开后比对行尾与实际多出的显示行数，分别验证单行文件和含两条超长行的四行文件。文件增删统计按源文件行数计算。
 
 工具卡片的静态状态标记与 Working 动画属于不同区域。held 工具期间分别核对卡片文案/颜色稳定和 Working 持续推进；整张屏幕不变不是工具状态的通过条件。
-
-验收依据为 [write-execution.test.ts](../../../../extensions/codex-ui/__tests__/write-execution.test.ts)、[write-host-validation.test.ts](../../../../extensions/codex-ui/__tests__/write-host-validation.test.ts)、[grouped-read.test.ts](../../../../extensions/codex-ui/__tests__/grouped-read.test.ts)、[grouped-bash.test.ts](../../../../extensions/codex-ui/__tests__/grouped-bash.test.ts)、[diff-display-safety.test.ts](../../../../extensions/codex-ui/__tests__/diff-display-safety.test.ts) 和 [仓库说明](../../../../README.md)。失败后先按 [driver 清理说明](../scripts/README.md#evidence-and-cleanup) 检查对应证据和进程，再启动下一次；证据不随 scratch 删除。

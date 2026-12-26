@@ -105,7 +105,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       if (!requestController) {
         const { RequestController: Controller } = loadDeferred();
         requestController = new Controller({
-          pi,
           catalog,
           getModelRegistry: () => activeCtx?.modelRegistry,
           getSelectedModel: () => activeCtx?.model,
@@ -136,7 +135,6 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
             }
           },
           getEpoch: () => sessionEpoch,
-          builtinProvidersLoader: options.builtinProvidersLoader,
         });
       }
       return requestController;
@@ -705,7 +703,7 @@ export function createFastModeExtension(options: FastModeExtensionOptions = {}) 
       notifySubscribers();
 
       uninstallInstalledProviders();
-      requestController?.uninstallAll();
+      requestController?.reset();
       catalog.dispose();
       if (!SESSION_REPLACEMENT_REASONS.has(String(event?.reason))) {
         catalogStore.clear();

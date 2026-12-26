@@ -29,12 +29,15 @@ def interrupt_owned_driver(signum, _frame):
 
 
 class PtyJourney:
-    def __init__(self, repo, mode, case_name, preflight):
+    def __init__(self, repo, mode, case_name, preflight, *, evidence_root=None, screen_cls=None, stream_cls=None):
         if mode not in ('regular', 'fullscreen'):
             raise ValueError(f'Unknown terminal mode: {mode}')
         self.preflight = preflight
         self.mode = mode
-        self.evidence = repo / '.tmp/test-results' / f'{case_name}-{mode}-{time.time_ns()}'
+        self._screen_cls = screen_cls or pyte.Screen
+        self._stream_cls = stream_cls or pyte.Stream
+        base_dir = Path(evidence_root) if evidence_root is not None else (repo / '.tmp/test-results')
+        self.evidence = base_dir / f'{case_name}-{mode}-{time.time_ns()}'
         self.evidence.mkdir(parents=True)
         self.root = Path(tempfile.mkdtemp(prefix='scratch-', dir=self.evidence))
         for name in ('home', 'agent', 'workspace', 'sessions', 'tmp', 'cache', 'config', 'data', 'state'):
@@ -113,8 +116,8 @@ class PtyJourney:
 
         self.processes.append({'pid': self.pid, 'command': args, 'doctor': preflight})
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack('HHHH', 60, 140, 0, 0))
-        self.screen = pyte.Screen(140, 60)
-        self.stream = pyte.Stream(self.screen)
+        self.screen = self._screen_cls(140, 60)
+        self.stream = self._stream_cls(self.screen)
         self.decoder = codecs.getincrementaldecoder('utf8')('replace')
         self.wait(lambda: any(event['type'] == 'themes' for event in self.records()[before:]), 'ready')
         self.settle(.5)
@@ -291,7 +294,7 @@ class PtyJourney:
             'passed': passed, 'mode': self.mode, 'installs': self.install_records, 'scratch': str(self.root),
             'scratchRemoved': not self.root.exists(), 'processes': self.processes, 'actions': self.actions,
             'assertions': self.assertions, 'screens': self.snapshots,
-            'layer': 'native CLI/PTy; offline model boundary; real tools/files/session',
+            'layer': 'native CLI/PTY; offline model boundary; real tools/files/session',
         }
         (self.evidence / 'journey.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2))
         print(json.dumps({'passed': passed, 'evidence': str(self.evidence)}))

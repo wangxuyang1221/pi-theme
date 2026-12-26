@@ -1,14 +1,14 @@
-import { relative, sep, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 import type { ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import {
   formatPlaceSuffix,
   placeKey,
+  type MarkdownToken,
   type OpenPlan,
   type Reference,
   type Result,
   type Scope,
 } from "./model.js";
-import { lexBody } from "./pi-markdown.js";
 import { collectReferences } from "./references.js";
 
 export interface LatestReply {
@@ -27,15 +27,13 @@ export interface PickerSessionBridge {
   readonly signal: AbortSignal;
   readonly isStreaming: boolean;
   readonly configStatusSummary: () => string;
+  lexBody(body: string): readonly MarkdownToken[];
   reloadConfig(): Promise<Result<string>>;
   prepareFresh(refs: readonly Reference[]): Promise<readonly Result<OpenPlan>[]>;
   open(plan: OpenPlan): Promise<void>;
 }
 
-/**
- * Find the most recent assistant message with at least one non-empty `text` block
- * from `sessionManager.buildContextEntries()` (matching InteractiveMode's visible transcript).
- */
+/** Read from `buildContextEntries()` to match InteractiveMode's visible transcript. */
 export function findLatestAssistantReply(
   sessionManager: ExtensionContext["sessionManager"],
 ): LatestReply | undefined {
@@ -75,11 +73,14 @@ export function findLatestAssistantReply(
   return undefined;
 }
 
-export function extractReplyReferences(bodies: readonly string[], platform: NodeJS.Platform): readonly Reference[] {
+function extractReplyReferences(
+  bodies: readonly string[],
+  platform: NodeJS.Platform,
+  lex: (body: string) => readonly MarkdownToken[],
+): readonly Reference[] {
   const refs: Reference[] = [];
   for (const body of bodies) {
-    const tokens = lexBody(body);
-    for (const hit of collectReferences(tokens, platform)) {
+    for (const hit of collectReferences(lex(body), platform)) {
       refs.push(hit.ref);
     }
   }
@@ -87,11 +88,11 @@ export function extractReplyReferences(bodies: readonly string[], platform: Node
 }
 
 export function formatDisplayPath(realPath: string, scope: Scope): string {
-  const pathApi = scope.platform === "win32" ? win32 : { relative, sep };
+  const pathApi = scope.platform === "win32" ? win32 : posix;
   const rel = pathApi.relative(scope.cwd, realPath);
   const insideCwd =
     rel === ""
-    || (rel !== ".." && !rel.startsWith(`..${pathApi.sep}`) && !(scope.platform === "win32" ? win32.isAbsolute(rel) : rel.startsWith("/")));
+    || (rel !== ".." && !rel.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(rel));
   if (insideCwd && rel) {
     return rel.split(pathApi.sep).join("/");
   }
@@ -101,7 +102,7 @@ export function formatDisplayPath(realPath: string, scope: Scope): string {
       homeRel !== ""
       && homeRel !== ".."
       && !homeRel.startsWith(`..${pathApi.sep}`)
-      && !(scope.platform === "win32" ? win32.isAbsolute(homeRel) : homeRel.startsWith("/"));
+      && !pathApi.isAbsolute(homeRel);
     if (insideHome) {
       return `~/${homeRel.split(pathApi.sep).join("/")}`;
     }
@@ -109,11 +110,6 @@ export function formatDisplayPath(realPath: string, scope: Scope): string {
   return realPath;
 }
 
-/**
- * Deduplicate validated plans preserving first-appearance order:
- * - Same canonical `(realPath, place)` merges into the first entry.
- * - If a file appears both with an explicit location (`:42`) and bare, drop the redundant bare entry.
- */
 export function buildPickerChoices(plans: readonly OpenPlan[], scope: Scope): readonly PickerChoice[] {
   const locatedRealPaths = new Set<string>();
   for (const plan of plans) {
@@ -189,7 +185,7 @@ export async function runOpenCommand(
     return;
   }
 
-  const refs = extractReplyReferences(reply.bodies, session.scope.platform);
+  const refs = extractReplyReferences(reply.bodies, session.scope.platform, (body) => session.lexBody(body));
   if (refs.length === 0) {
     ctx.ui.notify("No openable files in the latest reply.", "info");
     return;
@@ -233,7 +229,6 @@ export async function runOpenCommand(
   if (!selectedLabel) return;
   if (session.epoch !== startEpoch) return;
 
-  // Verify the latest reply has not changed while the picker was open.
   const currentReply = findLatestAssistantReply(ctx.sessionManager);
   if (!currentReply || currentReply.entryId !== reply.entryId) {
     ctx.ui.notify("Conversation changed; run /open again.", "info");

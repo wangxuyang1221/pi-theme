@@ -15,6 +15,8 @@ assert not (repo / ".tmp/verify-pi-codex-ui.lock").exists(), "Shared verificatio
 out.mkdir(parents=True, exist_ok=False)
 pid,fd=pty.fork()
 if pid==0:
+    if sys.prefix != sys.base_prefix:
+        os.environ['VIRTUAL_ENV'] = sys.prefix
     os.execvp('node',['node','.cursor/skills/verify-pi-codex-ui/scripts/verify.mjs',
                       'tui', 'codex-ui'])
 raw=bytearray(); summary_path=None; status=None; observed=[]

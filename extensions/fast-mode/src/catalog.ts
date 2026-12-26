@@ -832,7 +832,7 @@ export class CatalogManager {
     });
   }
 
-  /** Compatibility wrapper: ensure catalog is fresh (or trigger background refresh); returns confirmed tiers. */
+  /** Ensure the catalog is fresh (or trigger a background refresh) and return confirmed tiers. */
   async ensureCatalog(
     route: VerifiedSubscriptionRoute,
     options?: { force?: boolean; wait?: boolean },

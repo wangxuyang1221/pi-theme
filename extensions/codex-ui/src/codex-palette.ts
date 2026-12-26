@@ -7,7 +7,11 @@ import {
   rgbColor,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { isNoColor } from "../../../shared/ui/no-color.js";
+import { colorModeOf } from "../../../shared/ui/theme-fingerprint.js";
 import type { ToolStatus } from "../../../shared/ui/tool-status.js";
+
+export { colorModeOf, isNoColor };
 
 export type RgbTuple = readonly [number, number, number];
 
@@ -33,16 +37,6 @@ export const SUMMARY_SHIMMER_INTERVAL_MS = 4000;
 export const BULLET_SHIMMER_PERIOD_MS = 2000;
 export const BULLET_SHIMMER_STEPS = 21;
 export const BULLET_BLINK_MS = 600;
-
-const PROCESS_START_MS = Date.now();
-
-export function processElapsedMs(nowMs = Date.now()): number {
-  return Math.max(0, nowMs - PROCESS_START_MS);
-}
-
-export function isNoColor(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-}
 
 export function isReducedMotion(): boolean {
   return process.env.CODEX_REDUCED_MOTION === "1" || process.env.REDUCED_MOTION === "1";
@@ -77,10 +71,6 @@ export function canvasBgRgb(theme: Theme): RgbTuple {
  * 12% white blend on dark surfaces (#333336 on #18181b), 4% black blend on light (#f4f4f4 on #ffffff).
  * Decoupled from `selectedBg` so Pi's Tree/Session selectors keep their own selection tint.
  */
-export function colorModeOf(theme: Theme): "truecolor" | "256color" {
-  return typeof theme.getColorMode === "function" ? theme.getColorMode() : "truecolor";
-}
-
 export function composerSurfaceBgAnsi(theme: Theme): string {
   if (isNoColor()) return "";
   const bg = canvasBgRgb(theme);
@@ -127,7 +117,6 @@ export function paintMaxEffortFg(theme: Theme, text: string): string {
   return theme.fg("thinkingMax", text);
 }
 
-/** Codex CLI v0.172.0 Max effort prompt glyph color (effort_ignition.rs:105-120). */
 export function paintMaxEffortPrompt(theme: Theme, glyph = "›"): string {
   return theme.bold(paintMaxEffortFg(theme, glyph));
 }
@@ -219,7 +208,6 @@ export function diffBgAnsi(theme: Theme, kind: "added" | "removed"): string {
   return theme.getBgAnsi(kind === "added" ? "toolSuccessBg" : "toolErrorBg");
 }
 
-/** Unified Codex v0.172.0 bullet / patch-failure markers. */
 export function codexToolMarker(
   theme: Theme,
   status: ToolStatus,

@@ -103,6 +103,7 @@ test("expanded tree reuses cached output and invalidates on result eviction, wid
   // Width, cwd, expandHint, and diff background changes must miss the tree cache.
   assert.notEqual(presentation.tree(row, diffTheme, 100, true, "/repo-a", "ctrl+o"), first);
   assert.notEqual(presentation.tree(row, diffTheme, 120, true, "/repo-b", "ctrl+o"), first);
+  assert.notEqual(presentation.tree(row, diffTheme, 120, true, "/repo-a", "alt+o"), first);
   diffBg = "\x1b[48;5;28m";
   assert.notEqual(presentation.tree(row, diffTheme, 120, true, "/repo-a", "ctrl+o"), first);
   // Evicting results from another row or clearing ResultCache must invalidate cached expanded trees.
@@ -157,7 +158,6 @@ test("nested Bash reuses fullOutputError rendering across update-to-end transiti
   assert.match(tree, /Truncated capture · Could not save the full output: ENOTDIR: not a directory/);
   assert.doesNotMatch(tree, /\[Showing lines 1-10 of 3000/);
   assert.doesNotMatch(tree, /pi-bash-live\.log/);
-  // Unchanged sibling child cache stays intact.
   assert.equal(presentation.child(row.calls[0]!, 100, theme, "/repo"), siblingBefore);
 
   // Inspector Raw child output keeps the original unstripped child text.
@@ -242,4 +242,36 @@ test("truncated JSON preview redacts credentials in callLabel and parent duratio
   });
   assert.match(presentation.tree(row, theme, 120, true, "/repo", "ctrl+o").join("\n"), /1\.7s/);
   assert.match(presentation.detail(row, { tab: "Calls", selected: 0, scroll: 0 }, theme, 120, "/repo").join("\n"), /1\.7s/);
+});
+
+test("bounds codemode result and layout caches across large call counts and payloads", () => {
+  for (const count of [24, 256, 1024]) for (const outputBytes of [1024, 1024 * 1024]) {
+    const store = new CodemodeStore();
+    const payload = "output\n".repeat(Math.ceil(outputBytes / 7)).slice(0, outputBytes);
+    store.event({ type: "tool_execution_start", toolCallId: "p", toolName: "codemode", args: { code: "// workload" } });
+    for (let i = 0; i < count; i++) {
+      const event = { toolName: "fixture", toolCallId: `p/${i}`, parentToolCallId: "p" };
+      store.event({ ...event, type: "tool_execution_start", args: { path: `file-${i}.txt` } });
+      store.event({ ...event, type: "tool_execution_end", result: { content: [{ type: "text", text: payload }] } });
+    }
+    store.event({ type: "tool_execution_end", toolCallId: "p", toolName: "codemode", result: { content: [] } });
+    const row = store.latest()!;
+    assert.equal(row.calls.length, count);
+    let bodyPreparations = 0;
+    renderCodemodeTree(row, { theme, width: 120, expanded: false, child: () => { bodyPreparations++; return []; } });
+    assert.equal(bodyPreparations, 0);
+    const presentation = new CodemodePresentation(store, new Map(), codexTools);
+    presentation.tree(row, theme, 120, true, "/fixture", "ctrl+o");
+    presentation.tree(row, theme, 120, true, "/fixture", "ctrl+o");
+    const state = { tab: "Calls" as const, selected: count - 1, scroll: 0 };
+    const detail = presentation.detail(row, state, theme, 80, "/fixture");
+    assert.equal(presentation.detail(row, { ...state, scroll: 20 }, theme, 80, "/fixture"), detail);
+    assert.ok(store.results.bytes <= store.results.budget);
+    assert.ok(presentation.stats().layouts.chargedBytes <= presentation.stats().layouts.limitBytes);
+    store.clear();
+    presentation.clear();
+    assert.equal(store.results.bytes, 0);
+    assert.equal(store.size, 0);
+    assert.equal(presentation.stats().layouts.chargedBytes, 0);
+  }
 });

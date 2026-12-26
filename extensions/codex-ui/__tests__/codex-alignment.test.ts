@@ -78,6 +78,12 @@ test("shimmerBullet and summaryShimmer honor truecolor, 256color, reduced motion
   assert.equal(summaryShimmer("Working", 1100, truecolor, true), truecolor.fg("text", "Working"));
   assert.equal(summaryShimmer("Working", 1100, color256, false), color256.fg("dim", "Working"));
   assert.equal(summaryShimmer("مرحبا", 1100, truecolor, false), truecolor.fg("dim", "مرحبا"));
+
+  withEnv({ NO_COLOR: "1" }, () => {
+    assert.equal(shimmerBullet(0, truecolor, false, true), "•");
+    assert.equal(shimmerBullet(600, truecolor, false, true), "◦");
+    assert.equal(summaryShimmer("Working", 1100, truecolor, false), truecolor.fg("dim", "Working"));
+  });
 });
 
 test("CodexEditor uses gold prompt and software cursor only on max thinking level and soft red bash prompt preserving literal !", () => {
@@ -286,7 +292,7 @@ test("registerCodexGenericToolRenderers styles grep, find, ls, and powershell in
   ).render(80).map(stripTerminalSequences);
   assert.deepEqual(psRes, ["  └ l3", "    l4", "    l5", "    … +2 earlier lines (ctrl+o to expand)"]);
 
-  // S1: Session history replay via real ToolExecutionComponent calls updateResult() without setArgsComplete().
+  // Session history replay via real ToolExecutionComponent calls updateResult() without setArgsComplete().
   initTheme("dark", false);
   for (const [toolName, args, okHeading, errHeading] of [
     ["grep", { pattern: "foo", path: "src" }, "• Explored", "• Explored"],
@@ -310,7 +316,7 @@ test("registerCodexGenericToolRenderers styles grep, find, ls, and powershell in
     }
   }
 
-  // S2: Host empty sentinels, grep context lines, and truncation notices do not inflate counts.
+  // Host empty sentinels, grep context lines, and truncation notices do not inflate counts.
   for (const [toolName, sentinel] of [
     ["grep", "No matches found"],
     ["find", "No files found matching pattern"],
@@ -360,7 +366,7 @@ test("registerCodexGenericToolRenderers styles grep, find, ls, and powershell in
   ).render(80).map(stripTerminalSequences);
   assert.deepEqual(grepHyphenFile, ["    1 match (ctrl+o to expand)"]);
 
-  // S3: Expanded ls/grep/powershell preserve all lines, blank lines, indentation, and multi-line errors.
+  // Expanded ls/grep/powershell preserve all lines, blank lines, indentation, and multi-line errors.
   const lsRenderer = resolveTool("ls", () => undefined)!;
   const fiftyEntries = Array.from({ length: 50 }, (_, i) => `entry-${i + 1}.txt`).join("\n");
   const lsExpanded = lsRenderer.renderResult!(
@@ -408,7 +414,7 @@ test("registerCodexGenericToolRenderers styles grep, find, ls, and powershell in
   assert.ok(psExpanded.every(line => visibleWidth(line) <= 40));
   assert.ok(psExpanded.join("").includes("TAIL-OK"));
 
-  // S4: PowerShell streams partial output when present and only renders (no output) when settled empty.
+  // PowerShell streams partial output when present and only renders (no output) when settled empty.
   const psPartialOut = ps.renderResult(
     { content: [{ type: "text", text: "step 1\nstep 2" }], details: undefined },
     { expanded: false, isPartial: true },

@@ -1,4 +1,4 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
+#!/usr/bin/env python3
 """Exercise real Pi MCP requests, themed codemode and HTML export in each installed UI."""
 
 import argparse

@@ -1,5 +1,5 @@
-#!/usr/bin/env -S conda run --no-capture-output -n codex-py312 python
-"""Real CLI/PTy acceptance. Substitute the model boundary; keep tools and storage real."""
+#!/usr/bin/env python3
+"""Drive the real CLI in a PTY with an offline model and real tools and storage."""
 import json, re, shutil, subprocess, sys, time, traceback
 from pathlib import Path
 
@@ -368,11 +368,20 @@ def keybinding_case():
     journey.save_keybindings({})
 
 
+def run_feature(feature, action, *args):
+    first = len(assertions)
+    try:
+        action(*args)
+    finally:
+        for assertion in assertions[first:]:
+            assertion['feature'] = feature
+
+
 passed = False
 try:
     claude_code_case()
-    keybinding_case()
-    verify_pi_host(journey, f'Claude Code v{PI_VERSION}')
+    run_feature('claude-keybindings', keybinding_case)
+    run_feature('claude-pi-host', verify_pi_host, journey, f'Claude Code v{PI_VERSION}')
     passed = all(assertion['passed'] for assertion in assertions)
 except Exception:
     (EVIDENCE/'failure.txt').write_text(traceback.format_exc())

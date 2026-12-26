@@ -205,7 +205,7 @@ test("history scan detects a deleted secret including paths with newlines", () =
 });
 
 function installFixture(repo: ReturnType<typeof fixture>) {
-  for (const name of ["hooks.mjs", "repository-snapshot.mjs", "repository-ignores.mjs", "check-repository.mjs", "check-commit.mjs", "secret-scan.mjs"]) {
+  for (const name of ["hooks.mjs", "repository-snapshot.mjs", "check-repository.mjs", "check-commit.mjs", "secret-scan.mjs"]) {
     repo.write(`scripts/${name}`, readFileSync(join(scripts, name), "utf8"));
   }
   repo.write(".githooks/pre-commit", readFileSync(join(scripts, "../.githooks/pre-commit"), "utf8"));
@@ -335,10 +335,8 @@ test("verifyPackages rejects missing or unregistered plugin directories against 
   repo.write("extensions/codex-ui/dist/deferred.cjs", "module.exports = () => ({});\n");
   repo.write("extensions/codex-ui/themes/codex-pi.json", JSON.stringify({ name: "codex-pi" }));
 
-  // Missing registered plugin directory must fail and name config/plugins.json.
   await expect(verifyPackages(repo.root)).rejects.toThrow(/config\/plugins\.json/);
 
-  // Adding the missing plugin passes, while an extra unregistered directory must fail.
   repo.write("extensions/claude-code-ui/package.json", JSON.stringify({
     name: "claude-code-ui",
     pi: { extensions: ["./dist/index.js"], themes: ["./themes/claude-code.json"] },
@@ -350,7 +348,6 @@ test("verifyPackages rejects missing or unregistered plugin directories against 
   repo.write("extensions/claude-code-ui/themes/claude-code.json", JSON.stringify({ name: "claude-code" }));
   await expect(verifyPackages(repo.root)).resolves.toBeUndefined();
 
-  // Stale/unlisted files inside dist/ must be rejected.
   repo.write("extensions/claude-code-ui/dist/stale.js", "export {};\n");
   await expect(verifyPackages(repo.root)).rejects.toThrow(/dist\/ contents/);
   rmSync(join(repo.root, "extensions/claude-code-ui/dist/stale.js"));

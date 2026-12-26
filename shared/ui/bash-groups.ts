@@ -208,12 +208,7 @@ export class BashGroups {
   private reflow(key: string, notifyHost: boolean): void {
     let segment: BashMember[] = [];
     const flush = () => { if (segment.length) this.assign(segment, notifyHost); segment = []; };
-    const seen = new Set<string>();
     for (const id of this.candidates.get(key)?.ids ?? []) {
-      // Extra rows with ambiguous IDs bind independently. Never reuse the first
-      // row's member for a second source occurrence or group across that row.
-      if (seen.has(id)) { flush(); continue; }
-      seen.add(id);
       const member = this.members.get(id);
       if (member) segment.push(member);
       else flush(); // Unbound rows remain visible barriers.

@@ -35,7 +35,7 @@ import {
 import { renderRemotePreviewBody } from "./mcp-tool-renderers.js";
 import { redactDisplayText, redactValueBounded } from "./sanitize.js";
 import { getToolThemeFingerprint } from "./theme-fingerprint.js";
-import { isNoColor } from "./tool-preview-lines.js";
+import { isNoColor } from "./no-color.js";
 
 type ToolRenderContext = Parameters<NonNullable<ToolRenderers["renderCall"]>>[2];
 
@@ -193,21 +193,17 @@ export class CodemodePresentation {
         `${callLabel(call)} · ${call.status}${call.durationMs === undefined ? "" : ` · ${duration(call.durationMs)}`}${costPart}`,
       );
 
-      // 1. Model helper calls (`models.*`) render directly from parent metadata (including cost),
-      // independent of whether a raw ResultCapture exists in memory.
       if (call.model) {
         const lines = [heading];
         if (call.error) lines.push(paint.fg("error", redactDisplayText(clean(call.error, 512))));
         return wrapDetail(lines, width);
       }
 
-      // 2. Nested MCP & MCP resource calls (and historical tool_search) reuse the shared preview
-      // even when raw child results were evicted or restored from metadata only.
       if (isRemote && this.skin) {
         const rawContent = captured
           ? captured.result.content
           : (call.error ? [{ type: "text" as const, text: call.error }] : []);
-        // Let shared classifyRemoteFailureStatus classify timeout/abort errors instead of forcing "failed".
+        // Leave `statusOverride` unset on errors so `classifyRemoteFailureStatus` detects timeouts/aborts.
         const statusOverride = call.status === "error" ? undefined : mapCallStatusToPreview(call.status);
         const preview = prepareRemotePreview({
           toolName: call.name,
@@ -236,8 +232,6 @@ export class CodemodePresentation {
         return [...head, ...body];
       }
 
-      // 3. Nested explore / powershell tools via pure line-returning adapters from the active plugin
-      // only when a complete captured result is available; restored metadata falls back honestly.
       if (extraRenderer && captured?.complete && call.argsComplete && width >= 12) {
         const rendered = extraRenderer.render(
           call,
@@ -359,7 +353,6 @@ export class CodemodePresentation {
     const captured = call && this.store.results.get(call.id);
     const includesSyntax =
       (state.tab === "Script" && Boolean(this.skin))
-      || (state.tab === "Output" && Boolean(this.skin))
       || (state.tab === "Calls" && (
         call?.name === "read"
         || call?.name === "powershell"

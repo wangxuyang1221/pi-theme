@@ -160,6 +160,7 @@ function createFakeHost(options: {
     commands,
     flags,
     shortcuts,
+    registeredProviders,
     notifications,
     statuses,
     selectCalls,
@@ -367,7 +368,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
         { messages: [{ role: "user", content: "hi", timestamp: 1 }] } as never,
         opts as never,
       )) {
-        // consume
+        // Drain async stream events.
       }
       assert.equal(sentBodies.length, 1);
       assert.equal(sentBodies[0]!.service_tier, "priority");
@@ -457,7 +458,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
     const dir = mkdtempSync(join(tmpdir(), "fast-mode-guard-"));
     const configPath = join(dir, "fast-mode.json");
     try {
-      // S3: foreign extension owns openai-codex -> menu & badge stay unavailable
+      // Foreign extension owns openai-codex -> menu & badge stay unavailable.
       const foreign = { id: "openai-codex" } as Provider;
       const hostForeign = createFakeHost({ model: makeModel("gpt-6.2-sol"), foreignProvider: foreign });
       let foreignFetches = 0;
@@ -481,7 +482,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       assert.equal(hostForeign.notifications.some((n) => /unavailable/i.test(n.text)), true);
       await hostForeign.emitHook("session_shutdown");
 
-      // S6: /fast ultra awaits slow catalog on Sol while user switches to Astra -> stale command must NOT persist ultrafast
+      // /fast ultra awaits slow catalog on Sol while user switches to Astra -> stale command must NOT persist ultrafast.
       let releaseFetch!: () => void;
       const fetchGate = new Promise<void>((resolve) => {
         releaseFetch = resolve;
@@ -524,7 +525,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       assert.equal(savedDesired, undefined);
       await hostStale.emitHook("session_shutdown");
 
-      // S3 (mid-session takeover): another extension replaces openai-codex after startup -> turn_start clears badge & completions
+      // Mid-session takeover: another extension replaces openai-codex after startup -> turn_start clears badge & completions.
       {
         const takeoverHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
         const ext = createFastModeExtension({
@@ -551,7 +552,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
         await takeoverHost.emitHook("session_shutdown");
       }
 
-      // S6 (account A -> B swap on same model during /fast status): discards stale Account A status
+      // Account A -> B swap on same model during /fast status discards stale Account A status.
       {
         let currentAccount = "acct_A";
         let releaseSwapFetch!: () => void;
@@ -587,7 +588,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
         await swapHost.emitHook("session_shutdown");
       }
 
-      // S6 (normal foreground turn resolves swapped Standard-only Account B): syncs footer badge & completions immediately
+      // Normal foreground turn resolving swapped Standard-only Account B syncs footer badge & completions immediately.
       {
         let activeAcct = "acct_pro200";
         const fgHost = createFakeHost({ model: makeModel("gpt-6.2-sol") });
@@ -629,7 +630,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
           fetch: async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } }),
         };
         for await (const _ev of wrapped.streamSimple(fgHost.ctx.model!, { messages: [{ role: "user", content: "hi", timestamp: 1 }] } as never, opts as never)) {
-          // consume
+          // Drain async stream events.
         }
         // Footer badge and `ultra` completion must immediately clear to match Account B (Standard-only)
         assert.equal(fgHost.statuses.get(SERVICE_TIER_STATUS_KEY), undefined);
@@ -653,7 +654,7 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
           fetch: async () => new Response(sse, { status: 200, headers: { "content-type": "text/event-stream" } }),
         };
         for await (const _ev of wrapped.streamSimple(fgHost.ctx.model!, { messages: [{ role: "user", content: "hi", timestamp: 2 }] } as never, opts2 as never)) {
-          // consume
+          // Drain async stream events.
         }
         assert.equal(fgHost.statuses.get(SERVICE_TIER_STATUS_KEY), undefined);
         assert.equal(fgHost.commands.get("fast")!.getArgumentCompletions?.("ul"), null);
@@ -897,6 +898,51 @@ describe("fast-mode commands, owner election, CLI override, and restart recovery
       assert.equal(vi.getTimerCount(), 0);
     } finally {
       vi.useRealTimers();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("live extension wrapper preserves Pi 1.11 native Provider capability fields and stream references for openai and openai-codex", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fast-mode-wrap-caps-"));
+    const configPath = join(dir, "fast-mode.json");
+    const builtins = builtinProviders();
+    try {
+      for (const providerId of ["openai", "openai-codex"] as const) {
+        const nativeProvider = builtins.find((p) => p.id === providerId)!;
+        assert.ok(nativeProvider);
+        const model = makeModel(
+          providerId === "openai" ? "gpt-5.4" : "gpt-6.2-sol",
+          providerId,
+          providerId === "openai" ? "openai-responses" : "openai-codex-responses",
+        );
+        const host = createFakeHost({ model });
+        const ext = createFastModeExtension({
+          settings: { getConfigPath: () => configPath },
+          isOffline: () => true,
+          builtinProvidersLoader: () => builtins,
+        });
+        ext(host.pi);
+        await host.emitHook("session_start", { reason: "startup" });
+        const wrapped = host.registeredProviders.get(providerId)!;
+        assert.ok(wrapped, `expected live index.ts wrapper to register ${providerId}`);
+        assert.equal(wrapped.stream, nativeProvider.stream);
+        assert.notEqual(wrapped.streamSimple, nativeProvider.streamSimple);
+        assert.deepEqual(
+          (wrapped as unknown as { chatApis?: unknown }).chatApis,
+          (nativeProvider as unknown as { chatApis?: unknown }).chatApis,
+        );
+        assert.deepEqual(
+          (wrapped as unknown as { imageApis?: unknown }).imageApis,
+          (nativeProvider as unknown as { imageApis?: unknown }).imageApis,
+        );
+        assert.deepEqual(
+          (wrapped as unknown as { classifierApis?: unknown }).classifierApis,
+          (nativeProvider as unknown as { classifierApis?: unknown }).classifierApis,
+        );
+        await host.emitHook("session_shutdown", { reason: "quit" });
+        assert.equal(host.registeredProviders.has(providerId), false);
+      }
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });

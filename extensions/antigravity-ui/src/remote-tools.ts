@@ -4,9 +4,11 @@ import { duration } from "../../../shared/ui/codemode-view.js";
 import { cleanInlineText } from "../../../shared/ui/explore-output.js";
 import { normalizeWidth } from "../../../shared/ui/layout.js";
 import {
+  formatMcpActionVerb,
   formatModelCost,
   formatRemoteDuration,
   formatRemoteStatusWord,
+  formatScriptSummaryCounts,
   resolveCodemodeCallPreviewStatus,
   type InspectorFrame,
   type PreviewStatus,
@@ -28,17 +30,6 @@ function scriptStatusToMarkerStatus(model: ScriptHeading): AgToolStatus {
   return model.status;
 }
 
-function formatSummaryCounts(model: ScriptHeading): string {
-  const parts = [`${model.totalCalls}${model.incomplete ? "+" : ""} ${model.totalCalls === 1 ? "call" : "calls"}`];
-  if (model.okCount > 0) parts.push(`${model.okCount} ok`);
-  if (model.runningCount > 0) parts.push(`${model.runningCount} running`);
-  if (model.errorCount > 0) parts.push(`${model.errorCount} failed`);
-  if (model.cancelledCount > 0) parts.push(`${model.cancelledCount} cancelled`);
-  if (model.unknownCount > 0) parts.push(`${model.unknownCount} unknown`);
-  if (model.totalCost) parts.push(formatModelCost(model.totalCost));
-  return parts.join(" · ");
-}
-
 function scriptVerb(status: ScriptStatus): string {
   switch (status) {
     case "pending": return "Preparing script";
@@ -48,19 +39,6 @@ function scriptVerb(status: ScriptStatus): string {
     case "interrupted": return "Script interrupted";
     case "timed_out": return "Script timed out";
     case "unknown": return "Script status unavailable";
-  }
-}
-
-function mcpActionVerb(status: PreviewStatus): string {
-  switch (status) {
-    case "pending": return "Preparing";
-    case "running": return "Calling";
-    case "completed": return "Called";
-    case "failed": return "Failed";
-    case "interrupted": return "Interrupted";
-    case "timed_out": return "Timed out";
-    case "cancelled": return "Cancelled";
-    case "unknown": return "Status unavailable";
   }
 }
 
@@ -88,7 +66,7 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
     }
     const meta = metaParts.join(" · ");
 
-    let verb = mcpActionVerb(model.status);
+    let verb = formatMcpActionVerb(model.status);
     let target = model.label;
 
     if (model.kind === "mcp-call") {
@@ -185,7 +163,7 @@ export const antigravityToolPresentation: ToolPresentationSkin = {
 
   scriptSummary(model: ScriptHeading, paint: ToolPaint, width: number): string {
     const safeWidth = normalizeWidth(width);
-    return fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", formatSummaryCounts(model))}`, safeWidth, { ellipsis: "…" });
+    return fitText(`${agRail(paint, safeWidth)}${paint.fg("muted", formatScriptSummaryCounts(model, "ok"))}`, safeWidth, { ellipsis: "…" });
   },
 
   formatCodemodeCallLine(

@@ -40,6 +40,17 @@ interface DiscoveryState extends ShellStream {
   args?: Record<string, unknown>;
 }
 
+const MAX_HIGHLIGHT_CMD_CHARS = 4096;
+
+function highlightPowershellCommand(command: string, noColor: boolean): string {
+  if (noColor || !command || command.length > MAX_HIGHLIGHT_CMD_CHARS) return command;
+  try {
+    return highlightCode(command, "powershell")[0] ?? command;
+  } catch {
+    return command;
+  }
+}
+
 function updatePadded(
   last: unknown,
   outputPad: number | undefined,
@@ -52,7 +63,7 @@ function updatePadded(
     if (safeWidth === 0) return [];
     const pad = resolveOutputPad(safeWidth, padSetting);
     return padOutputLines(renderInner(Math.max(1, safeWidth - pad * 2)), safeWidth, pad);
-  });
+  }, { linesAlreadyFit: true });
   return component;
 }
 
@@ -205,9 +216,7 @@ function buildPowershellRenderer(getKeys: () => KeybindingsManager | undefined):
               : status === "timed_out"
                 ? "Timed out PowerShell"
                 : "Ran PowerShell";
-        const styledCmd = !paint.noColor && command
-          ? highlightCode(command, "powershell")[0] ?? command
-          : command;
+        const styledCmd = highlightPowershellCommand(command, paint.noColor);
         return [
           agHeading({
             paint,
@@ -352,7 +361,7 @@ function makeNestedPowershellRenderer(): NestedExtraRenderer {
         ? cleanInlineText(call.args.command.split(/\r?\n/)[0] ?? "")
         : "";
       const status = toPreviewStatus(call.status);
-      const styled = !paint.noColor && cmdRaw ? highlightCode(cmdRaw, "powershell")[0] ?? cmdRaw : cmdRaw;
+      const styled = highlightPowershellCommand(cmdRaw, paint.noColor);
       const head = agHeading({
         paint,
         status,

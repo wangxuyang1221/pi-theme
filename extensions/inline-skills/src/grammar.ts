@@ -46,6 +46,8 @@ function hostAutoTriggersAt(beforeSigil: string): boolean {
 }
 
 function matchUrlLength(text: string, index: number): number {
+  const c0 = text.charCodeAt(index);
+  if (c0 !== 0x68 && c0 !== 0x48) return 0; // 'h' / 'H'
   if (!/^https?:\/\//i.test(text.slice(index, index + 8))) return 0;
   let end = index + 8;
   while (end < text.length && !URL_STOP_CHAR_RE.test(text[end]!)) end++;
@@ -146,16 +148,21 @@ function matchFenceOpener(content: string, startCol: number): { char: string; le
   return { char, len: match[1]!.length, contentIndent };
 }
 
-/**
- * Scan the entire Markdown document once in O(N) to find merged excluded code ranges:
- * - Fenced code blocks (including inside blockquotes and list items like `> - ```sh`)
- * - Multi-backtick inline code spans (including spans wrapping across lines within a paragraph)
- */
+function isFenceCloser(trimmed: string, fenceChar: string, fenceLen: number): boolean {
+  let run = 0;
+  while (run < trimmed.length && trimmed[run] === fenceChar) run++;
+  if (run < fenceLen) return false;
+  for (let i = run; i < trimmed.length; i++) {
+    const ch = trimmed[i];
+    if (ch !== " " && ch !== "\t") return false;
+  }
+  return true;
+}
+
 function findExcludedCodeRanges(text: string): OffsetRange[] {
   const fenceRanges: OffsetRange[] = [];
   const lines = text.split("\n");
 
-  // Pass 1: fenced code blocks, merging each contiguous fenced block into a single range.
   let openFence: { quoteDepth: number; char: string; len: number; contentIndent: number; blockStart: number; blockEnd: number } | null = null;
   let lineOffset = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -181,8 +188,7 @@ function findExcludedCodeRanges(text: string): OffsetRange[] {
         openFence.blockEnd = lineEnd;
         const maxCloseIndent = openFence.contentIndent + 3;
         const trimmed = stripped.rest.slice(contentIndent.index);
-        const closeRe = new RegExp(`^${openFence.char}{${openFence.len},}[ \\t]*$`);
-        if (contentIndent.cols <= maxCloseIndent && closeRe.test(trimmed)) {
+        if (contentIndent.cols <= maxCloseIndent && isFenceCloser(trimmed, openFence.char, openFence.len)) {
           fenceRanges.push({ start: openFence.blockStart, end: openFence.blockEnd });
           openFence = null;
         }

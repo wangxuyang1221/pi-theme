@@ -45,7 +45,7 @@ function renderMarkdownPlain(markdown: string, width = 60): string[] {
   return component.render(width).map((line) => stripTerminalSequences(line).trimEnd());
 }
 
-test("both plugins preserve CommonMark link definitions, tables, and indented blocks when rendered by real pi-tui Markdown", () => {
+test("all three UI plugins preserve CommonMark link definitions, tables, and indented blocks when rendered by real pi-tui Markdown", () => {
   const plugins = [
     { name: "codex-ui", format: formatCodexMarkdown, userMarker: "›", rawUserMarker: "›", assistantMarker: "•" },
     { name: "claude-code-ui", format: formatClaudeMarkdown, userMarker: "❯", rawUserMarker: "❯", assistantMarker: "●" },
@@ -104,7 +104,7 @@ test("both plugins preserve CommonMark link definitions, tables, and indented bl
   assert.ok(aRow >= 0 && themedIndented[aRow + 1] === "b");
 });
 
-test("both plugins parse explore outputs without filename regex guesses and never truncate expanded errors or long lines", () => {
+test("all three UI plugins parse explore outputs without filename regex guesses and never truncate expanded errors or long lines", () => {
   const plugins = [
     {
       name: "codex-ui",

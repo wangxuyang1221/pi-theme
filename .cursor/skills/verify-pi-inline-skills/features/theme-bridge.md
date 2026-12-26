@@ -54,7 +54,7 @@ pi install "$PWD/extensions/inline-skills"
 ## Driving it with PTY
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py \
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-inline-skills/scripts/verify.py \
   --case codex-theme-first --case codex-inline-first --case claude-theme-first --case claude-inline-first \
   --case antigravity-theme-first --case antigravity-inline-first --case duplicate
 ```

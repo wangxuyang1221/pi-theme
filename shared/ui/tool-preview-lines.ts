@@ -1,15 +1,13 @@
-import { wrapTextWithAnsi } from "@earendil-works/pi-tui";
-import { asVisualRowCount, fitToWidth, normalizeWidth, type VisualRowCount } from "./layout.js";
+import { asVisualRowCount, fitToWidth, normalizeWidth, wrapTextWithAnsiFast, type VisualRowCount } from "./layout.js";
 import { cleanTerminalText } from "./explore-output.js";
+import { isNoColor } from "./no-color.js";
+
+export { isNoColor };
 
 const OVERLAY_BG_RESET_RE = /\x1b\[(?:0?|49)m/gu;
 const BACKGROUND_RESET = "\x1b[49m";
 
 export const DEFAULT_COLLAPSED_SCAN_CHARS = 8192;
-
-export function isNoColor(): boolean {
-  return Boolean(process.env.NO_COLOR && process.env.NO_COLOR.length > 0);
-}
 
 export interface VisualPreviewResult {
   readonly lines: readonly string[];
@@ -39,7 +37,7 @@ export function previewVisualLines(
 
   const visual: string[] = [];
   for (const line of logical) {
-    const wrapped = wrapTextWithAnsi(line, safeWidth);
+    const wrapped = wrapTextWithAnsiFast(line, safeWidth);
     if (wrapped.length === 0) {
       visual.push("");
     } else {

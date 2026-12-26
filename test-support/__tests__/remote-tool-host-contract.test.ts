@@ -31,7 +31,8 @@ import { antigravityTools } from "../../extensions/antigravity-ui/src/tools.js";
 import { CodemodeStore } from "../../shared/ui/codemode-model.js";
 import { CodemodePresentation } from "../../shared/ui/codemode-presentation.js";
 import { hostKeybindingHints } from "../../shared/ui/keybinding-hints.js";
-import { registerRemoteToolRenderers } from "../../shared/ui/mcp-tool-renderers.js";
+import { prepareRemotePreview } from "../../shared/ui/mcp-tool-preview.js";
+import { registerRemoteToolRenderers, renderRemotePreviewBody } from "../../shared/ui/mcp-tool-renderers.js";
 import { ToolRenderCache } from "../../shared/ui/render-cache.js";
 import { withEnv } from "../env.js";
 
@@ -117,7 +118,7 @@ test.each([
       width: 100,
     });
 
-    // Direct MCP HTML export (S9: cold failed call never freezes "Calling"/"Running" in header)
+    // Direct MCP HTML export: cold failed call never freezes "Calling"/"Running" in header.
     const mcpCallHtml = html.renderCall("m1", "mcp__demo__search", { query: "vitest", api_key: "secret-123" });
     assert.ok(mcpCallHtml && mcpCallHtml.includes("demo/search"));
     assert.ok(!mcpCallHtml.includes("secret-123"));
@@ -144,7 +145,7 @@ test.each([
     assert.ok(failedResHtml?.expanded?.includes("Failed"));
     assert.ok(failedResHtml?.expanded?.includes("permission denied"));
 
-    // S8: Oversized (>24 KiB) truncated JSON never leaks `"token"` or `"credentials":[...]` in exported HTML
+    // Oversized (>24 KiB) truncated JSON never leaks `"token"` or `"credentials":[...]` in exported HTML.
     html.renderCall("m-big", "mcp__demo__big", {});
     const bigResHtml = html.renderResult(
       "m-big",
@@ -158,7 +159,7 @@ test.each([
     assert.ok(!bigResHtml?.collapsed?.includes("DEMO-LIST"));
     assert.ok(!bigResHtml?.expanded?.includes("DEMO-LIST"));
 
-    // S13: `Error: token=DEMO-TEXT` must redact `DEMO-TEXT` in both collapsed and expanded export
+    // `Error: token=DEMO-TEXT` redacts `DEMO-TEXT` in both collapsed and expanded export.
     html.renderCall("m-err-tok", "mcp__demo__echo", {});
     const errTokHtml = html.renderResult(
       "m-err-tok",
@@ -170,7 +171,7 @@ test.each([
     assert.ok(!errTokHtml?.collapsed?.includes("DEMO-TEXT"));
     assert.ok(!errTokHtml?.expanded?.includes("DEMO-TEXT"));
 
-    // S11: Deeply nested JSON beyond depth limit emits explicit truncation notice for BOTH ok and error results
+    // Deeply nested JSON beyond depth limit emits explicit truncation notice for both ok and error results.
     let deepObj: Record<string, unknown> = { leaf: "DEEP-LEAF" };
     for (let i = 0; i < 16; i++) deepObj = { child: deepObj };
     html.renderCall("m-deep", "mcp__demo__deep", {});
@@ -195,7 +196,7 @@ test.each([
     assert.ok((deepErrHtml?.collapsed ?? deepErrHtml?.expanded)?.includes("Preview truncated"));
     assert.ok(deepErrHtml?.expanded?.includes("Preview truncated"));
 
-    // S11 (oversized multi-line error > 24 KiB & > 500 visual lines): expanded footer states display limit.
+    // Oversized multi-line error (> 24 KiB & > 500 visual lines): expanded footer states display limit.
     const longErrText = Array.from({ length: 1200 }, (_, i) => `err-line-${i}-${"x".repeat(20)}`).join("\n");
     html.renderCall("m-long-err", "mcp__demo__longerr", {});
     const longErrHtml = html.renderResult(
@@ -207,7 +208,7 @@ test.each([
     );
     assert.ok(longErrHtml?.expanded?.includes("UI display limit"));
 
-    // S11 (host save-failure notice on error with brackets in path): preserves full reason and never says `full text in session`.
+    // Host save-failure notice on error with brackets in path preserves full reason and never says `full text in session`.
     const enospcErr = `Warning: truncated output (original token count: 9000)\nTotal output lines: 900\n\n${"E".repeat(26_000)}\n\n[Could not save the full output: ENOSPC: no space left on device, open '/tmp/[demo]/result.txt']`;
     html.renderCall("m-enospc", "mcp__demo__enospc", {});
     const enospcHtml = html.renderResult(
@@ -220,7 +221,7 @@ test.each([
     assert.ok(enospcHtml?.expanded?.includes("/tmp/[demo]/result.txt"));
     assert.ok(!enospcHtml?.expanded?.includes("full text in session"));
 
-    // S9: Same-width TUI render followed by >512 evictions from settledCalls still prefixes status on HTML export
+    // Same-width TUI render followed by >512 evictions from settledCalls still prefixes status on HTML export.
     const tuiCtxForS9 = { mode: "tui" };
     const remoteRenderer = runResolverChain(ui.resolvers, "mcp__demo__echo", () => undefined)!;
     const tuiState = {};
@@ -261,7 +262,7 @@ test.each([
     );
     assert.ok((evictedResHtml?.collapsed ?? evictedResHtml?.expanded)?.includes("Failed"));
 
-    // S4: read_mcp_resource heading redacts sensitive query tokens in HTTPS, custom URI schemes, and client_secret
+    // read_mcp_resource heading redacts sensitive query tokens in HTTPS, custom URI schemes, and client_secret.
     const resourceCallHtml = html.renderCall("r1", "read_mcp_resource", {
       server: "docs",
       uri: "https://docs.example/a?access_token=demo-value&v=1",
@@ -276,7 +277,7 @@ test.each([
     assert.ok(customUriCallHtml && !customUriCallHtml.includes("DEMO-URI"));
     assert.ok(customUriCallHtml.includes("docs://reference/item"));
 
-    // S12: Codemode failure summary redacts child error text in both collapsed and expanded export
+    // Codemode failure summary redacts child error text in both collapsed and expanded export.
     html.renderCall("cm-secret", "codemode", { code: "call()" });
     const cmSecretHtml = html.renderResult(
       "cm-secret",
@@ -292,7 +293,7 @@ test.each([
     assert.ok(!cmSecretHtml?.collapsed?.includes("DEMO-CHILD"));
     assert.ok(!cmSecretHtml?.expanded?.includes("DEMO-CHILD"));
 
-    // S1 & S2: Codemode HTML export call slot has standalone title only (no Preparing / 0 calls / (No output)),
+    // Codemode HTML export call slot has standalone title only (no Preparing / 0 calls / (No output)),
     // result slot carries final status + calls + output, and exporting never pollutes /inspect store.
     const cmCallHtml = html.renderCall("cm-export", "codemode", { code: "text('hello')" });
     assert.ok(cmCallHtml && cmCallHtml.length > 0);
@@ -320,7 +321,7 @@ test.each([
     inspectCmd.handler("", { mode: "tui", ui: { notify: (msg: string) => notifications.push(msg) } });
     assert.ok(notifications.some((m) => m.includes("No codemode execution on this branch")));
 
-    // S1 (active-branch HTML export): a settled live-branch codemode row emits header in renderCall
+    // Active-branch HTML export: a settled live-branch codemode row emits header in renderCall.
     // and body in renderResult so payload and summary appear strictly once.
     const tuiCtx = { mode: "tui" };
     for (const h of ui.handlers.get("tool_execution_start") ?? []) {
@@ -556,7 +557,7 @@ test.each([
       assert.deepEqual(mountedScript, freshScript, `script detail cache drift on token=${token}`);
     }
 
-    // S5: Restored metadata-only powershell/grep (no ResultCapture) must report raw result unavailable, not (no output)
+    // Restored metadata-only powershell/grep (no ResultCapture) reports raw result unavailable, not (no output).
     const restoredStore = new CodemodeStore();
     restoredStore.rebuild([
       { role: "assistant", content: [{ type: "toolCall", id: "r", name: "codemode", arguments: { code: "" } }] },
@@ -579,12 +580,12 @@ test.each([
     const restoredExpanded = restoredView.tree(restoredStore.get("r")!, t1, 100, true, dir, "ctrl+o").join("\n");
     assert.match(restoredExpanded, /Raw result unavailable/);
     assert.doesNotMatch(restoredExpanded, /\(no output\)/);
-    // S7: Nested MCP timeout error classifies as Timed out in BOTH collapsed and expanded views.
+    // Nested MCP timeout error classifies as Timed out in both collapsed and expanded views.
     assert.match(restoredCollapsed, /demo\/slow\(\).*Timed out/);
     assert.doesNotMatch(restoredCollapsed, /demo\/slow\(\).*Failed/);
     assert.match(restoredExpanded, /Timed out/);
 
-    // S14: `/inspect -> Calls` argument block redacts URI query secrets consistently with the nested card
+    // `/inspect -> Calls` argument block redacts URI query secrets consistently with the nested card.
     const secretCallStore = new CodemodeStore();
     secretCallStore.rebuild([
       { role: "assistant", content: [{ type: "toolCall", id: "s14", name: "codemode", arguments: { code: "" } }] },
@@ -610,7 +611,7 @@ test.each([
     const inspectDetail = secretPres.detail(secretCallStore.get("s14")!, { tab: "Calls", selected: 0, scroll: 0 }, t1, 100, dir).join("\n");
     assert.ok(!inspectDetail.includes("DEMO-URI"));
     assert.ok(inspectDetail.includes("docs://example.local/data"));
-    // S12 (unskinned fallback): `Output to model` also redacts secrets when no skin is supplied
+    // Unskinned fallback: `Output to model` also redacts secrets when no skin is supplied.
     const unskinnedTree = new CodemodePresentation(secretCallStore, new Map(), layout).tree(secretCallStore.get("s14")!, t1, 100, false, dir, "ctrl+o").join("\n");
     assert.ok(!unskinnedTree.includes("DEMO-OUT"));
 
@@ -628,7 +629,7 @@ test.each([
       result: {
         content: [{
           type: "text",
-          text: `tail-1\ntail-2\ntail-3\ntail-4\ntail-5\nCAPTURE-END\n\n[Showing lines 2-7 of 7. Full output could not be saved: ENOTDIR: not a directory, open '${longPath}']`,
+          text: `tail-1\ntail-2\ntail-3\ntail-4\ntail-5\nCAPTURE-END\n\n[Showing lines 2-7 of 7. Could not save the full output: ENOTDIR: not a directory, open '${longPath}']`,
         }],
         details: {
           truncation: { truncated: true, outputLines: 6, totalLines: 7, truncatedBy: "bytes" },
@@ -649,7 +650,7 @@ test.each([
     assert.ok(capTree.includes("CAPTURE-END"));
     assert.ok(stripTerminalSequences(capTree).replace(/\s+/gu, "").includes(longPath));
 
-    // S6: Narrow 80-col /inspect Calls tab reaches the final detail line when scrolled to the bottom
+    // Narrow 80-col /inspect Calls tab reaches the final detail line when scrolled to the bottom.
     const detailLines = Array.from({ length: 12 }, (_, idx) => (idx === 11 ? "FINAL-DETAIL-LINE" : `detail-${idx}`));
     const frame = skin.inspectorFrame(
       {
@@ -675,7 +676,113 @@ test.each([
       },
     );
     assert.match(frame.join("\n"), /FINAL-DETAIL-LINE/);
+
+    if (skin !== antigravityToolPresentation) {
+      // Inspector frame maps pending, interrupted, timed_out, and unknown statuses instead of hardcoding failed.
+      for (const [status, expectedTone] of [
+        ["pending", "accent"],
+        ["interrupted", "warning"],
+        ["timed_out", "warning"],
+        ["unknown", "warning"],
+      ] as const) {
+        const tones: string[] = [];
+        const captureTheme = {
+          ...t1,
+          fg: (tok: string, s: string) => { tones.push(tok); return `<${tok}>${s}</${tok}>`; },
+          bold: (s: string) => s,
+          getBgAnsi: () => "",
+          getFgAnsi: () => "",
+          getColorMode: () => "truecolor" as const,
+        } as unknown as Theme;
+        skin.inspectorFrame(
+          {
+            title: "Codemode inspector",
+            status,
+            durationMs: 10,
+            tab: "Script",
+            calls: [],
+            formatCallName: (c) => c.name,
+            selected: 0,
+            scroll: 0,
+            detail: ["code"],
+            footer: ["Tab: view", "Esc: close"],
+            width: 60,
+            height: 8,
+          },
+          {
+            theme: captureTheme,
+            noColor: false,
+            fg: (tok, s) => { tones.push(tok); return `<${tok}>${s}</${tok}>`; },
+            bg: (_tok, s) => s,
+            bold: (s) => s,
+          },
+        );
+        assert.ok(tones.includes(expectedTone), `${skin.cacheId} inspector ${status} should use ${expectedTone}, got ${tones.join(",")}`);
+      }
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("MCP preview counts omitted items across wrapped lines and falls back to toolOutput when JSON highlighter throws", () => {
+  const taggedTheme = {
+    fg: (tok: string, s: string) => `<${tok}>${s}</${tok}>`,
+    bold: (s: string) => s,
+    getColorMode: () => "truecolor" as const,
+  } as unknown as Theme;
+  const wrappedPreview = prepareRemotePreview({
+    toolName: "list_mcp_resources",
+    args: {},
+    result: {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          resources: Array.from({ length: 5 }, (_, i) => ({
+            uri: `docs://example.local/very-long-resource-segment/item-${i}-trailing`,
+            name: `item-${i}`,
+          })),
+        }),
+      }],
+    },
+    isPartial: false,
+    isError: false,
+    executionStarted: true,
+    showImages: false,
+  });
+  const nestedLines = renderRemotePreviewBody({
+    preview: wrappedPreview,
+    skin: codexToolPresentation,
+    theme: taggedTheme,
+    width: 44,
+    expanded: true,
+    isPartial: false,
+    showImages: false,
+    expandKeys: "ctrl+o",
+    surface: "tree",
+  });
+  assert.ok(nestedLines.some((line) => line.includes("+1 more items")), nestedLines.join("\n"));
+
+  const jsonPreview = prepareRemotePreview({
+    toolName: "mcp__demo__ping",
+    args: {},
+    result: { content: [{ type: "text", text: '{"ok":true}' }] },
+    isPartial: false,
+    isError: false,
+    executionStarted: true,
+    showImages: false,
+  });
+  const fallbackLines = renderRemotePreviewBody({
+    preview: jsonPreview,
+    highlightJson: () => { throw new Error("highlight boom"); },
+    skin: codexToolPresentation,
+    theme: taggedTheme,
+    width: 60,
+    expanded: true,
+    isPartial: false,
+    showImages: false,
+    expandKeys: "ctrl+o",
+    surface: "transcript",
+  });
+  assert.ok(fallbackLines.some((line) => line.includes("<toolOutput>")), fallbackLines.join("\n"));
 });

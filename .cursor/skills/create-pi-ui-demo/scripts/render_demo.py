@@ -13,10 +13,27 @@ import struct
 import subprocess
 import tempfile
 import time
-from PIL import Image
-from playwright.sync_api import sync_playwright
 
-DEFAULT_CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+def find_chrome(explicit: str | None = None) -> str:
+    """Resolve Chrome/Chromium executable across macOS and Linux."""
+    if explicit:
+        path = Path(explicit)
+        if not path.is_file():
+            raise FileNotFoundError(f"Chrome executable not found: {explicit}")
+        return str(path)
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+    ]
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return candidate
+    for name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser"):
+        found = shutil.which(name)
+        if found:
+            return found
+    raise FileNotFoundError("Chrome/Chromium executable not found; pass --chrome <path>.")
 
 
 def render_preview_sheet(
@@ -30,6 +47,9 @@ def render_preview_sheet(
     native_4k: bool,
 ) -> None:
     """Render key timestamps at 2x Retina into a contact sheet plus 1:1 sharpness crops."""
+    from PIL import Image
+    from playwright.sync_api import sync_playwright
+
     thumbs: list[Image.Image] = []
     crops: list[tuple[float, Image.Image]] = []
     out_w = width * 2 if native_4k else width
@@ -37,24 +57,26 @@ def render_preview_sheet(
 
     with sync_playwright() as p:
         browser = p.chromium.launch(executable_path=chrome_bin, headless=True)
-        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2)
-        page.goto(html_uri, wait_until="load")
-        page.evaluate("() => document.fonts.ready")
-        for s in stamps:
-            page.evaluate("(t) => window.renderAt(t)", s)
-            raw = page.screenshot(type="png")
-            im_2x = Image.open(BytesIO(raw))
-            expected_2x = (width * 2, height * 2)
-            if im_2x.size != expected_2x:
-                raise RuntimeError(f"Preview expected 2x capture {expected_2x}, got {im_2x.size}")
-            im_target = im_2x if native_4k else im_2x.resize((width, height), Image.Resampling.LANCZOS)
-            if any(abs(s - cs) < 1e-4 for cs in crop_stamps):
-                crop = im_target.crop(
-                    (int(out_w * 0.36), int(out_h * 0.16), int(out_w * 0.94), int(out_h * 0.88))
-                )
-                crops.append((s, crop))
-            thumbs.append(im_target.resize((640, 360), Image.Resampling.LANCZOS))
-        browser.close()
+        try:
+            page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=2)
+            page.goto(html_uri, wait_until="load")
+            page.evaluate("() => document.fonts.ready")
+            for s in stamps:
+                page.evaluate("(t) => window.renderAt(t)", s)
+                raw = page.screenshot(type="png")
+                im_2x = Image.open(BytesIO(raw))
+                expected_2x = (width * 2, height * 2)
+                if im_2x.size != expected_2x:
+                    raise RuntimeError(f"Preview expected 2x capture {expected_2x}, got {im_2x.size}")
+                im_target = im_2x if native_4k else im_2x.resize((width, height), Image.Resampling.LANCZOS)
+                if any(abs(s - cs) < 1e-4 for cs in crop_stamps):
+                    crop = im_target.crop(
+                        (int(out_w * 0.36), int(out_h * 0.16), int(out_w * 0.94), int(out_h * 0.88))
+                    )
+                    crops.append((s, crop))
+                thumbs.append(im_target.resize((640, 360), Image.Resampling.LANCZOS))
+        finally:
+            browser.close()
 
     cols = 4 if len(thumbs) > 12 else 3
     rows = (len(thumbs) + cols - 1) // cols
@@ -116,7 +138,6 @@ def _render_chunk(
         )
         level = "5.2"
     else:
-        # 2x Retina 3840x2160 -> Lanczos 1080p60 + 10-bit deband + error-diffusion dither
         vf = (
             f"scale={width}:{height}:in_range=pc:out_color_matrix=bt709:out_range=tv:"
             "flags=lanczos+accurate_rnd+full_chroma_int,"
@@ -151,42 +172,60 @@ def _render_chunk(
     ]
     proc = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
     assert proc.stdin is not None
-
     expected_capture = (width * dpr, height * dpr)
-    with sync_playwright() as p:
-        browser = p.chromium.launch(executable_path=chrome_bin, headless=True)
-        page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
-        page.goto(html_uri, wait_until="load")
-        page.evaluate("() => document.fonts.ready")
-        cdp = page.context.new_cdp_session(page)
-        # Explicit CDP device metrics override prevents headless Page.captureScreenshot from silently falling back to 1x DPR
-        cdp.send(
-            "Emulation.setDeviceMetricsOverride",
-            {"width": width, "height": height, "deviceScaleFactor": dpr, "mobile": False},
-        )
+    failed = False
+    try:
+        from playwright.sync_api import sync_playwright
 
-        for f in range(start_f, end_f):
-            t = start_s + f / fps
-            page.evaluate("(t) => window.renderAt(t)", t)
-            res = cdp.send(
-                "Page.captureScreenshot",
-                {"format": "png", "fromSurface": True, "optimizeForSpeed": True},
-            )
-            raw = base64.b64decode(res["data"])
-            if f == start_f:
-                actual_capture = struct.unpack(">II", raw[16:24])
-                if actual_capture != expected_capture:
-                    raise RuntimeError(
-                        f"Chunk {chunk_id}: expected {expected_capture} PNG capture, got {actual_capture}"
+        with sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=chrome_bin, headless=True)
+            try:
+                page = browser.new_page(viewport={"width": width, "height": height}, device_scale_factor=dpr)
+                page.goto(html_uri, wait_until="load")
+                page.evaluate("() => document.fonts.ready")
+                cdp = page.context.new_cdp_session(page)
+                # Explicit CDP device metrics override prevents headless Page.captureScreenshot from silently falling back to 1x DPR
+                cdp.send(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": width, "height": height, "deviceScaleFactor": dpr, "mobile": False},
+                )
+
+                for f in range(start_f, end_f):
+                    t = start_s + f / fps
+                    page.evaluate("(t) => window.renderAt(t)", t)
+                    res = cdp.send(
+                        "Page.captureScreenshot",
+                        {"format": "png", "fromSurface": True, "optimizeForSpeed": True},
                     )
-            proc.stdin.write(raw)
-
-        browser.close()
-
-    proc.stdin.close()
-    ret = proc.wait()
-    if ret != 0:
-        raise RuntimeError(f"ffmpeg chunk {chunk_id} exited with {ret}")
+                    raw = base64.b64decode(res["data"])
+                    if f == start_f:
+                        actual_capture = struct.unpack(">II", raw[16:24])
+                        if actual_capture != expected_capture:
+                            raise RuntimeError(
+                                f"Chunk {chunk_id}: expected {expected_capture} PNG capture, got {actual_capture}"
+                            )
+                    proc.stdin.write(raw)
+            finally:
+                browser.close()
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        if failed:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        else:
+            ret = proc.wait()
+            if ret != 0:
+                raise RuntimeError(f"ffmpeg chunk {chunk_id} exited with {ret}")
     return out_path
 
 
@@ -296,9 +335,7 @@ def render_full(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(
-        description="Render deterministic HTML/JS UI motion demos at 2x Retina 1080p60, Native 4K60, or fast 720p60."
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--html", required=True, help="Path to demo HTML file exposing window.renderAt(t).")
     parser.add_argument("--audio", help="Optional WAV/AAC audio file to mux with video.")
     parser.add_argument("--out", help="Output MP4 path (or preview output directory when --preview is set).")
@@ -312,16 +349,16 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=6, help="Parallel Chromium workers (default: 6).")
     parser.add_argument("--crf", type=int, help="H.264 CRF quality (default: 14 for 4K, 17 for 720p, 13 for 1080p).")
     parser.add_argument("--preset", help="libx264 preset (default: fast for 4K/720p, medium for 1080p).")
-    parser.add_argument("--chrome", default=DEFAULT_CHROME, help="Chrome/Chromium executable path.")
+    parser.add_argument("--chrome", help="Chrome/Chromium executable path (auto-detected if omitted).")
     parser.add_argument("--preview", action="store_true", help="Render contact sheet + 1:1 crop(s) instead of full MP4.")
     parser.add_argument("--stamps", help="Comma-separated preview timestamps in seconds.")
-    parser.add_argument("--crop-stamp", type=float, help="Single timestamp in --stamps to save as 1:1 sharpness crop.")
     parser.add_argument("--crop-stamps", help="Comma-separated timestamps in --stamps to save as 1:1 sharpness crops.")
     args = parser.parse_args()
 
     if args.native_4k and args.scale_720p:
         raise ValueError("--native-4k and --scale-720p are mutually exclusive.")
 
+    chrome_bin = find_chrome(args.chrome)
     html_path = Path(args.html).resolve()
     if not html_path.is_file():
         raise FileNotFoundError(f"HTML file not found: {html_path}")
@@ -334,13 +371,11 @@ def main() -> None:
             stamps = [round(args.duration * (i + 0.5) / 12.0, 2) for i in range(12)]
         if args.crop_stamps:
             crop_stamps = [float(s.strip()) for s in args.crop_stamps.split(",") if s.strip()]
-        elif args.crop_stamp is not None:
-            crop_stamps = [args.crop_stamp]
         else:
             crop_stamps = [stamps[len(stamps) // 2]]
         out_dir = Path(args.out).resolve() if args.out else html_path.parent
         out_dir.mkdir(parents=True, exist_ok=True)
-        render_preview_sheet(html_uri, args.chrome, out_dir, args.width, args.height, stamps, crop_stamps, args.native_4k)
+        render_preview_sheet(html_uri, chrome_bin, out_dir, args.width, args.height, stamps, crop_stamps, args.native_4k)
         return
 
     out_mp4 = Path(args.out).resolve() if args.out else html_path.with_suffix(".mp4")
@@ -354,7 +389,7 @@ def main() -> None:
 
     render_full(
         html_uri,
-        args.chrome,
+        chrome_bin,
         audio_path,
         out_mp4,
         args.width,

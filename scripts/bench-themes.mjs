@@ -69,7 +69,7 @@ function parseArgs(argv) {
       opts.breakdown = false;
     } else if (arg === "--help" || arg === "-h") {
       console.log([
-        "Usage: node [--expose-gc] scripts/bench-themes.mjs [options]",
+        "Usage: pnpm exec node [--expose-gc] scripts/bench-themes.mjs [options]",
         "  --themes <csv>             Subset of: codex-ui,claude-code-ui,antigravity-ui",
         "  --workloads|--only <csv>   Subset of workloads",
         "  --runs <n>                 Measured runs per workload (default: 5)",
@@ -180,7 +180,6 @@ async function benchmarkColdStartup(spec, themes, themeModule, clock, runs, warm
     const eLines = session.editor.render(120);
     const fLines = session.footer.render(120);
     const elapsedMs = nsToMs(nowNs() - t0);
-    // Prevent dead-code elimination
     if (hLines.length + eLines.length + fLines.length === 0) {
       throw new Error(`Empty initial chrome render for ${spec.id}`);
     }
@@ -732,7 +731,6 @@ function captureSnapshotMatrix(loadedExtensions, themeModule, fixtures, clock) {
             recordCase(`w=${width}|chrome.editor.bash`, session.editor.render(width));
             recordCase(`w=${width}|chrome.footer.bash`, session.footer.render(width));
 
-            // Restore mentions draft before transcript/working checks
             session.editor.setText("Run $verify-pi-codex-ui and $refactor on shared/ui/native-tools.ts, then $review.");
 
             for (const elapsed of [0, 640, 1520]) {
@@ -859,8 +857,8 @@ async function main() {
     throw new Error(`Invalid or duplicate theme selection: ${opts.themes.join(", ")}`);
   }
 
-  // Install virtual clock BEFORE importing built extension modules so module-level
-  // PROCESS_START_MS (e.g. codex-palette.ts) binds deterministically to BASE_EPOCH_MS.
+  // Install virtual clock before importing built extension modules so any module-load
+  // timestamps bind deterministically to BASE_EPOCH_MS.
   const clock = new VirtualClock();
   clock.install();
 

@@ -1,7 +1,15 @@
 import { highlightCode, type Theme } from "@earendil-works/pi-coding-agent";
-import { activeStream, cleanShellBlocks, expandedShellRows, normalizeShellLines } from "../../../shared/ui/shell-output.js";
+import {
+  activeStream,
+  cleanBashWarningValue,
+  cleanShellBlocks,
+  expandedShellRows,
+  extractBashRawTail,
+  MAX_BASH_WARNING_ERROR_CODEPOINTS,
+  normalizeShellLines,
+  type BashRawTail,
+} from "../../../shared/ui/shell-output.js";
 import type { BashGroup, BashMember } from "../../../shared/ui/bash-groups.js";
-import { sanitizeDiffSource } from "../../../shared/ui/diff-source.js";
 import { cleanTerminalText as clean } from "../../../shared/ui/explore-output.js";
 import {
   fitToWidth,
@@ -15,27 +23,6 @@ import { codexToolMarker, colorModeOf } from "./codex-palette.js";
 
 const COMPACT_TAIL_LINES = 3;
 const MAX_HIGHLIGHT_LINE_CHARS = 4096;
-const MAX_WARNING_ERROR_CODEPOINTS = 256;
-
-interface ParsedDiagnostic {
-  kind: "short" | "extended";
-  title?: { text: string; warning: boolean; exitCode?: string };
-  bodyEnd: number;
-}
-
-interface ParsedFooter {
-  kind: "path" | "error";
-  rawValue: string;
-  start: number;
-  end: number;
-  singleLine: boolean;
-}
-
-interface RawTail {
-  diagnostic?: ParsedDiagnostic;
-  footerAtEnd?: ParsedFooter;
-  footerBeforeDiag?: ParsedFooter;
-}
 
 interface MemberAnalysis {
   diagnostic?: { text: string; warning: boolean; exitCode?: string };
@@ -45,88 +32,11 @@ interface MemberAnalysis {
   warning?: string;
 }
 
-const rawTails = new WeakMap<readonly string[], RawTail>();
-
-const EXIT_CODE_RE = /^Command exited with code (-?[1-9]\d*)$/u;
-const TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds$/u;
-const EXTENDED_TIMEOUT_RE = /^Command timed out after \d+(?:\.\d+)? seconds\. The shell exited with code -?\d+ after \d+(?:\.\d+)? seconds, but background processes it started kept writing output until the timeout\.$/u;
-const FOOTER_RE = /^\[Showing (?:lines \d+-\d+ of \d+(?: \([^\n()]+ limit\))?|last [^\n()]+ of line \d+ \(line is [^\n()]+\))\. (Full output: |Could not save the full output: )([\s\S]*)\]$/u;
-
-function cleanWarningValue(text: string, maxCodePoints?: number): string {
-  const sanitized = clean(sanitizeDiffSource(text))
-    .replace(/[\r\n\u2028\u2029]+/gu, " ")
-    .trim();
-  if (!maxCodePoints || sanitized.length <= maxCodePoints) return sanitized;
-  const points = Array.from(sanitized);
-  return points.length > maxCodePoints ? `${points.slice(0, maxCodePoints).join("")}…` : sanitized;
-}
-
-function parseDiagnostic(lines: readonly string[]): ParsedDiagnostic | undefined {
-  if (!lines.length) return undefined;
-  const last = lines.at(-1) ?? "";
-  if (lines.length > 1 && lines.at(-2) !== "") return undefined;
-  const bodyEnd = Math.max(0, lines.length - 2);
-  if (last === "Command aborted") return { kind: "short", title: { text: "Interrupted", warning: true }, bodyEnd };
-  if (TIMEOUT_RE.test(last)) return { kind: "short", title: { text: `Error: ${last}`, warning: true }, bodyEnd };
-  const exit = EXIT_CODE_RE.exec(last);
-  if (exit) return { kind: "short", title: { text: `Error: Exit code ${exit[1]}`, warning: false, exitCode: exit[1] }, bodyEnd };
-  if (last === "Command terminated without an exit code" || EXTENDED_TIMEOUT_RE.test(last)) {
-    return { kind: "extended", bodyEnd };
-  }
-  return undefined;
-}
-
-function parseFooter(lines: readonly string[], limit: number): ParsedFooter | undefined {
-  let end = limit;
-  while (end > 0 && !lines[end - 1]!.trim()) end--;
-  if (end === 0 || !lines[end - 1]!.endsWith("]")) return undefined;
-  for (let start = end - 1; start >= 0; start--) {
-    const line = lines[start]!;
-    if (!line.startsWith("[Showing ")) continue;
-    if (start > 0 && lines[start - 1]!.trim() !== "") continue;
-    const candidate = start === end - 1 ? line : lines.slice(start, end).join("\n");
-    const match = FOOTER_RE.exec(candidate);
-    if (!match) return undefined;
-    return {
-      kind: match[1] === "Full output: " ? "path" : "error",
-      rawValue: match[2] ?? "",
-      start,
-      end,
-      singleLine: start === end - 1,
-    };
-  }
-  return undefined;
-}
-
-function extractRawTail(rawLines: readonly string[], cleanLines: readonly string[]): RawTail {
-  if (!cleanLines.length) return {};
-  const diagnostic = parseDiagnostic(cleanLines);
-  const rawDiag = parseDiagnostic(rawLines);
-  const resolveFooter = (cleanLimit: number, rawLimit: number): ParsedFooter | undefined => {
-    const cleanFooter = parseFooter(cleanLines, cleanLimit);
-    const rawFooter = parseFooter(rawLines, rawLimit);
-    if (!cleanFooter || !rawFooter || rawFooter.kind !== cleanFooter.kind) return undefined;
-    return {
-      kind: cleanFooter.kind,
-      rawValue: rawFooter.rawValue,
-      start: cleanFooter.start,
-      end: cleanFooter.end,
-      singleLine: cleanFooter.singleLine && rawFooter.singleLine,
-    };
-  };
-  const footerAtEnd = resolveFooter(cleanLines.length, rawLines.length);
-  const footerBeforeDiag = diagnostic
-    ? resolveFooter(diagnostic.bodyEnd, rawDiag ? rawDiag.bodyEnd : rawLines.length)
-    : undefined;
-  return { diagnostic, footerAtEnd, footerBeforeDiag };
-}
+const rawTails = new WeakMap<readonly string[], BashRawTail>();
 
 function cachedLines(member: BashMember, slotKind: "command" | "output", revision: number, key: string, compute: () => string[]): string[] {
   const cache = member.cache;
-  if (cache.linesForRevision) {
-    return cache.linesForRevision(`bash-${slotKind}\0${cache.identity(member)}`, revision, key, compute);
-  }
-  return cache.lines(key, compute);
+  return cache.linesForRevision(`bash-${slotKind}\0${cache.identity(member)}`, revision, key, compute);
 }
 
 function physical(member: BashMember): string[] {
@@ -142,18 +52,18 @@ function physical(member: BashMember): string[] {
     const cleanText = cleanShellBlocks(rawBlocks, activeStream(member));
     const lines = cleanText ? cleanText.split("\n") : [];
     const rawLines = rawText ? rawText.split("\n") : [];
-    rawTails.set(lines, extractRawTail(rawLines, lines));
+    rawTails.set(lines, extractBashRawTail(rawLines, lines));
     return lines;
   });
 }
 
 function formatWarning(kind: "path" | "error" | "unavailable", rawValue = ""): string {
   if (kind === "path") {
-    const cleaned = cleanWarningValue(rawValue);
+    const cleaned = cleanBashWarningValue(rawValue);
     return cleaned ? `Truncated capture · ${cleaned}` : "Truncated capture · full output unavailable";
   }
   if (kind === "error") {
-    const cleaned = cleanWarningValue(rawValue, MAX_WARNING_ERROR_CODEPOINTS);
+    const cleaned = cleanBashWarningValue(rawValue, MAX_BASH_WARNING_ERROR_CODEPOINTS);
     return cleaned ? `Truncated capture · Could not save the full output: ${cleaned}` : "Truncated capture · full output unavailable";
   }
   return "Truncated capture · full output unavailable";
@@ -170,9 +80,9 @@ function analyze(member: BashMember): MemberAnalysis {
 
   const details = member.details;
   const pathRaw = typeof details?.fullOutputPath === "string" ? details.fullOutputPath : undefined;
-  const pathClean = pathRaw !== undefined ? cleanWarningValue(pathRaw) : "";
+  const pathClean = pathRaw !== undefined ? cleanBashWarningValue(pathRaw) : "";
   const errorRaw = typeof details?.fullOutputError === "string" ? details.fullOutputError : undefined;
-  const errorClean = errorRaw !== undefined ? cleanWarningValue(errorRaw, MAX_WARNING_ERROR_CODEPOINTS) : "";
+  const errorClean = errorRaw !== undefined ? cleanBashWarningValue(errorRaw, MAX_BASH_WARNING_ERROR_CODEPOINTS) : "";
   const truncatedFlag = details?.truncation?.truncated === true;
 
   let warning: string | undefined;
@@ -253,7 +163,7 @@ function commandLines(member: BashMember, analysis: MemberAnalysis, expanded: bo
 
   // Match Codex CLI v0.172.0: compact non-zero uses bold default bullet + `Exited (status N)`,
   // running uses accent bullet + `Running`, success uses bold green bullet + `Ran`,
-  // expanded failure uses bold red bullet + `Exited (status N)` / `Ran`.
+  // expanded failure uses bold red bullet + `Exited (status N)` / `Failed`.
   let marker: string;
   let verb: string;
   if (member.status === "running" || member.status === "pending") {

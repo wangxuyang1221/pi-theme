@@ -1,11 +1,39 @@
 import { spawnSync } from "node:child_process";
+import ignore from "ignore";
 import { checkRepository } from "./check-repository.mjs";
 import { readSnapshot, repositoryRoot } from "./repository-snapshot.mjs";
 import { reportSecrets, scanSecrets } from "./secret-scan.mjs";
-import { snapshotIgnores } from "./repository-ignores.mjs";
 
-const forbiddenDirectory = /(?:^|\/)(?:node_modules|dist|build|target|coverage|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|\.pnpm-store|\.tmp|\.scratch|handoff|prototypes)(?:\/|$)/;
+const forbiddenDirectory = /(?:^|\/)(?:node_modules|dist|build|target|coverage|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.cache|\.pnpm-store|\.tmp|\.scratch|handoff)(?:\/|$)/;
 const forbiddenFile = /(?:^|\/)(?:\.env(?:\..+)?|\.DS_Store|DECISIONS\.md|[^/]+\.(?:tsbuildinfo|pyc|pyo|pyd|log|tgz))$/;
+
+function snapshotIgnores(files) {
+  const matchers = new Map();
+  for (const [path, entry] of files) {
+    if (entry.mode !== "120000" && (path === ".gitignore" || path.endsWith("/.gitignore"))) {
+      matchers.set(path.slice(0, -".gitignore".length), ignore({ ignorecase: false }).add(entry.content.toString("utf8")));
+    }
+  }
+  return path => {
+    const segments = path.split("/");
+    const active = [];
+    let prefix = "";
+    for (let depth = 0; depth < segments.length; depth++) {
+      if (matchers.has(prefix)) active.push({ prefix, matcher: matchers.get(prefix) });
+      const target = segments.slice(0, depth + 1).join("/") + (depth < segments.length - 1 ? "/" : "");
+      let ignored = false;
+      for (const { prefix: base, matcher } of active) {
+        const result = matcher.test(target.slice(base.length));
+        if (result.ignored) ignored = true;
+        if (result.unignored) ignored = false;
+      }
+      // Git cannot re-include files below an excluded parent directory.
+      if (ignored) return true;
+      prefix += segments[depth] + "/";
+    }
+    return false;
+  };
+}
 
 try {
   const args = process.argv.slice(2);
@@ -18,7 +46,7 @@ try {
   const failures = [];
   for (const [path, entry] of snapshot.files) {
     if (isIgnored(path) || forbiddenDirectory.test(path) || (forbiddenFile.test(path) && !/(?:^|\/)\.env\.example$/.test(path)) ||
-      path.startsWith(".pi/") || /^adventure\/evidence\/.*\.(?:json|jsonl|ansi)$/.test(path)) {
+      path.startsWith(".pi/")) {
       failures.push(`${JSON.stringify(path)}: local configuration or generated artifact is not allowed.`);
     }
     if (entry.mode !== "120000" && !entry.content.includes(0)) {

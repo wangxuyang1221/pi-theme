@@ -9,24 +9,24 @@ description: Verify local file references, editor routing, click and selection s
 
 ## Launch
 
-按[测试说明](../../../docs/testing.md)准备锁定的 Node、pnpm 和带 `pyte==0.8.2` 的 `codex-py312`。在 macOS 或 Linux 仓库根目录执行 `pnpm run check`，待构建结束再启动旅程。Pi 是短生命周期进程，每个旅程从新的隔离数据目录开始，重启只复用该旅程的配置和会话。`cwd` 场景需要支持 `-C` 的 `/usr/bin/env`。
+按[测试说明](../../../docs/testing.md)准备锁定的 Node、pnpm 并检查[Python 环境](../verify-pi-codex-ui/scripts/README.md#python-environment)。在 macOS 或 Linux 仓库根目录执行 `pnpm run check`，待构建结束再启动旅程。Pi 是短生命周期进程，每个旅程从新的隔离数据目录开始，重启只复用该旅程的配置和会话。`cwd` 场景需要支持 `-C` 的 `/usr/bin/env`。
 
 [驱动](scripts/cli.py)用 `pnpm pack` 打包已构建的入口，解包后按顺序运行原生 `pi install`。核对包内容、主题和注册的命令。每例使用独立的 HOME、agent、XDG、工作区、临时目录及会话。通过 [PtyJourney](../../../test-support/terminal/pty_journey.py) 调用 [host_first_run](../../../test-support/terminal/host_first_run.py) 预置宿主首启设置。看到 `themes` 事件、对应 PID 的 `ready` 记录和 `faux-1` 底栏才开始操作。
 
 ## Doctor
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --doctor
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-file-opener/scripts/cli.py --doctor
 ```
 
-只读核对 Pi 四包版本、插件清单、无主题声明，以及发布清单中入口、运行时、延迟模块、包元数据和主题的 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和各次启动前复核哈希。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
+只读核对 Pi 四包版本、插件清单、无主题声明，以及发布清单中入口、运行时、延迟模块、包元数据和主题的 SHA-256。启动器自检用不存在的可执行路径，要求三次模拟请求全部出现且 `probe` 为 `passed`。安装和每次启动前重新运行宿主检查、启动器自检和哈希比对。失败时先重跑 doctor，确认环境、构建和按键，再从新目录重跑失败场景。不得绕过记录器。
 
 ## Drive
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case stock --case codex-theme-first --keep-evidence
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case boundaries --case references --case picker --case editors
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-file-opener/scripts/cli.py
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case stock --case codex-theme-first --keep-evidence
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-file-opener/scripts/cli.py --mode both --case boundaries --case references --case picker --case editors
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-file-opener/scripts/cli.py
 ```
 
 `--mode` 接受 `regular`、`fullscreen`、`both`。可重复传入 `--case`，省略或传 `all` 跑全部。退出码 0 表示选中的自动断言通过。每次还要探查一个脚本外的合理失败路径，例如在链接点按后立刻切换配置、对同一列换靶或快速切换会话。
@@ -46,12 +46,7 @@ Pi 的模型由 [faux provider](../../../test-support/terminal/model-provider.ts
 
 ## Verification self-check
 
-选取旅程和汇报结论前各问一次。
-
-1. **Feature map**　功能图是否覆盖用户关心的全部入口、预期结果和必须避免的副作用？核对现有承诺、默认行为、降级路径与各主题。
-2. **Verification methods**　证据能否排除看似成功的错误？例如同文件两个位置必须分别点按，双击必须同时验证复制内容和零启动。区分原生工具链接与助手链接。
-
-任何缺失的入口或证据均单列为未验证，能修复驱动时先修复再重跑。产品失败须保留原标准并交给实现者。
+选取旅程和汇报前核对默认行为、降级路径、各主题与副作用，区分原生工具链接与助手链接。检查证据能否排除误启动或错位，例如同一文件的两个位置分别点按，双击同时验证复制内容和零启动。缺少的证据单列，修复驱动后重跑。
 
 ## Cleanup
 

@@ -7,9 +7,6 @@ const HOST_MAX_SPAN = 300;
 const HOST_MAX_AREA = 40_000;
 /** Gaps within this area bound are aligned exactly with a dynamic-programming LCS (~160 KB max). */
 const SMALL_GAP_AREA = 80_000;
-/** Gaps above both bounds may use a low-frequency histogram pivot. */
-const HISTOGRAM_MIN_SPAN = 120;
-const HISTOGRAM_MIN_AREA = 20_000;
 const HISTOGRAM_MAX_OCCURRENCES = 4;
 /** Recursion depth for anchor and pivot refinement before falling back to linear-space Myers. */
 const MAX_DEPTH = 6;
@@ -162,14 +159,12 @@ class LineDiffer {
     if (this.boundedMyers(oLo, oHi, nLo, nHi)) return;
     if (depth < MAX_DEPTH) {
       if (this.patience(oLo, oHi, nLo, nHi, depth)) return;
-      if (oLen + nLen > HISTOGRAM_MIN_SPAN && oLen * nLen > HISTOGRAM_MIN_AREA
-        && this.histogram(oLo, oHi, nLo, nHi, depth)) return;
+      if (this.histogram(oLo, oHi, nLo, nHi, depth)) return;
     }
     // Common lines still exist beyond anchors/fast budget: align exactly in O(N+M) linear space.
     this.myersLinearSpace(oLo, oHi, nLo, nHi);
   }
 
-  /** Return true when old[oLo..oHi) and new[nLo..nHi) share zero line IDs. */
   private hasNoCommonLines(oLo: number, oHi: number, nLo: number, nHi: number): boolean {
     const { a, b } = this;
     const oldSet = new Set<number>();

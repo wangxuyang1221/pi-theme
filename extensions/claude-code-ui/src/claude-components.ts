@@ -13,9 +13,9 @@ import {
 } from "../../../shared/ui/layout.js";
 import { tintFakeCursor } from "../../../shared/ui/profile-editor.js";
 import { elapsedLabel } from "../../../shared/ui/working-session.js";
+import { isNoColor } from "../../../shared/ui/no-color.js";
 import {
   getSpeedBadgeVariants,
-  isNoColorEnv,
   paintThemedSpeedBadge,
   selectFittingSpeedVariant,
   type ActiveServiceTier,
@@ -321,7 +321,7 @@ export function renderClaudeFooter(input: ClaudeFooterInput): string[] {
   const inner = Math.max(1, safeWidth - SIDE_INSET * 2);
   const pad = " ".repeat(SIDE_INSET);
   const compact = inner < 84;
-  const noColor = isNoColorEnv();
+  const noColor = isNoColor();
   const sep = noColor ? " · " : theme.fg("dim", " · ");
 
   let left: string;

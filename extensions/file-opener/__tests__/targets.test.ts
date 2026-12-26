@@ -123,7 +123,7 @@ describe("file-opener targets and safety", () => {
     const rPy = await inspectTarget(pyFile, scope);
     expect(rPy.ok && rPy.value.access).toBe("editorOnly");
 
-    // Directly executable files (+x) are hard-rejected everywhere (Q9).
+    // Directly executable files (+x) are hard-rejected everywhere.
     expect((await inspectTarget(shExec, scope))).toMatchObject({ ok: false, reason: "unsafe" });
     expect((await inspectTarget(execText, scope))).toMatchObject({ ok: false, reason: "unsafe" });
 
@@ -221,5 +221,31 @@ describe("file-opener targets and safety", () => {
     checks.invalidateNegative();
     await checks.lookup("/repo/missing.ts");
     expect(probeCalls).toBe(4);
+  });
+
+  it("ignores stale pre-clear in-flight probes so they cannot overwrite newer cache entries or drop newer inflight tasks", async () => {
+    const resolvers: Array<(res: { ok: true; value: { absolute: string; real: string; id: { dev: bigint; ino: bigint; mtimeNs: bigint; size: bigint }; access: "view" } }) => void> = [];
+    const checks = createTargetChecks(
+      async () => new Promise((resolve) => { resolvers.push(resolve); }),
+      { cwd: "/repo", home: "/home/me", platform: "darwin", pathExt: [] },
+      () => 1_000,
+    );
+
+    const oldLookup = checks.lookup("/repo/race.ts");
+    expect(resolvers.length).toBe(1);
+    checks.clear();
+
+    const newLookup = checks.lookup("/repo/race.ts");
+    expect(resolvers.length).toBe(2);
+
+    // Newer probe finishes first with ino=2n; stale pre-clear probe finishes late with ino=1n.
+    resolvers[1]!({ ok: true, value: { absolute: "/repo/race.ts", real: "/repo/race.ts", id: { dev: 1n, ino: 2n, mtimeNs: 2n, size: 2n }, access: "view" } });
+    await newLookup;
+    resolvers[0]!({ ok: true, value: { absolute: "/repo/race.ts", real: "/repo/race.ts", id: { dev: 1n, ino: 1n, mtimeNs: 1n, size: 1n }, access: "view" } });
+    await oldLookup;
+
+    const cached = await checks.lookup("/repo/race.ts");
+    expect(cached.ok).toBe(true);
+    if (cached.ok) expect(cached.value.id.ino).toBe(2n);
   });
 });

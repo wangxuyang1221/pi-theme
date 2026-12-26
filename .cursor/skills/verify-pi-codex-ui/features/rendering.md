@@ -21,7 +21,7 @@
 pnpm exec node .cursor/skills/verify-pi-codex-ui/scripts/render-equivalence.mjs all
 for profile in codex-ui claude-code-ui antigravity-ui; do
   for mode in regular fullscreen; do
-    conda run --no-capture-output -n codex-py312 python \
+    "${PI_PYTHON:-python3}" \
       .cursor/skills/verify-pi-codex-ui/scripts/render-pty.py "$profile" "$mode" || exit 1
   done
 done

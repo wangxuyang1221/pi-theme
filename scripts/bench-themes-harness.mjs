@@ -591,8 +591,7 @@ export function createThemeSession(extensionFn, spec, themes, themeModule, optio
     },
   };
 
-  /** @type {ExtensionAPI} */
-  const pi = /** @type {any} */ ({
+  const pi = {
     events,
     registerTool(tool) {
       registeredTools.set(tool.name, tool);
@@ -623,12 +622,9 @@ export function createThemeSession(extensionFn, spec, themes, themeModule, optio
       list.push(handler);
       handlers.set(event, list);
     },
-  });
+  };
 
-  // Activate the real built extension bundle
   extensionFn(pi, options.uiOptions ?? {});
-
-  // Trigger real session_start lifecycle
   emitEvent("session_start", { reason: "startup" }, ctx);
 
   function resolveToolDefinition(toolName) {

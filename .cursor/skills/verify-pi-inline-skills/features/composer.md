@@ -24,7 +24,7 @@
 ## Driving it with PTY
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-inline-skills/scripts/verify.py --case stock --mode regular
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-inline-skills/scripts/verify.py --case stock --mode regular
 ```
 
 `stock` case 用真实按键驱动：`LEFT` 移动光标、逐字发送 CJK 文本以触发每次按键的自动补全、`ESC` 关闭菜单、bracketed paste 输入多行 fenced block。颜色断言读取 pyte 单元格的 `fg`/`bg`，CJK 宽字符通过 `line_text_cols` 映射到真实列。

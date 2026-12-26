@@ -1,5 +1,5 @@
-import { stripTerminalSequences, wrapTextWithAnsi } from "@earendil-works/pi-tui";
-
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { wrapTextWithAnsiFast } from "./layout.js";
 import type { ToolStatus } from "./tool-status.js";
 
 export type ExploreToolKind = "grep" | "find" | "ls";
@@ -50,7 +50,6 @@ export function cleanTerminalText(text: string, stream?: TerminalStream): string
   return result;
 }
 
-/** Sanitize a single-line inline display string. */
 export function cleanInlineText(text: string): string {
   return cleanTerminalText(text)
     .replace(/[\r\n]+/gu, " ")
@@ -70,7 +69,6 @@ export function displayBlockKeys(content: readonly { type: string; text?: string
   return keys;
 }
 
-/** Concatenate all text blocks from a Pi tool result content array. */
 export function extractResultText(content: readonly { type: string; text?: string }[] | undefined): string {
   if (content?.length === 1 && content[0]?.type === "text") {
     const text = content[0].text;
@@ -82,7 +80,6 @@ export function extractResultText(content: readonly { type: string; text?: strin
     .join("\n");
 }
 
-/** Return true when Pi tool details report any truncation or limit metadata. */
 export function hasTruncationMetadata(details: unknown): boolean {
   if (!details || typeof details !== "object") return false;
   const d = details as {
@@ -154,7 +151,7 @@ export function wrapExpandedLines(
   const safeContentWidth = Math.max(1, contentWidth);
   for (const line of lines) {
     const cleaned = cleanTerminalText(line);
-    const wrapped = cleaned ? wrapTextWithAnsi(cleaned, safeContentWidth) : [""];
+    const wrapped = cleaned ? wrapTextWithAnsiFast(cleaned, safeContentWidth) : [""];
     for (const segment of wrapped.length > 0 ? wrapped : [""]) {
       out.push(renderSegment(segment, out.length === 0));
     }

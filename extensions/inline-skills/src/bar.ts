@@ -10,7 +10,7 @@ export function createActiveSkillsBarComponent(options: {
   getSkin: (themeName: string | undefined) => InlineSkillsSkin | undefined;
 }): Component {
   let lastText: string | undefined;
-  let lastMentions: readonly MentionSpan[] = [];
+  let lastUnique: readonly MentionSpan[] = [];
 
   return {
     render(width: number): string[] {
@@ -20,18 +20,23 @@ export function createActiveSkillsBarComponent(options: {
       const text = options.ctx.ui.getEditorText();
       if (text !== lastText) {
         lastText = text;
-        lastMentions = options.findMentions(text);
-      }
-      if (lastMentions.length === 0) return [];
-
-      const unique: MentionSpan[] = [];
-      const seen = new Set<string>();
-      for (const m of lastMentions) {
-        if (!seen.has(m.name)) {
-          seen.add(m.name);
-          unique.push(m);
+        const mentions = options.findMentions(text);
+        if (mentions.length === 0) {
+          lastUnique = [];
+        } else {
+          const unique: MentionSpan[] = [];
+          const seen = new Set<string>();
+          for (const m of mentions) {
+            if (!seen.has(m.name)) {
+              seen.add(m.name);
+              unique.push(m);
+            }
+          }
+          lastUnique = unique;
         }
       }
+      if (lastUnique.length === 0) return [];
+      const unique = lastUnique;
 
       const theme = options.theme;
       const skin = options.getSkin(theme.name);
@@ -59,7 +64,7 @@ export function createActiveSkillsBarComponent(options: {
     },
     invalidate() {
       lastText = undefined;
-      lastMentions = [];
+      lastUnique = [];
     },
   };
 }

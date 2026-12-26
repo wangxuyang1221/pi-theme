@@ -2,7 +2,7 @@
 """Procedural BGM + synchronized UI SFX synthesizer for Pi UI product demos (48kHz stereo WAV).
 
 Supports two built-in styles:
-- `pulse` (default, 122 BPM, D minor / F major): 6-section minimalist tech-pulse arrangement designed for 30-90s demos without repetitive 4-bar looping.
+- `pulse` (default, 122 BPM, D minor / F major): 7-section minimalist tech-pulse arrangement designed for 30-90s demos without repetitive 4-bar looping.
 - `epiano` (112 BPM, C major / A minor): warm Rhodes-style electric piano & soft groove loop for compact teasers.
 """
 
@@ -144,7 +144,7 @@ def add_stereo_reverb(stereo: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Style 2: Minimalist Tech-Pulse (122 BPM, D minor / F major, 6-Section Arc)
+# Style 2: Minimalist Tech-Pulse (122 BPM, D minor / F major, 7-Section Arc)
 # ---------------------------------------------------------------------------
 def synth_analog_bass(freq: float, dur: float, vel: float = 0.45, bright: float = 1.0) -> np.ndarray:
     n = max(1, int(dur * SR))
@@ -440,7 +440,7 @@ def render_audio_epiano(duration: float, bpm: float, outro_at: float | None, eve
 
 
 def render_audio_pulse(duration: float, bpm: float, outro_at: float | None, events: list[dict], seed: int) -> np.ndarray:
-    """6-section proportional minimalist tech-pulse arc (scales cleanly to any 30-90s duration)."""
+    """7-section proportional minimalist tech-pulse arc (scales cleanly to any 30-90s duration)."""
     n = int(round(SR * duration))
     rng = np.random.default_rng(seed)
 
@@ -459,11 +459,11 @@ def render_audio_pulse(duration: float, bpm: float, outro_at: float | None, even
         ([50, 57, 60, 64, 69], 38),  # Dm9
         ([46, 53, 57, 62, 65], 34),  # Bbmaj7
         ([53, 57, 60, 64, 67], 41),  # Fmaj9
-        ([48, 55, 60, 62, 64], 36),  # C6/9
+        ([48, 55, 60, 62, 64], 36),  # C(add9)
     ]
     prog_b = [
         ([46, 53, 57, 60, 62], 34),  # Bbmaj9
-        ([48, 55, 60, 62, 67], 36),  # C(add9)
+        ([48, 55, 60, 62, 67], 36),  # Csus2
         ([50, 57, 60, 64, 69], 38),  # Dm9
         ([53, 57, 60, 64, 69], 45),  # Fmaj7/A
     ]
@@ -640,7 +640,7 @@ def main() -> None:
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--style", choices=["pulse", "epiano"], default="pulse", help="BGM style: 6-section 'pulse' (default) or 'epiano'.")
+    parser.add_argument("--style", choices=["pulse", "epiano"], default="pulse", help="BGM style: 7-section 'pulse' (default) or 'epiano'.")
     parser.add_argument("--duration", type=float, default=38.0, help="Total audio duration in seconds.")
     parser.add_argument("--bpm", type=float, help="BGM tempo in BPM (default: 122 for pulse, 112 for epiano).")
     parser.add_argument("--outro-at", type=float, help="Timestamp for resolving outro chord (default: duration - 3.9).")

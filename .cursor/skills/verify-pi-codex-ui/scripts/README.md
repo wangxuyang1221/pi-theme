@@ -1,24 +1,38 @@
 # Codex-ui acceptance drivers
 
-## Run
+## Python environment
 
-先按 [skill](../SKILL.md) 完成安装、构建与 doctor。从仓库根目录执行，三条命令各自创建隔离目录，无需修改脚本中的路径。
+在 Linux 或 macOS 上使用 Python 3.12 和 `pyte==0.8.2`。以下命令默认使用 `python3`，也可将 `PI_PYTHON` 设为已安装依赖的解释器绝对路径。使用 [Conda 环境](../../../../docs/testing.md) 时，先激活 `codex-py312`。在仓库根目录检查解释器和依赖。
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py regular
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py fullscreen
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/headless.py
+"${PI_PYTHON:-python3}" -c 'import sys, pyte, importlib.metadata as m; print(sys.executable, sys.version, m.version("pyte"))'
+```
+
+`verify.mjs` 优先使用 `PI_PYTHON`。未指定时依次探测活动虚拟环境、仓库 `.venv`、PATH 中的 `python3` 和 `python`，最后检查已配置的 Conda 环境 `codex-py312`。只有能导入 `pyte` 的解释器可用。核对 doctor 的 `pythonExecutable` 和 `python`，确保与直接运行的驱动一致。
+
+## Theme setup
+
+三个主题的独立终端旅程都需要 PATH 中的 `git`、`rg` 和 `fd`（或 `fdfind`）。从仓库根目录执行 `pnpm install --frozen-lockfile --ignore-scripts`，再按各主题的 Launch 构建。构建会重写 `dist/`，所有构建结束后再串行启动驱动。使用隔离 HOME 时，确保 PATH 中有仓库指定版本的 pnpm，避免打包时尝试下载。
+
+## Run
+
+完成 [Codex UI 预检](../SKILL.md#doctor)后串行运行。每条命令使用独立配置。
+
+```bash
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-codex-ui/scripts/cli.py regular
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-codex-ui/scripts/cli.py fullscreen
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-codex-ui/scripts/headless.py
 ```
 
 `cli.py` 启动仓库固定版本的原生 CLI。`model-provider.ts` 只提供离线模型响应、记录公开事件、通过验收命令读取公开上下文估算和写入合成用量，注册宿主原有 codemode 工具，并为 `/compact` 提供确定摘要。工具、QuickJS、文件、配置、session、选择器和生产 renderer 均实际运行。该路径不证明真实远程模型会生成相同响应。
 
-CLI 驱动将 `extensions/codex-ui` 的发布 tarball 解包到隔离目录，再用真实 `pi install` 注册，核对启动画面与主题发现。到故意破坏全局配置的场景时，另启进程并用 `-e` 直接加载同一份解包产物，以便配置损坏时仍可调用工具。每次安装与启动前运行 `package_health.py` 并归档 preflight。headless 驱动使用 [health.py](health.py) 检查版本、构建和验证锁。失败后核对证据及清理状态，再启动新进程重试。
+CLI 驱动将 `extensions/codex-ui` 的发布 tarball 解包到隔离目录，再用真实 `pi install` 注册，核对启动画面与主题发现。到故意破坏全局配置的场景时，另启进程并用 `-e` 直接加载同一份解包产物，以便配置损坏时仍可调用工具。每次安装与启动前运行 `package_health.py` 并归档 preflight。headless 驱动使用 [health.py](health.py) 在 `doctor-headless.json` 保存版本和环境。每个场景启动前另存验证锁状态和发布文件的 SHA-256，锁被占用或构建变化时停止。失败后核对证据及清理状态，再启动新进程重试。
 
-单独执行 preflight 的命令见 [Helpers](../SKILL.md#helpers)。驱动回归入口为 `conda run --no-capture-output -n codex-py312 python -m unittest discover -s .cursor/skills/verify-pi-codex-ui/scripts -p 'test_*.py' -v`，覆盖 preflight、composer 颜色与 Bash 取消就绪断言。颜色回归向真实断言函数输入 pyte 单元格，拒绝默认、不可见、混合或错误的草稿前景；取消回归要求公开 Bash 输出事件，命令参数中的标记不算执行证据。真实 CLI 旅程仍须单独执行。
+[驱动回归](../SKILL.md#helpers)覆盖预检、六套驱动的事件读取、输入区配色和 Bash 取消就绪断言。颜色回归向真实断言函数输入 pyte 单元格，拒绝默认、不可见、混合或错误的草稿前景；取消回归要求公开 Bash 输出事件，命令参数中的标记不算执行证据。真实 CLI 旅程仍须单独执行。
 
 CLI、Working 与中断回归共用 [实时事件读取器](../../../../test-support/terminal/live_event_records.py)。轮询只消费以 LF 结束的 UTF-8 JSON 行，完整坏行立即报错。确认写入进程停止后用 `final=True` 校验尾字节，完整 JSON 缺少 LF 也会报错。Pi 持久化的 session 文件由各旅程按用途单独检查。
 
-`headless.py` 分别启动原生 `--print --mode json` 和 `--mode rpc`。RPC 通过客户端消息发起 prompt；它不是给 SDK 设置一个 mode 字段。工具返回的 PNG 字节需解析为 4000×40 或 2000×20，实际 shell 输出必须写入并读回文件。
+`headless.py` 分别启动原生 `--print --mode json` 和 `--mode rpc`。RPC 客户端发送 `prompt`，核对同一请求的成功响应，等待模型事件与标准输出都记录 `agent_settled`。两个入口均按工具名比对标准输出和模型事件的执行结果。工具返回的 PNG 字节需解析为 4000×40 或 2000×20，实际 shell 输出必须写入并读回文件。
 
 只补验折行 diff 时，用 `cli.py regular --wrapped-diff` 和 `cli.py fullscreen --wrapped-diff`。在 48 列下分别写入一行和四行源文件，核对落盘字节、折叠的前三个显示行、展开后的末尾，以及省略提示与实际新增显示行数。单独验证流式思考、隐藏与恢复可使用相同的两个模式和 `--thinking`。
 
@@ -29,8 +43,8 @@ CLI、Working 与中断回归共用 [实时事件读取器](../../../../test-sup
 串行运行以下入口。PTY 使用只接收文本的离线模型，触发真实图片 Read 并核对 `imageUnsupportedByModel` 和 Ctrl+O 前后的警告。只有展开时应看到 `Read image file pixel.png [image/png]`。两种 TUI 均执行 TypeScript Edit/Write 并断言已分类关键字与无分类字元的实际 ANSI 前景。全屏旅程将 `fullscreenScrollbar` 设为 `always`，填满聊天区后，分别核对最右列的 track 和 thumb 颜色。
 
 ```bash
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py regular --pi-compat
-conda run --no-capture-output -n codex-py312 python .cursor/skills/verify-pi-codex-ui/scripts/cli.py fullscreen --pi-compat
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-codex-ui/scripts/cli.py regular --pi-compat
+"${PI_PYTHON:-python3}" .cursor/skills/verify-pi-codex-ui/scripts/cli.py fullscreen --pi-compat
 pnpm test extensions/codex-ui/__tests__/reply-copy.test.ts extensions/codex-ui/__tests__/theme.test.ts extensions/codex-ui/__tests__/tools.test.ts
 ```
 
@@ -89,27 +103,21 @@ Pi 1.11.0 的 Codex `--pi-compat`、Claude Code UI 和 Antigravity UI 从各自�
 
 ## File mutation cancellation
 
-Write/Edit 包含异步文件操作。宿主 Write 使用 `fs/promises` 执行 mkdir/writeFile，Edit 执行 access/readFile/writeFile，在这些宿主 await 检查点观察 AbortSignal。工具不通过 `onUpdate` 发布文件操作阶段，也没有可等待的确认步骤。普通本地文件通常在人工按 Esc 前完成；看到 Writing/Editing 标题只能说明工具进入执行，不能证明底层写入尚未开始。因此本 skill 没有稳定的真实终端按键步骤来命中某次 Write/Edit 文件操作。按缺少可观察阶段报告未验证，不将人工抢按 Esc 或大文件抢时序列为可复现验收步骤。
+Write/Edit 在文件操作的 await 检查点观察 AbortSignal。宿主不发布文件阶段进度，看到 Writing/Editing 标题时可能已经开始写入。真实 Esc 命中某次文件操作的分支须标为 `unverified`，除非有证据能定位按键与操作的先后。
 
-实际取消承诺有以下边界：
+- 宿主在下一步前观察到取消就停止。已提交的文件系统调用会先完成，同文件队列随后才释放。并行调用可能各自产生副作用，已写字节不会回滚。
+- [Write 观察器](../../../../shared/ui/write-changes.ts)在同一个回调内先取旧文件快照再写入，回调返回后宿主才再次检查取消。快照期间取消仍可能留下新字节，执行失败时不生成成功 diff。
+- [中断标记](../../../../shared/ui/tool-status.ts)只识别原生 `Operation aborted`，显示警告色的 `Write failed (Interrupted)` 或 `Edit failed (Interrupted)` 和原始详情。普通错误保持失败样式。
 
-- 在开始某个步骤前观察到 signal 已取消时，工具拒绝继续该步骤；宿主会停止尚未开始或在检查点观察到取消的后续调用。已经并行启动的调用各自处理同一个 signal，不保证它们都没有文件副作用。
-- 已经提交的文件系统调用没有接收 signal，工具会等待它结束，再返回 `Operation aborted`。同文件修改队列在操作结束前保持占用。取消不回滚已经写入的内容，也不把之前成功完成的 Write/Edit 改成未执行。
-- codex-ui 将确切的原生 `Operation aborted` 结果显示为警告色中断标记，标题包含 `Write failed (Interrupted)` 或 `Edit failed (Interrupted)`，正文为 `Operation aborted`，不把普通错误文本误判为取消。Write 观察器只有在宿主 execute 成功返回后才生成成功 diff；取消后可能保留已写字节而没有成功 diff。
-
-Write 观察器的 writeFile 回调先取得旧文件 stat/有界快照，再调用实际 writeFile；这个回调内部没有额外的 signal 检查，宿主在整个回调返回后才再次检查。因而快照阶段触发取消也可能仍写入新字节。这正是现有受控晚取消测试实际覆盖的情况。
-
-证据分开记录：真实 CLI 的独立 Bash 已证明 Esc 传播、标题前缀 `• Interrupted`、实际 abort 结果及延后文件未生成。`write-execution.test.ts` 的预先取消用例证明拒绝且不生成成功 patch；其受控晚取消用例实际写入 `new` 后拒绝、保留字节且不生成成功 patch，下一次写入以这些现存字节为基线。`tool-status.test.ts` 包含 Read/Edit/Write/Bash 的真实预先取消及序列化后黄色中断渲染。测试源码位置为执行边界证据，只有本次确实运行过的测试才能写入通过记录。
-
-本次没有证明“真实 Esc 恰在 Write/Edit 的某次 await 期间到达”。需要这一端到端断言时，`ui-interrupted` 保留该分支 unverified，写明缺少可观察、可控制的取消阶段。源码依据是宿主 `core/tools/write.js`、`edit.js`、`file-mutation-queue.js`，以及插件 [write-changes.ts](../../../../shared/ui/write-changes.ts)、[tool-status.ts](../../../../shared/ui/tool-status.ts)；调度器的串行中止和并行 signal 检查属于宿主职责。
+分别记录三类证据。独立 Bash 用真实 Esc 检查 `• Interrupted`、abort 事件和迟到文件缺席。[写入测试](../../../../extensions/codex-ui/__tests__/write-execution.test.ts)核对预先取消、晚取消后保留 `new` 字节且无成功补丁、下一次写入采用现存字节作基线。[状态测试](../../../../extensions/codex-ui/__tests__/tool-status.test.ts)核对 Read/Edit/Write/Bash 预先取消和序列化后的中断渲染。
 
 ## Evidence and cleanup
 
-每次运行输出 `.tmp/test-results/codex-ui-<kind>-<mode>-<id>/`。CLI 保存每次进程的 `terminal-N.ansi`、`journey.json`、动作字节、pyte 文本与颜色/斜体区间、工具事件、配置/session/工作文件副本。headless 保存原始 JSONL、stderr、工具事件、图片尺寸与文件结果。输出 `passed=true` 仅表示脚本内断言通过。
+在 `.tmp/test-results/` 下查找每次输出的 `codex-ui-cli-<mode>-<id>/` 或 `codex-ui-headless-<id>/`。CLI 保存每次进程的 `terminal-N.ansi`、`journey.json`、动作字节、pyte 文本与颜色/斜体区间、工具事件、配置/session/工作文件副本。headless 保存原始 JSONL、stderr、工具事件、图片尺寸与文件结果。输出 `passed=true` 仅表示脚本内断言通过。
 
-CLI 的每个 PID 和进程组必须停止，headless 的每个 Popen 必须退出；scratch 必须删除。失败保留原始 failure 和证据，修复后新建一次运行，不覆盖失败记录。这些驱动不启动监听服务；真实本地 MCP 的服务清理由 codemode case 负责。SIGKILL 无法执行 finally，按 [Cleanup](../SKILL.md#cleanup) 核对本次 PID。
+失败保留原始 failure 和证据，修复后新建一次运行，不覆盖失败记录。这些驱动不启动监听服务；真实本地 MCP 的服务清理由 codemode case 负责。SIGKILL 无法执行 finally，按 [Cleanup](../SKILL.md#cleanup) 核对本次 PID。
 
-CLI 的清理结果位于 `journey.json`，要求 `scratchRemoved=true` 且每个 `processes[].stopped/groupStopped=true`；headless 使用 `summary.json` 的 `scratchRemoved` 和 `cases[].stopped/groupStopped`。共享 helper 的 `summary.cleanup=removed` 仅适用于经该 helper 启动的 case。
+CLI 的 `journey.json` 和 headless 的 `summary.json` 均要求 `scratchRemoved=true`。分别核对 `processes[]` 和 `cases[]` 中每个进程的 `stopped`、`groupStopped` 均为真。共享 helper 的 `summary.cleanup=removed` 仅适用于经该 helper 启动的 case。
 
 ## Paste transport
 
